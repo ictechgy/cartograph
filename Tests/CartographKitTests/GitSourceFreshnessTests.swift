@@ -443,9 +443,12 @@ struct GitSourceFreshnessTests {
         #expect(insideResolved.fingerprint == freshInside.fingerprint)
         #expect(insideResolved.limitations == freshInside.limitations)
 
-        // 대상이 다시 사라지면 링크는 소스 목록에 그대로 남아 내용 대신 없음이 실린다(이전부터의 동작).
+        // 대상이 다시 사라지면 링크의 종류가 바뀌므로 다시 걸어 소스 목록에서 뺀다. 목록에 남겨 내용 대신 없음을 실으면
+        // 세대는 바뀌어도 새 세션과 지문이 다르다.
         try fs.removeItem(at: physical + "/.build/gen/Linked.swift")
-        #expect(try session.status().generation == insideResolved.generation + 1)
+        let insideLost = try session.status()
+        #expect(insideLost.generation == insideResolved.generation + 1)
+        #expect(insideLost.fingerprint == (try AnalysisSession(service: service).status().fingerprint))
     }
 
     /// `source-discovery-exclusions` 한계에서 범위 밖 무시 소스 문장이 있으면 그 한계 전체를 돌려준다.
