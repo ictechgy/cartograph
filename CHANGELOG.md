@@ -77,9 +77,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   under the default `**/*.generated.swift` exclude was missing from every session response but present in
   a fresh CLI run. Such files contribute their paths only (their contents are not read), and an ignored
   symbolic link also contributes its current target, so retargeting it or removing its target starts a new
-  generation as well: whether the link counts depends on whether its target is a source Git lists. A link
-  that was already broken when its directory was last listed is still not noticed when its target appears,
-  until that directory changes. Files outside the scope that Git lists in this repository, and files outside
+  generation as well: whether the link counts depends on whether its target is a source Git lists. (A link
+  that was already broken when its directory was last listed is covered by the next entry.) Files outside
+  the scope that Git lists in this repository, and files outside
   the scope that are only reached through a nested repository, submodule or worktree (the limitation counts
   each of those as one excluded directory, and the fingerprint already watched its `.git` entry), still do
   not refresh a session. Nesting follows the walked path as discovery does, so a file reached through an
@@ -92,6 +92,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   target-scope capture for `affected --target-scope` recorded by an earlier version no longer matches the
   input fingerprint and is treated like any stale capture; capture it again. The reason of a failed Git
   selection is still not part of the fingerprint.
+- Two more input-fingerprint gaps that left a long-lived `cartograph serve` session on its old generation
+  while a fresh CLI run answered differently. First, source discovery counts every directory entry that has
+  a `.git` entry as one excluded repository before it checks whether it already walked the target, but the
+  fingerprint only looked for `.git` in the directories it walked. A new link to a nested repository's root
+  (`App/LibLink -> ../Vendor/Lib`, whose target was already walked) added one to the
+  `source-discovery-exclusions` count without a new generation, and a link to a repository outside the
+  project root kept counting as a repository after that repository's `.git` was removed, instead of turning
+  into an outside-root link. A link to a repository root that the walk visits before the repository itself
+  was missed as well: a session recorded `.git` entries under the listed spelling, which for a directory
+  reached through a link is the real path (`Vendor/Lib/.git`). The fingerprint now adds the `.git` entry of
+  every directory entry it does not walk (such links, and a directory whose real path a link reached first),
+  records the `.git` of walked directories under the walked path (as discovery counts it, and as a
+  fingerprint without a session cache already did), and a warm check re-checks whether each `.git` entry
+  under an unwalked directory entry exists. Second, a symbolic link that was broken (or pointed at neither a
+  directory nor a regular file) when its directory was last listed was not noticed when its target appeared
+  somewhere the walk does not see (`.build`, outside the root), because the cached listing kept the old entry
+  kind and the walked directories did not change. This applied to Git-ignored links outside the scope (the
+  outside-scope count stayed old) and to links inside the scope (the new source was not fingerprinted). A
+  warm check now stats each such link and walks again, re-listing its directory, when it resolves to a
+  directory or a regular file. Both add work only when such entries exist: one or two file-status calls per
+  unwalked directory entry or unresolved link on each warm check (on a shared Linux debug build, 2,000
+  directory links to an already walked directory added about 35 ms per warm check and 2,000 broken links
+  about 20 ms; at 20,000 of either the difference was within the noise), and projects without them keep a
+  byte-identical fingerprint (checked on this repository, Yams 5.4.0 and swift-argument-parser 1.8.2). Like
+  the other nested-repository rules, these `.git` entries are also fingerprinted inside nested repositories,
+  which discovery does not enter, so creating such a link there (for example `up -> ..`) starts a
+  generation that is not needed. **Upgrade note:** in projects with a
+  directory link whose target has a `.git` entry, a target-scope capture recorded by an earlier version no
+  longer matches the input fingerprint and is treated like any stale capture; capture it again.
 - When Git source selection fails inside a repository (5-second limit, 16 MiB output budget, or a Git
   error such as a corrupt index), analysis responses now carry a `source-discovery-git-unavailable`
   limitation with the reason. The fallback walks every source, including Git-ignored files, so the same

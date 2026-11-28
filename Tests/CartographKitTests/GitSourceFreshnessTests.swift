@@ -302,6 +302,152 @@ struct GitSourceFreshnessTests {
         #expect(try session.status().generation == removed.generation)
     }
 
+    @Test("저장소 루트를 가리키는 새 링크와 루트 밖 링크 대상의 .git 변화가 세대를 바꾸고 한계가 새 세션과 같다")
+    func linksToRepositoryRootsRefreshSession() throws {
+        let temporary = FileManager.default.temporaryDirectory
+        let root = temporary.appendingPathComponent("cartograph-git-root-link-\(UUID())")
+        let outside = temporary.appendingPathComponent("cartograph-git-outside-repository-\(UUID())")
+        let gitDirectories = temporary.appendingPathComponent("cartograph-git-directories-\(UUID())")
+        for directory in [root, outside, gitDirectories] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        defer {
+            for directory in [root, outside, gitDirectories] {
+                do { try FileManager.default.removeItem(at: directory) }
+                catch { Issue.record("임시 Git 프로젝트 정리 실패: \(error)") }
+            }
+        }
+        let fs = LocalFileSystem()
+        let physical = try fs.realPath(at: root.path)
+        let external = try fs.realPath(at: outside.path)
+        let gitDirectory = try fs.realPath(at: gitDirectories.path) + "/ext"
+        try git(root: physical, ["init", "-q"])
+        try fs.write(text: "struct Main {}", to: physical + "/App/Main.swift")
+        try fs.write(text: "struct Lib {}", to: physical + "/Vendor/Lib/Lib.swift")
+        try git(root: physical + "/Vendor/Lib", ["init", "-q"])
+        // 소스 발견은 `.git` 파일도 저장소 표시로 본다(worktree·서브모듈의 형태).
+        try fs.write(text: "struct Ext {}", to: external + "/Ext.swift")
+        try fs.write(text: "gitdir: elsewhere\n", to: external + "/.git")
+        var builder = SnapshotBuilder(path: physical + "/App/Main.swift")
+        builder.symbol("Main", kind: .structType)
+        let service = CartographService(
+            configuration: .init(indexStorePath: physical + "/index", projectPath: physical),
+            environment: .init(
+                fileSystem: fs, indexProviderOverride: StaticIndexProvider(builder.build()), usesSyntaxCache: false
+            )
+        )
+        let session = try AnalysisSession(service: service)
+        let first = try session.status()
+        #expect(first.limitations.contains { $0.hasPrefix("source-discovery-exclusions: 1 ") })
+
+        // 탐색은 `Vendor` 를 `App` 보다 먼저 걷는다. 링크 대상은 이미 걸은 디렉터리라 탐색은 링크로 다시 걷지 않지만,
+        // 소스 발견은 링크 경로의 `.git` 을 보고 저장소 하나로 더 센다.
+        try FileManager.default.createSymbolicLink(
+            atPath: physical + "/App/LibLink", withDestinationPath: "../Vendor/Lib")
+        let linked = try session.status()
+        #expect(linked.generation == first.generation + 1)
+        #expect(linked.limitations.contains { $0.hasPrefix("source-discovery-exclusions: 2 ") })
+        #expect(linked.limitations == (try freshLimitations(service)))
+
+        // 루트 밖 저장소를 가리키는 링크는 루트 밖 링크가 아니라 저장소로 센다. 대상의 `.git` 이 사라지면 루트 밖
+        // 링크로 바뀌는데, 링크 경로와 부모 디렉터리 목록은 그대로다.
+        try FileManager.default.createSymbolicLink(atPath: physical + "/App/Ext", withDestinationPath: external)
+        let externalRepository = try session.status()
+        #expect(externalRepository.generation == linked.generation + 1)
+        #expect(externalRepository.limitations == (try freshLimitations(service)))
+        try fs.removeItem(at: external + "/.git")
+        let externalDirectory = try session.status()
+        #expect(externalDirectory.generation == externalRepository.generation + 1)
+        #expect(externalDirectory.limitations.contains { $0.hasPrefix("source-discovery-exclusions: 2 ") })
+        #expect(externalDirectory.limitations == (try freshLimitations(service)))
+        try fs.write(text: "gitdir: elsewhere\n", to: external + "/.git")
+        let remarked = try session.status()
+        #expect(remarked.generation == externalDirectory.generation + 1)
+        #expect(remarked.limitations == externalRepository.limitations)
+
+        // 끊어진 `.git` 링크는 저장소 표시가 아니다. 대상이 다른 디렉터리에 생기면 링크 대상 디렉터리의 지문은 그대로인데
+        // 소스 발견은 다시 저장소로 센다.
+        try fs.removeItem(at: external + "/.git")
+        try FileManager.default.createSymbolicLink(atPath: external + "/.git", withDestinationPath: gitDirectory)
+        let brokenMarker = try session.status()
+        #expect(brokenMarker.generation == remarked.generation + 1)
+        #expect(brokenMarker.limitations == externalDirectory.limitations)
+        try fs.write(text: "gitdir: elsewhere\n", to: gitDirectory)
+        let resolvedMarker = try session.status()
+        #expect(resolvedMarker.generation == brokenMarker.generation + 1)
+        #expect(resolvedMarker.limitations == externalRepository.limitations)
+
+        try fs.removeItem(at: physical + "/App/LibLink")
+        let unlinked = try session.status()
+        #expect(unlinked.generation == resolvedMarker.generation + 1)
+        #expect(unlinked.limitations == (try freshLimitations(service)))
+
+        // 이 링크는 `Vendor` 보다 먼저 걷는다. 링크로 걸은 디렉터리의 목록은 항목을 실제 경로(`Vendor/Lib/.git`)로 적으므로,
+        // 경계를 항목 철자로 적으면 링크를 만들어도 경계 목록이 그대로다.
+        try FileManager.default.createSymbolicLink(atPath: physical + "/Zlink", withDestinationPath: "Vendor/Lib")
+        let walkedFirst = try session.status()
+        #expect(walkedFirst.generation == unlinked.generation + 1)
+        #expect(walkedFirst.limitations == (try freshLimitations(service)))
+        try fs.removeItem(at: physical + "/Zlink")
+        let walkedFirstRemoved = try session.status()
+        #expect(walkedFirstRemoved.generation == walkedFirst.generation + 1)
+        #expect(walkedFirstRemoved.limitations == unlinked.limitations)
+    }
+
+    @Test("목록을 읽을 때 끊어져 있던 링크의 대상이 생기면 범위 안팎 모두 새 세션과 같은 지문과 한계를 낸다")
+    func linksBrokenWhenListedRefreshSessionWhenTargetsAppear() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("cartograph-git-broken-link-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer {
+            do { try FileManager.default.removeItem(at: root) }
+            catch { Issue.record("임시 Git 프로젝트 정리 실패: \(error)") }
+        }
+        let fs = LocalFileSystem()
+        let physical = try fs.realPath(at: root.path)
+        try git(root: physical, ["init", "-q"])
+        try fs.write(text: "struct App {}", to: physical + "/Sources/App.swift")
+        try fs.write(text: "*.generated.swift\n.build/\n", to: physical + "/.gitignore")
+        // 대상은 탐색이 걷지 않는 `.build` 아래에 생긴다. `.build` 를 미리 만들어 두면 걸은 디렉터리의 목록과 지문은
+        // 대상이 생겨도 그대로다.
+        try fs.write(text: "", to: physical + "/.build/gen/.keep")
+        try FileManager.default.createSymbolicLink(
+            atPath: physical + "/Alias.generated.swift", withDestinationPath: ".build/Plugin.swift")
+        try FileManager.default.createSymbolicLink(
+            atPath: physical + "/Sources/Linked.swift", withDestinationPath: "../.build/gen/Linked.swift")
+        var builder = SnapshotBuilder(path: physical + "/Sources/App.swift")
+        builder.symbol("App", kind: .structType)
+        let service = CartographService(
+            configuration: .init(indexStorePath: physical + "/index", projectPath: physical),
+            environment: .init(
+                fileSystem: fs, indexProviderOverride: StaticIndexProvider(builder.build()), usesSyntaxCache: false
+            )
+        )
+        let session = try AnalysisSession(service: service)
+        let first = try session.status()
+        #expect(outsideScopeSentence(in: first) == nil)
+
+        // 범위 밖 무시 링크: 대상이 생기면 범위 밖 무시 소스로 센다.
+        try fs.write(text: "enum Plugin {}", to: physical + "/.build/Plugin.swift")
+        let outsideResolved = try session.status()
+        let freshOutside = try AnalysisSession(service: service).status()
+        #expect(outsideResolved.generation == first.generation + 1)
+        #expect(outsideScopeSentence(in: outsideResolved)?.contains(" 1 ignored source file(s) are outside") == true)
+        #expect(outsideResolved.limitations == freshOutside.limitations)
+        #expect(outsideResolved.fingerprint == freshOutside.fingerprint)
+
+        // 범위 안 링크: 대상이 생기면 소스 목록에 들어가고 내용이 지문에 실린다.
+        try fs.write(text: "struct Linked {}", to: physical + "/.build/gen/Linked.swift")
+        let insideResolved = try session.status()
+        let freshInside = try AnalysisSession(service: service).status()
+        #expect(insideResolved.generation == outsideResolved.generation + 1)
+        #expect(insideResolved.fingerprint == freshInside.fingerprint)
+        #expect(insideResolved.limitations == freshInside.limitations)
+
+        // 대상이 다시 사라지면 링크는 소스 목록에 그대로 남아 내용 대신 없음이 실린다(이전부터의 동작).
+        try fs.removeItem(at: physical + "/.build/gen/Linked.swift")
+        #expect(try session.status().generation == insideResolved.generation + 1)
+    }
+
     /// `source-discovery-exclusions` 한계에서 범위 밖 무시 소스 문장이 있으면 그 한계 전체를 돌려준다.
     private func outsideScopeSentence(in metadata: AnalysisSession.Metadata) -> String? {
         metadata.limitations.first {

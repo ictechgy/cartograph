@@ -1061,9 +1061,15 @@ directory link to a directory below that repository's root is counted by discove
 link to the repository root itself is skipped like the repository, because its `.git` exists. Files
 inside the scope are
 fingerprinted by content even inside a nested repository, although discovery skips them, so editing one
-starts a generation that is not needed. An ignored link that was already broken when its directory was
-last listed is not noticed when its target appears until that directory changes. File enumeration still
-occurs; this is cached preparation, not incremental graph analysis or an automatic compiler build.
+starts a generation that is not needed. Discovery counts every directory entry with a `.git` entry as a
+repository, including a link to a repository root (whether the walk visits the link or the repository
+first) and a link to a repository outside the project root, so the fingerprint watches the `.git` entry of
+every directory entry under the path discovery counts, also where it does not walk: creating such a link,
+or removing the `.git` behind a link to an outside repository, starts a new generation. Such a link inside
+a nested repository, which discovery does not enter, starts one too, although it is not needed. A link
+that was broken when its directory was last listed is re-checked on every warm check (one `stat`), and the
+session walks again when its target appears, inside or outside the scope. File enumeration still occurs;
+this is cached preparation, not incremental graph analysis or an automatic compiler build.
 
 Within one generation the analysis limitations, the `cartograph_check` result and the test
 lifecycle and name/file indexes behind `cartograph_impact` and `cartograph_affected` are computed
