@@ -527,7 +527,7 @@ fileprivate struct WalkedFiles {
     let outsideScope: [OutsideScopeCandidate]
     /// 루트 밖이라 따라가지 않은 디렉터리 링크.
     let externalLinks: [String]
-    /// 탐색한 디렉터리의 `.git` 항목(정렬).
+    /// 탐색한 디렉터리의 `.git` 항목과 걷지 않은 디렉터리 항목 아래에 있는 `.git`(정렬).
     let repositoryBoundaries: [String]
 }
 
@@ -652,7 +652,8 @@ fileprivate final class AnalysisInputFingerprintCache: @unchecked Sendable {
 
     /// 이전 탐색의 결과 목록과 그때 따라가지 않은 루트 밖 디렉터리 링크. 기억된 디렉터리
     /// 전부의 지문이 그대로이고, 버려진 링크 파일과 따라가지 않은 링크의 지문도 그대로이며,
-    /// 같은 필터로 만든 결과일 때만 돌려준다.
+    /// 목록에 든 링크(디렉터리 링크는 위 지문들이 맡는다)가 열거할 때의 종류로 그대로 풀리고, 걷지 않은 디렉터리 항목의
+    /// 대상과 `.git` 유무가 그대로이며, 같은 필터로 만든 결과일 때만 돌려준다.
     fileprivate func walkedResult(
         root: String, filter: PathFilter?, fileSystem: any FileSystem
     ) -> WalkedFiles? {
@@ -669,6 +670,11 @@ fileprivate final class AnalysisInputFingerprintCache: @unchecked Sendable {
         for (link, stamp) in record.linkStamps {
             guard fileSystem.fingerprintStamp(at: link) == stamp else { return nil }
         }
+        // 링크 대상의 종류가 바뀌어도(끊어진 링크의 대상 생성, 파일이던 대상이 디렉터리로) 부모 디렉터리 지문은 그대로다.
+        for probe in record.linkKinds where fileSystem.entryKind(at: probe.path) != probe.kind { return nil }
+        // 걷지 않은 디렉터리 항목은 걸은 디렉터리 목록에 아래가 없다. 바깥 홉을 거친 재지정이나 끊어진 `.git` 링크의 대상
+        // 생성처럼 어느 지문에도 드러나지 않는 변화가 있으므로 대상 지문과 `.git` 유무를 다시 본다.
+        for probe in record.unwalkedEntries where !probe.isCurrent(in: fileSystem) { return nil }
         // 재사용한 디렉터리도 이번 지문에서 관측된 것으로 표시해 목록 레코드가
         // 가지치기되지 않게 한다.
         lock.lock()
@@ -683,11 +689,12 @@ fileprivate final class AnalysisInputFingerprintCache: @unchecked Sendable {
     /// 탐색 결과를 루트와 필터에 묶어 둔다. 열거한 디렉터리 중 지문이 없거나
     /// 열거에 실패한 것이 있으면 검증할 수 없으므로 — 실패는 다음 지문에서 다시
     /// 시도돼야 하므로 — 저장하지 않는다. 버려진 링크 파일과 따라가지 않은 루트 밖
-    /// 디렉터리 링크의 지문도 함께 남긴다.
+    /// 디렉터리 링크의 지문, 목록에 든 디렉터리 아닌 링크의 종류, 걷지 않은 디렉터리 항목의 대상 지문과 `.git` 유무도 함께 남긴다.
     fileprivate func storeWalk(
         root: String, filter: PathFilter?, directories walked: [String],
         discardedLinks: [String], externalLinks: [String], repositoryBoundaries: [String],
         repositoryBoundaryLinks: [String], result: [String], outsideScope: [OutsideScopeCandidate],
+        linkKinds: [LinkKindProbe], unwalkedEntries: [UnwalkedEntryProbe],
         fileSystem: any FileSystem
     ) {
         guard let resolvedRoot = walked.first else { return }
@@ -718,9 +725,20 @@ fileprivate final class AnalysisInputFingerprintCache: @unchecked Sendable {
         lock.lock()
         walks[root] = WalkRecord(
             filter: filter, dirStamps: dirStamps, linkStamps: linkStamps, result: result,
-            outsideScope: outsideScope, externalLinks: externalLinks, repositoryBoundaries: repositoryBoundaries
+            outsideScope: outsideScope, externalLinks: externalLinks, repositoryBoundaries: repositoryBoundaries,
+            linkKinds: linkKinds, unwalkedEntries: unwalkedEntries
         )
         lock.unlock()
+    }
+
+    /// 지문을 얻지 못한 디렉터리(대상을 잃은 링크 등)의 이전 목록을 버린다.
+    ///
+    /// 남겨 두면 경계와 링크 기록이 그 목록을 다시 읽어 사라진 `.git` 을 계속 싣고, 탐색 결과가 그 낡은 지문으로 저장되어
+    /// 다음 지문마다 다시 걷는다.
+    fileprivate func forgetEntries(at path: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        directories[path] = nil
     }
 
     fileprivate func resetObservations() {
@@ -763,6 +781,74 @@ fileprivate final class AnalysisInputFingerprintCache: @unchecked Sendable {
         let externalLinks: [String]
         /// 중첩 .git 항목의 존재는 소스 내용이 같아도 분석 범위를 바꾼다.
         let repositoryBoundaries: [String]
+        /// 목록에 든 디렉터리 아닌 링크와 열거할 때의 종류. 재사용 전에 지금도 같은 종류로 풀리는지 다시 본다.
+        let linkKinds: [LinkKindProbe]
+        /// 걷지 않은 디렉터리 항목의 대상 지문과 `.git` 유무. 재사용 전에 그대로인지 다시 본다.
+        let unwalkedEntries: [UnwalkedEntryProbe]
+    }
+}
+
+/// 디렉터리 항목이 가리키는 것의 종류. 탐색은 디렉터리만 걷고 일반 파일만 목록에 넣는다.
+fileprivate enum EntryKind: Equatable {
+    case directory
+    case regularFile
+    /// 끊어진 링크, FIFO·소켓·장치를 가리키는 링크. 탐색은 건너뛴다.
+    case other
+}
+
+/// 목록에 든 디렉터리 아닌 심볼릭 링크 하나와 열거할 때의 종류.
+fileprivate struct LinkKindProbe {
+    /// 링크 경로(목록의 철자).
+    let path: String
+    /// 목록이 적은 종류. 탐색 결과는 이 종류로 만들어졌다.
+    let kind: EntryKind
+}
+
+/// 탐색이 내려가기로 했지만 걷지 않은 디렉터리 항목 하나(이미 걸은 실제 디렉터리를 가리키는 항목, 루트 밖 디렉터리 링크).
+fileprivate struct UnwalkedEntryProbe {
+    /// 디렉터리 항목 경로.
+    let entry: String
+    /// 탐색 뒤 항목의 지문(링크를 따라간 stat). 바깥 홉을 거친 재지정은 항목의 부모 디렉터리 지문에 드러나지 않는다.
+    let entryStamp: DirectoryListingStamp?
+    /// `<디렉터리 항목>/.git`.
+    let marker: String
+    /// 소스 발견과 같은 판정(`repositoryMarkerExists`)으로 있었는지.
+    let markerExists: Bool
+
+    /// 대상 지문과 `.git` 유무가 기록한 그대로인지. stat 한 번과 파일 확인 한두 번이다.
+    func isCurrent(in fileSystem: any FileSystem) -> Bool {
+        fileSystem.directoryListingStamp(at: entry) == entryStamp
+            && fileSystem.repositoryMarkerExists(at: marker) == markerExists
+    }
+}
+
+fileprivate extension DirectoryEntry {
+    /// 목록이 적은 종류. 심볼릭 링크는 열거할 때 따라간 대상의 종류다.
+    var listedKind: EntryKind { isDirectory ? .directory : isRegularFile ? .regularFile : .other }
+}
+
+fileprivate extension FileSystem {
+    /// 경로가 지금 가리키는 것의 종류. 링크는 따라간다. 지문을 얻지 못하면(끊어진 링크) `other` 다.
+    ///
+    /// stat 한 번이다(`directoryListingStamp` 는 링크를 따라간다). 파일 지문과 달리 realpath 를 부르지 않는다. 링크 항목의
+    /// 종류를 정하는 `LocalFileSystem.directoryEntries` 도 stat 으로 정한다.
+    func entryKind(at path: String) -> EntryKind {
+        guard let stamp = directoryListingStamp(at: path) else { return .other }
+        switch stamp.mode & 0o170000 {
+        case 0o040000: return .directory
+        case 0o100000: return .regularFile
+        default: return .other
+        }
+    }
+
+    /// 경로에 저장소 표시(`.git` 디렉터리·파일, 대상이 있는 링크 등 무엇이든)가 있는지.
+    ///
+    /// 소스 발견(`ProjectFileInventory`)이 디렉터리 항목마다 하는 `fileExists(path + "/.git") || directoryExists(path + "/.git")`
+    /// 과 같은 판정이다. 걷지 않은 디렉터리 항목과 걸은 디렉터리의 `.git` 링크에만 쓴다. 걸은 디렉터리의 나머지 경계는 목록에서
+    /// 이름이 정확히 `.git` 이고 디렉터리나 일반 파일인 항목으로 정하므로(`repositoryMarkers`), 대소문자를 가리지 않는 볼륨의
+    /// `.GIT` 이나 FIFO·소켓 `.git` 은 발견과 다르게 본다.
+    func repositoryMarkerExists(at path: String) -> Bool {
+        fileExists(at: path) || directoryExists(at: path)
     }
 }
 
@@ -771,6 +857,10 @@ fileprivate final class AnalysisInputFingerprintCache: @unchecked Sendable {
 /// 디렉터리의 지문(mtime·ctime·inode·mode)이 그대로이면 항목 구성이 바뀌지
 /// 않은 것으로 본다. 파일 내용 변경은 파일별 지문이 따로 잡으므로 이 목록은 구조
 /// 변화만 감시하면 된다. 지문을 제공하지 않는 구현은 매번 열거한다.
+///
+/// 예외는 심볼릭 링크 항목이다. 대상이 생기거나 사라지거나 종류가 바뀌어도 부모 디렉터리 지문은 그대로라, 캐시한
+/// 목록의 링크가 지금 다른 종류로 풀리면 다시 열거한다(링크마다 stat 한 번, 링크가 없는 목록은 더하지 않는다). 지문을
+/// 얻지 못한 디렉터리는 이전 목록을 버린다.
 fileprivate struct CachedListingFileSystem: FileSystem {
     let base: any FileSystem
     let cache: AnalysisInputFingerprintCache
@@ -778,9 +868,11 @@ fileprivate struct CachedListingFileSystem: FileSystem {
     func directoryEntries(at path: String) throws -> [DirectoryEntry] {
         cache.observeDirectory(path)
         guard let stamp = base.directoryListingStamp(at: path) else {
+            cache.forgetEntries(at: path)
             return try base.directoryEntries(at: path)
         }
-        if let cached = cache.cachedEntries(at: path, stamp: stamp) {
+        if let cached = cache.cachedEntries(at: path, stamp: stamp),
+           !cached.contains(where: { $0.isSymbolicLink && base.entryKind(at: $0.path) != $0.listedKind }) {
             return cached
         }
         // 열거에 실패해도 지문은 남겨 둔다 — 권한 회복처럼 열거 결과를 바꾸는
@@ -1036,6 +1128,7 @@ private struct AnalysisInputFingerprinter {
         var discardedLinks: [String] = []
         var externalLinks: [String] = []
         var outsideScope: [String] = []
+        var descended: Set<String> = []
         // 소스 루트는 소스 발견처럼 루트가 아닌 저장소 경계 아래를 가린다. 그 아래 범위 밖 후보는 발견이 세지 않는다.
         let paths = fileSystem.recursiveFiles(
             under: root, separatesNestedRepositories: filter != nil,
@@ -1048,21 +1141,65 @@ private struct AnalysisInputFingerprinter {
                 case .skipped: return false
                 }
             },
-            shouldDescend: shouldDescend,
+            shouldDescend: { path in
+                guard shouldDescend(path) else { return false }
+                descended.insert(path)
+                return true
+            },
             onDirectory: { walked.append($0) }, onDiscardedLink: { discardedLinks.append($0) },
             onExternalDirectoryLink: { externalLinks.append($0) }
         )
         let markers = filter == nil ? (paths: [String](), links: [String]())
             : repositoryMarkers(in: walked, cache: cache)
+        let unwalked = filter == nil ? [] : unwalkedEntries(descended: descended, walked: walked)
+        let boundaries = Array(Set(markers.paths + unwalked.filter(\.markerExists).map(\.marker))).sorted()
         // 같은 실제 디렉터리를 두 길로 걸으면 같은 철자가 두 번 모인다.
         let candidates = outsideScopeCandidates(Array(Set(outsideScope)).sorted())
         cache?.storeWalk(
             root: root, filter: filter, directories: walked, discardedLinks: discardedLinks,
-            externalLinks: externalLinks, repositoryBoundaries: markers.paths,
-            repositoryBoundaryLinks: markers.links, result: paths, outsideScope: candidates, fileSystem: fileSystem
+            externalLinks: externalLinks, repositoryBoundaries: boundaries,
+            repositoryBoundaryLinks: markers.links, result: paths, outsideScope: candidates,
+            linkKinds: linkKinds(in: walked, cache: cache), unwalkedEntries: unwalked, fileSystem: fileSystem
         )
         return WalkedFiles(paths: paths, outsideScope: candidates, externalLinks: externalLinks,
-            repositoryBoundaries: markers.paths)
+            repositoryBoundaries: boundaries)
+    }
+
+    /// 탐색이 내려가기로 했지만 걷지 않은 디렉터리 항목마다 대상 지문과 `.git` 경로·유무(경로 정렬).
+    ///
+    /// 소스 발견은 디렉터리 항목마다 `.git` 이 있는지 먼저 보고, 있으면 그 항목 경로를 저장소로 세고 내려가지 않는다
+    /// (`ProjectFileInventory`). 지문 탐색은 걸은 디렉터리의 목록에서만 `.git` 을 찾으므로 걷지 않은 항목 — 이미 걸은 실제
+    /// 디렉터리를 가리키는 항목(`App/LibLink -> ../Vendor/Lib`)과 루트 밖 디렉터리 링크 — 아래의 `.git` 은 보지 못했다. 그래서
+    /// 그런 링크를 새로 만들거나 루트 밖 대상의 `.git` 이 사라져도 발견의 개수는 바뀌는데 세대는 그대로였다. 걷지 않은 항목은
+    /// 그런 링크(와 링크가 먼저 걸은 원래 디렉터리)뿐이라 수가 적다. 중첩 저장소 안의 항목도 포함한다 — 발견은 그 안을 걷지
+    /// 않으므로 필요 없는 새 세대를 만들 수 있지만, 걸은 디렉터리의 `.git` 도 이미 그렇게 싣는다. 대상 지문은 링크가 바깥
+    /// 홉(`App/L -> /outside/hop`)을 거쳐 재지정되는 것을 잡는다.
+    private func unwalkedEntries(descended: Set<String>, walked: [String]) -> [UnwalkedEntryProbe] {
+        let fileSystem = environment.fileSystem
+        return descended.subtracting(walked).sorted().map { entry in
+            let marker = entry + "/.git"
+            return UnwalkedEntryProbe(entry: entry, entryStamp: fileSystem.directoryListingStamp(at: entry),
+                marker: marker, markerExists: fileSystem.repositoryMarkerExists(at: marker))
+        }
+    }
+
+    /// 방금 걸은 디렉터리의 목록에 든 디렉터리 아닌 링크와 그 종류(경로 정렬). 세션 캐시가 없으면 빈 목록이다.
+    ///
+    /// 링크 대상의 종류가 바뀌어도 걸은 디렉터리의 지문은 그대로다. 그래서 대상이 탐색이 걷지 않는 곳(`.build`, 루트 밖, 다른
+    /// 범위 밖 디렉터리)에서 생기거나 디렉터리로 바뀌면 소스 발견은 그 링크나 그 아래를 세는데 지문은 이전 탐색을 재사용했다 —
+    /// 범위 밖 무시 링크와 범위 안 링크 모두 그랬다. 디렉터리 링크는 걸었으면 자기 목록 지문이, 걷지 않았으면 걷지 않은
+    /// 항목 기록이나 루트 밖 링크 지문이 맡는다(이름으로 가지치기한 링크는 종류와 무관하게 걷지 않는다). 종류는 목록이 적은
+    /// 그대로 남겨, 탐색과 기록 사이의 변화도 다음 지문이 본다.
+    /// 캐시 없는 지문은 매번 새로 걸으므로 확인할 것이 없다.
+    private func linkKinds(in directories: [String], cache: AnalysisInputFingerprintCache?) -> [LinkKindProbe] {
+        guard let cache else { return [] }
+        var kinds: [String: EntryKind] = [:]
+        for directory in directories {
+            for entry in cache.observedEntries(at: directory) ?? [] where entry.isSymbolicLink && !entry.isDirectory {
+                kinds[entry.path] = entry.listedKind
+            }
+        }
+        return kinds.keys.sorted().map { LinkKindProbe(path: $0, kind: kinds[$0] ?? .other) }
     }
 
     /// 범위 밖 후보마다 항목 자체가 심볼릭 링크인지 붙인다. 탐색을 새로 할 때만 부른다.
@@ -1087,6 +1224,11 @@ private struct AnalysisInputFingerprinter {
     }
 
     /// 캐시된 디렉터리 항목에서 경계를 얻는다. warm 조회는 walk 결과와 경계 목록을 함께 재사용한다.
+    ///
+    /// 경계는 걸은 철자(`<디렉터리>/.git`)로 적는다. 소스 발견도 디렉터리 항목 경로로 세고, 캐시 없는 지문(아래 분기)도 그렇게
+    /// 적는다. 링크로 걸은 디렉터리의 목록은 항목을 실제 경로로 적으므로(`LocalFileSystem.directoryEntries`) 항목 철자를 쓰면
+    /// 원래 디렉터리보다 먼저 걸은 저장소 루트 링크(`Zlink -> Vendor/Lib`)가 `Vendor/Lib/.git` 으로 적혀 링크를 새로 만들어도
+    /// 세대가 그대로였다.
     private func repositoryMarkers(
         in directories: [String], cache: AnalysisInputFingerprintCache?
     ) -> (paths: [String], links: [String]) {
@@ -1094,13 +1236,13 @@ private struct AnalysisInputFingerprinter {
         var links: [String] = []
         for directory in directories {
             if let entries = cache?.observedEntries(at: directory) {
+                let marker = directory + "/.git"
                 for entry in entries where (entry.path as NSString).lastPathComponent == ".git" {
                     // 끊어진 .git 링크도 감시해야 대상 생성이 부모 stamp 없이 경계를 만들지 못한다.
                     if entry.isSymbolicLink {
                         links.append(entry.path)
-                        if environment.fileSystem.fileExists(at: entry.path)
-                            || environment.fileSystem.directoryExists(at: entry.path) { paths.append(entry.path) }
-                    } else if entry.isRegularFile || entry.isDirectory { paths.append(entry.path) }
+                        if environment.fileSystem.repositoryMarkerExists(at: entry.path) { paths.append(marker) }
+                    } else if entry.isRegularFile || entry.isDirectory { paths.append(marker) }
                 }
             } else {
                 let path = directory + "/.git"

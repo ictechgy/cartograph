@@ -1106,6 +1106,114 @@ struct AnalysisSessionTests {
         #expect(!second.limitations.contains { $0.hasPrefix("symlinked-directories-outside-root:") })
     }
 
+    @Test("이미 걸은 디렉터리를 가리키는 링크가 바깥 홉의 재지정으로 루트 밖을 가리키면 새 세대와 한계를 만든다")
+    func revisitedLinkRetargetThroughOutsideHopInvalidatesWalk() throws {
+        let parent = try makeTemporaryProject()
+        defer {
+            do { try FileManager.default.removeItem(atPath: parent) } catch {
+                Issue.record("임시 디렉터리를 지우지 못했다: \(error)")
+            }
+        }
+        let root = parent + "/root"
+        let outside = parent + "/outside"
+        let mid = parent + "/mid"
+        let fileSystem = CountingLocalFileSystem()
+        try fileSystem.write(text: "struct App {}", to: root + "/F.m")
+        try fileSystem.write(text: "struct Shared {}", to: root + "/Shared/S.m")
+        try fileSystem.write(text: "unit", to: root + "/index-store/v5/units/App-unit")
+        try fileSystem.write(text: "struct Outside {}", to: outside + "/X.m")
+        // 탐색은 `Shared` 를 `Alias` 보다 먼저 걷는다. `Alias` 는 루트 밖 홉 mid 를 거쳐 이미 걸은 `Shared` 를 가리키므로
+        // 걷지 않는다. mid 만 바꾸면 루트의 디렉터리 구성도, `Alias` 아래 `.git` 유무도 그대로다.
+        try FileManager.default.createSymbolicLink(atPath: mid, withDestinationPath: root + "/Shared")
+        try FileManager.default.createSymbolicLink(atPath: root + "/Alias", withDestinationPath: mid)
+        let service = makeLocalService(fileSystem: fileSystem, project: root, source: root + "/F.m")
+        let session = try AnalysisSession(service: service)
+        let first = try session.status()
+        #expect(!first.limitations.contains { $0.hasPrefix("symlinked-directories-outside-root:") })
+
+        try FileManager.default.removeItem(atPath: mid)
+        try FileManager.default.createSymbolicLink(atPath: mid, withDestinationPath: outside)
+        let second = try session.status()
+        #expect(second.generation == first.generation + 1)
+        #expect(second.limitations.contains { $0.hasPrefix("symlinked-directories-outside-root: 1 ") })
+        #expect(second.limitations == (try AnalysisSession(service: service).status().limitations))
+    }
+
+    @Test("목록에 든 링크의 종류가 바뀌거나 걸은 디렉터리 링크가 대상을 잃으면 다시 걷고 낡은 경계를 남기지 않으며 그 뒤로는 탐색을 재사용한다")
+    func linkKindChangesRefreshWalkWithoutStaleBoundaryOrRewalkLoop() throws {
+        let root = try makeTemporaryProject()
+        defer {
+            do { try FileManager.default.removeItem(atPath: root) } catch {
+                Issue.record("임시 디렉터리를 지우지 못했다: \(error)")
+            }
+        }
+        let fileSystem = CountingLocalFileSystem()
+        let source = root + "/App.m"
+        try fileSystem.write(text: "struct App {}", to: source)
+        try fileSystem.write(text: "unit", to: root + "/index-store/v5/units/App-unit")
+        // `.swiftpm` 은 탐색이 걷지 않지만 제외 글롭에는 없다. 아래 두 링크로만 그 안에 닿는다. `Dep` 의 대상은 소스 없이
+        // `.git` 만 있는 저장소 루트라, 대상이 사라져도 지문에서 바뀌는 것은 경계뿐이다.
+        try fileSystem.write(text: "data", to: root + "/.swiftpm/out")
+        try fileSystem.write(text: "gitdir: /nonexistent", to: root + "/.swiftpm/dep/.git")
+        try FileManager.default.createSymbolicLink(atPath: root + "/Out", withDestinationPath: ".swiftpm/out")
+        try FileManager.default.createSymbolicLink(atPath: root + "/Dep", withDestinationPath: ".swiftpm/dep")
+        let service = makeLocalService(fileSystem: fileSystem, project: root, source: source)
+        let session = try AnalysisSession(service: service)
+        let first = try session.status()
+        #expect(first.limitations.contains { $0.hasPrefix("source-discovery-exclusions: 1 ") })
+
+        // 파일을 가리키던 링크의 대상이 소스가 든 디렉터리로 바뀐다. 루트 목록과 걸은 디렉터리의 지문은 그대로다.
+        try fileSystem.removeItem(at: root + "/.swiftpm/out")
+        try fileSystem.write(text: "struct X {}", to: root + "/.swiftpm/out/X.m")
+        let directoryTarget = try session.status()
+        let freshDirectoryTarget = try AnalysisSession(service: service).status()
+        #expect(directoryTarget.generation == first.generation + 1)
+        #expect(directoryTarget.fingerprint == freshDirectoryTarget.fingerprint)
+        #expect(directoryTarget.limitations == freshDirectoryTarget.limitations)
+
+        // 걸은 디렉터리 링크가 대상을 잃는다. 열거할 수 없게 된 그 디렉터리의 이전 목록에서 `.git` 을 다시 읽으면 안 된다.
+        try fileSystem.removeItem(at: root + "/.swiftpm/dep")
+        let lostTarget = try session.status()
+        let freshLostTarget = try AnalysisSession(service: service).status()
+        #expect(lostTarget.generation == directoryTarget.generation + 1)
+        #expect(lostTarget.fingerprint == freshLostTarget.fingerprint)
+        #expect(lostTarget.limitations == freshLostTarget.limitations)
+        #expect(!lostTarget.limitations.contains { $0.hasPrefix("source-discovery-exclusions:") })
+
+        // 그 뒤 구조가 그대로면 탐색 결과를 재사용한다. 대상을 잃은 링크를 걸은 결과를 낡은 지문으로 저장하면 매번 다시 걷는다.
+        let settled = fileSystem.directoryEnumerations
+        #expect(try session.status().generation == lostTarget.generation)
+        #expect(fileSystem.directoryEnumerations == settled)
+    }
+
+    @Test("지문을 얻지 못하게 된 디렉터리의 이전 목록에서 경계를 다시 읽지 않는다")
+    func directoryWithoutStampDoesNotReuseItsOldListing() throws {
+        let root = try makeTemporaryProject()
+        defer {
+            do { try FileManager.default.removeItem(atPath: root) } catch {
+                Issue.record("임시 디렉터리를 지우지 못했다: \(error)")
+            }
+        }
+        let fileSystem = StamplessDirectoryFileSystem()
+        try fileSystem.write(text: "struct App {}", to: root + "/App.m")
+        try fileSystem.write(text: "struct Other {}", to: root + "/Nested/Other.m")
+        try fileSystem.write(text: "gitdir: /nonexistent", to: root + "/Nested/.git")
+        try fileSystem.write(text: "unit", to: root + "/index-store/v5/units/App-unit")
+        let service = makeLocalService(fileSystem: fileSystem, project: root, source: root + "/App.m")
+        let session = try AnalysisSession(service: service)
+        let first = try session.status()
+        #expect(first.limitations.contains { $0.hasPrefix("source-discovery-exclusions: 1 ") })
+
+        // 대상을 잃은 링크처럼 그 디렉터리의 지문을 더는 얻지 못한다. 캐시는 이전 목록을 남겨 두면 안 된다.
+        fileSystem.hideStamps(ofComponent: "Nested")
+        try fileSystem.removeItem(at: root + "/Nested/.git")
+        let second = try session.status()
+        let fresh = try AnalysisSession(service: service).status()
+        #expect(second.generation == first.generation + 1)
+        #expect(second.fingerprint == fresh.fingerprint)
+        #expect(second.limitations == fresh.limitations)
+    }
+
     @Test("일시적으로 열거에 실패한 디렉터리가 낀 탐색 결과는 캐시하지 않는다")
     func transientEnumerationFailureIsNotCached() throws {
         let root = try makeTemporaryProject()
@@ -1689,6 +1797,33 @@ private final class BlockedEnumerationFileSystem: FileSystem, @unchecked Sendabl
     }
     func modificationDate(at path: String) -> Date? { base.modificationDate(at: path) }
     func fingerprintStamp(at path: String) -> FileFingerprintStamp? { base.fingerprintStamp(at: path) }
+    var currentDirectoryPath: String { base.currentDirectoryPath }
+}
+
+/// 마지막 경로 성분이 숨긴 이름인 경로의 운영체제 지문을 주지 않는 로컬 파일 시스템.
+///
+/// 목록은 그대로 읽히는데 지문만 없는 디렉터리를 만든다. 지문 없는 목록을 캐시가 어떻게 다루는지 고정하는 데 쓴다.
+private final class StamplessDirectoryFileSystem: FileSystem, @unchecked Sendable {
+    private let base = LocalFileSystem()
+    private let lock = NSLock()
+    private var hiddenComponents: Set<String> = []
+
+    /// 이 이름으로 끝나는 경로의 지문을 이후로 주지 않는다.
+    func hideStamps(ofComponent component: String) { lock.withLock { _ = hiddenComponents.insert(component) } }
+
+    func realPath(at path: String) throws -> String { try base.realPath(at: path) }
+    func fileExists(at path: String) -> Bool { base.fileExists(at: path) }
+    func directoryExists(at path: String) -> Bool { base.directoryExists(at: path) }
+    func readData(at path: String) throws -> Data { try base.readData(at: path) }
+    func write(_ data: Data, to path: String) throws { try base.write(data, to: path) }
+    func removeItem(at path: String) throws { try base.removeItem(at: path) }
+    func contentsOfDirectory(at path: String) throws -> [String] { try base.contentsOfDirectory(at: path) }
+    func directoryEntries(at path: String) throws -> [DirectoryEntry] { try base.directoryEntries(at: path) }
+    func modificationDate(at path: String) -> Date? { base.modificationDate(at: path) }
+    func fingerprintStamp(at path: String) -> FileFingerprintStamp? {
+        let component = (path as NSString).lastPathComponent
+        return lock.withLock { hiddenComponents.contains(component) } ? nil : base.fingerprintStamp(at: path)
+    }
     var currentDirectoryPath: String { base.currentDirectoryPath }
 }
 
