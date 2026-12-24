@@ -334,16 +334,22 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         case .plain:
             let isModuleFunction = surface.chains(matching: declaration).isEmpty
             let isOwned = isModuleFunction ? !declaresMethod(named: declaration.name) : declaration.ownerMatches(chain)
-            return isOwned && !functionNames.hides(declaration.name, at: node) ? .match : .none
+            guard isOwned else { return .none }
+            // 지역 이름에 묶은 멤버(`let send = x.send`)는 `x.send(…)` 로 부를 때와 같은 규칙으로 증명한다.
+            return functionNames.hides(declaration.name, at: node) { receiverMatch($0, declaration) == .match } ? .none : .match
         case let .member(base, _):
-            if Self.isSelfReference(base) { return declaration.ownerMatches(chain) ? .match : .none }
-            if let dotted = HTTPSyntax.dottedName(base), dotted.first?.first?.isUppercase == true {
-                return declaration.ownerMatches(dotted) ? .match : .none
-            }
-            return receiverType(of: base).map({ declaration.ownerMatches([$0]) }) == true ? .match : .unproven
+            return receiverMatch(base, declaration)
         case .implicit:
             return .none
         }
+    }
+
+    private func receiverMatch(_ base: ExprSyntax, _ declaration: HTTPWrapperDeclaration) -> HTTPWrapperMatch {
+        if Self.isSelfReference(base) { return declaration.ownerMatches(chain) ? .match : .none }
+        if let dotted = HTTPSyntax.dottedName(base), dotted.first?.first?.isUppercase == true {
+            return declaration.ownerMatches(dotted) ? .match : .none
+        }
+        return receiverType(of: base).map({ declaration.ownerMatches([$0]) }) == true ? .match : .unproven
     }
 
     /// 수신자를 증명하지 못한 호출을 세어도 되는지. 시그니처를 알면 레이블 일치가, 모르면 경로

@@ -23,6 +23,13 @@ struct HTTPWrapperSelectionTests {
         )
     }
 
+    private static func positional(owner: String = "Endpoint") -> HTTPWrapperDeclaration {
+        HTTPWrapperDeclaration(
+            language: "swift", kind: .function, owner: owner, name: "send", methodArg: nil,
+            pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root
+        )
+    }
+
     private static func scan(_ source: String, _ wrappers: [HTTPWrapperDeclaration]) -> RouteCallScanResult {
         HTTPWrapperArgumentTests.scan(source, wrappers: wrappers, types: "")
     }
@@ -734,6 +741,7 @@ struct HTTPWrapperSelectionTests {
             ("", "run { [send = self.send] in \(items) }"),
             // 선언하지 않는 빌드에서는 메서드를 부른다.
             ("", "#if DEBUG\nlet send = mock\n#endif\n\(items)"), ("", "#if DEBUG\nlet send = mock\n#elseif TEST\nlet send = mock\n#endif\n\(items)"),
+            ("", "#if DEBUG\nlet send = mock\n#else\nprint(1)\n#endif\n\(items)"),
         ] {
             let source = """
                 final class Endpoint {
@@ -743,11 +751,7 @@ struct HTTPWrapperSelectionTests {
                     }
                 }
                 """
-            let wrapper = HTTPWrapperDeclaration(
-                language: "swift", kind: .function, owner: "Endpoint", name: "send", methodArg: nil,
-                pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root
-            )
-            #expect(Self.routes(Self.scan(source, [wrapper])) == ["GET /items"], "\(source)")
+            #expect(Self.routes(Self.scan(source, [Self.positional()])) == ["GET /items"], "\(source)")
         }
         // 파일 최상위의 선언은 지역 이름이 아니라 래퍼로 적은 모듈 함수다.
         for source in [
@@ -766,6 +770,158 @@ struct HTTPWrapperSelectionTests {
             }
             """
         #expect(Self.routes(Self.scan(local, [Self.function()])) == ["GET /items"])
+    }
+
+    @Test("기본 인자와 캡처 초기식은 매개변수와 캡처 이름이 보이기 전의 바깥 함수를 부른다")
+    func signatureNamesAreVisibleOnlyInBodies() {
+        for member in [
+            "static func load(send: String = send(\"/items\")) { BODY }",
+            "static func load(id: String = send(\"/items\"), with send: (String) -> Void) { BODY }",
+            "init(send: String = send(\"/items\")) { BODY }",
+            "static subscript(send: String = send(\"/items\")) -> String { BODY }",
+            "static func load() { run { [item = send(\"/items\")] (send: (String) -> Void) in BODY } }",
+            "static func load() { run { [item = send(\"/items\")] send in BODY } }",
+            // 캡처끼리도 서로의 초기식에서는 보이지 않는다.
+            "static func load() { run { [send = chat.send, item = send(\"/items\")] in BODY } }",
+        ] {
+            let source = """
+                struct Endpoint {
+                    static func send(_ path: String) -> String { path }
+                    \(member.replacing("BODY", with: "send(\"/chat\")"))
+                    static func control() { _ = Endpoint.send("/control") }
+                }
+                """
+            let result = Self.scan(source, [Self.positional()])
+            #expect(Self.routes(result) == ["GET /items", "GET /control"], "\(source)")
+            #expect(result.counts == RouteCallScanCounts(), "\(source)")
+        }
+        // 지역 함수의 기본 인자는 그 바깥 함수의 매개변수를 부른다.
+        let nested = """
+            struct Endpoint {
+                static func send(_ path: String) -> String { path }
+                static func load(send: (String) -> String) { func inner(send: String = send("/chat")) {} }
+            }
+            """
+        #expect(Self.routes(Self.scan(nested, [Self.positional()])).isEmpty)
+    }
+
+    @Test("가장 가까운 선언이 실제 멤버를 묶었으면 더 바깥의 같은 이름과 상관없이 래퍼 호출이다")
+    func nearestBindingToMemberIsWrapperCall() {
+        for (parameters, body) in [
+            ("send: (String) -> Void", "do { let send = self.send; send(\"/items\") }"),
+            ("send: (String) -> Void", "run { [send = self.send] in send(\"/items\") }"),
+            ("send: (String) -> Void", "run { [weak self] in guard let send = self?.send else { return }; send(\"/items\") }"),
+            ("send: (String) -> Void", "if let send = self?.send { send(\"/items\") }"),
+            ("send: (String) -> Void", "if case let send? = self?.send { send(\"/items\") }"),
+            // `guard` 는 같은 블록의 이름도 다시 묶는다.
+            ("send: (String) -> Void, chat: Chat?", "guard let send = chat?.send else { return }; guard let send = self?.send else { return }; send(\"/items\")"),
+            ("send: (String) -> Void", "switch self.send { case let send: send(\"/items\") }"),
+            // 안쪽에서 다시 풀어 묶은 이름은 그 바깥의 것을 따른다.
+            ("send: (String) -> Void", "do { let send = self.send; run { [send] in send(\"/items\") } }"),
+            ("send: (String) -> Void", "let run = { let send = self.send; if ready { let send = send; send(\"/items\") } }"),
+            ("send: (String) -> Void", "do { let send = Self.send; send(\"/items\") }"),
+            ("send: (String) -> Void", "do { let send = Endpoint.send; send(\"/items\") }"),
+            ("send: (String) -> Void", "run { [send = Endpoint.send] in send(\"/items\") }"),
+            ("send: (String) -> Void", "do { let send = App.Endpoint.send as (String) -> Void; send(\"/items\") }"),
+            ("", "let send = Endpoint.send; send(\"/items\")"),
+            // 수신자의 타입을 아는 다른 값의 멤버.
+            ("send: (String) -> Void, client: Endpoint", "do { let send = client.send; send(\"/items\") }"),
+            // 주입한 함수가 없으면 멤버를 부른다.
+            ("send: ((String) -> Void)?", "let send = send ?? self.send; send(\"/items\")"),
+            ("send: (String) -> Void", "do { let send = isMock ? send : (self.send); send(\"/items\") }"),
+            ("", "let send = isMock ? chat.send : send; send(\"/items\")"),
+            // 어느 한 빌드라도 멤버를 부른다.
+            ("send: (String) -> Void", "do {\n#if DEBUG\nlet send = mock\n#else\nlet send = self.send\n#endif\nsend(\"/items\") }"),
+            ("send: (String) -> Void", "do {\n#if DEBUG\nlet send = self.send\n#endif\nsend(\"/items\") }"),
+        ] {
+            let source = """
+                struct Endpoint {
+                    func send(_ path: String) {}
+                    func load(\(parameters)) {
+                        \(parameters.isEmpty ? "" : "send(\"/chat\")")
+                        \(body)
+                        self.send("/control")
+                    }
+                }
+                """
+            let result = Self.scan(source, [Self.positional(owner: "App.Endpoint")])
+            #expect(Self.routes(result) == ["GET /items", "GET /control"], "\(source)")
+            #expect(result.counts == RouteCallScanCounts(), "\(source)")
+        }
+    }
+
+    @Test("가장 가까운 선언이 다른 함수를 묶었으면 더 바깥에서 멤버를 묶었어도 래퍼 호출이 아니다")
+    func nearestBindingToOtherFunctionHidesMember() {
+        for body in [
+            "let send = self.send; do { let send = chat.send; send(\"/chat\") }",
+            "let send = self.send; run { send in send(\"/chat\") }", "run { [send = self.send] (send: (String) -> Void) in send(\"/chat\") }",
+            "if let send = self?.send, let send = chat.send { send(\"/chat\") }",
+            "let send = self.send; guard let send = chat?.send else { return }; send(\"/chat\")",
+            // 다른 타입의 같은 이름 멤버와 타입을 알 수 없는 수신자.
+            "let send = Chat.send; send(\"/chat\")", "let send = Chat.Endpoint.send; send(\"/chat\")", "let send = chat.send; send(\"/chat\")",
+            "let send = self.reply; send(\"/chat\")", "let send: (String) -> Void = .send; send(\"/chat\")",
+            "let send = mock ?? chat.send; send(\"/chat\")", "let send = mock; do { let send = isMock ? send : chat.send; send(\"/chat\") }", "let send = isMock ? mock : self.reply; send(\"/chat\")",
+            "let send = self.send\ndo {\n#if DEBUG\nlet send = mock\n#else\nlet send = chat.send\n#endif\nsend(\"/chat\") }",
+        ] {
+            let source = """
+                struct Endpoint {
+                    func send(_ path: String) {}
+                    func load() {
+                        \(body)
+                        self.send("/control")
+                    }
+                }
+                """
+            #expect(Self.routes(Self.scan(source, [Self.positional(owner: "App.Endpoint")])) == ["GET /control"], "\(source)")
+        }
+        // 선언하지 않는 빌드에서 보이는 것도 바깥 매개변수다.
+        let conditional = """
+            struct Endpoint {
+                func send(_ path: String) {}
+                func load(send: (String) -> Void) {
+                    do {
+                        #if DEBUG
+                        let send = mock
+                        #endif
+                        send("/chat")
+                    }
+                }
+            }
+            """
+        #expect(Self.routes(Self.scan(conditional, [Self.positional()])).isEmpty)
+        // 모듈 함수를 래퍼로 적었으면 멤버를 묶은 이름이 다른 함수고, 모듈로 한정한 이름이 그 함수다.
+        for (value, expected) in [("self.send", []), ("App.send", ["GET /items"])] {
+            let source = "struct Client: Sender { func load() { let send = \(value); send(\"/items\") } }"
+            #expect(Self.routes(Self.scan(source, [Self.positional(owner: "App")])) == expected, "\(source)")
+        }
+    }
+
+    @Test("한 선언에 묶은 이름은 자기 초기식에서는 보이지 않고 같은 선언의 다음 초기식부터 가린다")
+    func bindingsBecomeVisibleOneByOne() {
+        let closure = "{ (text: String) in print(text); return 1 }"
+        for (body, expected) in [
+            ("let send = \(closure), result = send(\"/chat\")\nprint(result)", []),
+            ("let id = 1, send = \(closure), result = send(\"/chat\")\nprint(result)", []),
+            ("let (send, id) = (\(closure), 1), result = send(\"/chat\")\nprint(result)", []),
+            ("let send = \(closure)\nlet result = send(\"/chat\")\nprint(result)", []),
+            ("let send = send(\"/items\")\nprint(send)", ["GET /items"]),
+            ("let id = send(\"/items\"), send = \(closure), result = send(\"/chat\")\nprint(result)", ["GET /items"]),
+            ("let send = self.send, result = send(\"/items\")\nprint(result)", ["GET /items"]),
+            // 자기 관찰자와 게터에서는 이미 보인다.
+            ("var send = \(closure) { didSet { send(\"/chat\") } }", []),
+            ("var send: (String) -> Int { send(\"/chat\"); return \(closure) }", []),
+        ] {
+            let source = """
+                struct Endpoint {
+                    func send(_ path: String) -> Int { 0 }
+                    func load() {
+                        \(body)
+                        self.send("/control")
+                    }
+                }
+                """
+            #expect(Self.routes(Self.scan(source, [Self.positional()])) == expected + ["GET /control"], "\(source)")
+        }
     }
 
     @Test("위치로 선언한 경로의 생성자 호출도 보지 못한 시그니처가 있으면 사실로 남긴다")

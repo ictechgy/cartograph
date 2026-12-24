@@ -379,6 +379,11 @@ struct HTTPWrapperArgumentTests {
             "if let e = Endpoint(pathKind: .items) { e.suffixes = [id] }",
             "guard let e = Endpoint(pathKind: .items) else { return }\ne.suffixes = [id]",
             "while let e = Endpoint(pathKind: .items) { e.suffixes = [id] }",
+            // 캡처 초기식과 기본 인자에서는 매개변수가 아직 보이지 않는다.
+            "let e = Endpoint(pathKind: .items)\nrun { [done = { e.suffixes = [id] }()] (e: Item) in send(e) }",
+            "let e = Endpoint(pathKind: .items)\nfunc change(e: Item = { e.suffixes = [id]; return e }()) {}",
+            // 같은 선언의 다음 초기식에서는 앞의 이름이 보인다.
+            "var e: Endpoint, done: Void = { e = Endpoint(pathKind: .items) }()\ne.suffixes = [id]",
         ] {
             #expect(Self.routes(Self.mutated("func load(id: String) {\n\(body)\n}")) == ["GET ?/a/b"], "\(body)")
         }
@@ -426,7 +431,7 @@ struct HTTPWrapperArgumentTests {
         let change = "e.suffixes.append(id)"
         for rebinding in [
             "if let e { \(change) }", "if let e = e { \(change) }", "if var e { \(change) }", "if flag, let e, let x = make() { \(change) }",
-            "if let e = (e as? Endpoint) { \(change) }", "if let `e` { \(change) }",
+            "if let e = (e as? Endpoint) { \(change) }", "if let e = e ?? other { \(change) }", "if let `e` { \(change) }",
             "if case let e? = e { \(change) }", "if case .some(let e) = e { \(change) }",
             "while let e { \(change) }", "do { guard let e else { return }; \(change) }", "do { let e = e!; \(change) }",
             "switch e { case let e?: \(change)\ndefault: break }", "run { [e = e] in \(change) }",
@@ -501,6 +506,8 @@ struct HTTPWrapperArgumentTests {
             "let e = Endpoint(pathKind: .items)\nfor e in items { e.suffixes = [id] }",
             "let e = Endpoint(pathKind: .items)\nif let e = other { e.suffixes = [id] }",
             "let e = Endpoint(pathKind: .items)\nif flag { let e = other; e.suffixes = [id] }",
+            "let e = Endpoint(pathKind: .items)\nif flag { let e = other, done: Void = { e.suffixes = [id] }() }",
+            "let e = Endpoint(pathKind: .items)\nif flag { let e = self.e; e.suffixes = [id] }",
             "let e = Endpoint(pathKind: .items)\nif flag { guard let e = other else { return }; e.suffixes = [id] }",
             "let e = Endpoint(pathKind: .items)\nswitch other { case let .some(e): e.suffixes = [id]; default: break }",
             "let e = Endpoint(pathKind: .items)\nstruct Local { var e: Item; mutating func f() { e.suffixes = [] } }",
