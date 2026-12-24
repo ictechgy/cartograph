@@ -73,7 +73,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Network: Actual {}`, not a `Zeta.Network.Provider` that only ends the same. A path that goes through a
   `typealias` is not resolved; then, and where a supertype's name fits several types, every same-named
   type stays a candidate for the initializers that store the path, a type nested in one of them is not
-  picked and the receiver stays unproven.
+  picked and the receiver stays unproven. The path is looked up from the file its clause is in: a
+  `private` or `fileprivate` `Outer.Network` declared in another file is skipped and the top-level
+  `Network.Provider` is the supertype, and where that file is not known every same-named type stays a
+  candidate. A name only an extension writes (`extension Network.Provider {}` with `class Network:
+  Actual {}`) does not stand in for the inherited `Actual.Provider`; the extension's initializers and
+  functions are read as that type's. Each type's supertypes are worked out once per lookup, so resolving
+  such paths no longer doubles with every level of nesting.
 - **Upgrade note:** `routes` no longer attaches a USR when the function or initializer indexed at the
   declaration's position has other argument labels (`load(id:)` in the index, `load(slug:)` or `load()` in
   the source). That index is older than the source, and the new request was attributed to the old method,
@@ -127,7 +133,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   subscript that takes the value as an argument (`Kind(rawValue: value.rawValue)`, `Optional(value)`,
   `routes[kind]`) may hold it, so rebinding the parameter's own name to such a call does not lose it; a
   property assigned from such a result is a candidate beside the parameter's name and the delegation
-  label, not a proof, so `self.log = String(describing: kind)` does not hide a change to `kind`. Initializers that call each other in a circle, or
+  label, not a proof, so `self.log = String(describing: kind)` does not hide a change to `kind`. That
+  also holds when the result is handed on (`self.init(log: Self.labels[kind]!)`, `super.init(log:
+  String(describing: kind))`): the property the reached initializer stores it in is a candidate, and a
+  property the body assigns the parameter to directly stays proven. Initializers that call each other in a circle, or
   more than eight deep, make a change to any property count. `partition(by:)`, `popFirst()`,
   `replace(_:with:)`, `trimPrefix(_:)` and the `withUnsafeMutableBufferPointer` family count as in-place
   changes of a suffix array like `reverse()` did.
