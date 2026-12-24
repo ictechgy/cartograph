@@ -1601,8 +1601,9 @@ An explicit `nil` stays `dynamic`. A path the declaration cannot vouch for is no
   name is used. A local the value is copied into first (`let copy = value; self.kind = copy`) is followed
   under its own name and is not a property itself; the parameter's name is then used as well. That
   holds inside the scope declaring the local: a name bound by `if let`, `for … in` or `case let` ends
-  with its body, and a block's local ends with the block. A call that takes the value as an argument
-  (`Kind(rawValue: value.rawValue)`) hands it on. A value handed to another initializer (`self.init(value: raw)`, `super.init(…)`) is
+  with its body, and a block's local ends with the block. The result of a call that takes the value
+  as an argument (`Kind(rawValue: value.rawValue)`, `String(describing: kind)`) may hold it: a property
+  assigned from it counts as well, beside the parameter's name. A value handed to another initializer (`self.init(value: raw)`, `super.init(…)`) is
   followed into that initializer's body; where that body does not show the property either, the label
   it was passed under and the parameter's name are used as well. An argument the call leaves to its
   default is traced like one it passes. An overload Swift is known not to pick is not consulted. When initializers call each
