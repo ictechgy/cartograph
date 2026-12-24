@@ -117,6 +117,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is not a plain name), the extension may extend any type its name ends with or the alias may name: a
   call to one of its functions stays unproven instead of becoming a constructor, and an initializer it
   writes may be the one a call reached.
+  An alias that names generic arguments (`typealias Backend = Endpoint<Int>`) gives its extension only
+  to those arguments: an initializer written there is no longer taken as the overload Swift prefers to
+  the type's own, so `Endpoint<String>("…")` still follows `init(_:retries:)` into the property it
+  stores. A protocol extension written through an alias (`typealias Serving = Service`,
+  `extension Serving`) is a protocol extension wherever that decides the order: a nested type still
+  comes before a factory it gives, and the type's own initializer before an initializer it gives.
   A `private` or `fileprivate` protocol or `typealias` in another file no longer stands in for this
   file's type of the same name: `class APIClient: Base` beside `private class Base` inherits that
   class's initializers although another file declares `private protocol Base {}` or `private typealias
@@ -209,7 +215,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   spelling. Initializers that call each other in a circle, or
   more than eight deep, make a change to any property count, and so does a delegating initializer in
   an extension whose type cannot be resolved (written through a `typealias` that cannot be followed), or
-  an initializer of such an extension that the call may have reached. `partition(by:)`, `popFirst()`,
+  an initializer of such an extension that the call, or a `self.init` or `super.init` on the way, may
+  have reached. So does a call that fits no initializer in the sources when a supertype cannot be read
+  (`final class Endpoint: Backend {}` with `typealias Backend = Base` inherits `init(_:)` from an
+  extension of `Base`). `partition(by:)`, `popFirst()`,
   `replace(_:with:)`, `trimPrefix(_:)` and the `withUnsafeMutableBufferPointer` family count as in-place
   changes of a suffix array like `reverse()` did.
 - Every `git` child runs through one runner with `/dev/null` as standard input. `--since` and the
@@ -243,8 +252,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   superclass (`typealias Backend = Base`, `extension Backend`) counts the same. An initializer the call cannot
   reach does not decide the type either: called from outside the type, `private convenience init(_ value: Old)`
   leaves `Endpoint(.users)` to an inherited initializer or to one a protocol extension adds
-  (`extension Service { init(_ value: Live) }`), so the path stays `dynamic`. Where the call can reach it, the
-  type's own initializer comes before a protocol extension's.
+  (`extension Service { init(_ value: Live) }`), so the path stays `dynamic`. An initializer of another file's
+  `private` or `fileprivate` type of the same name is not one the call can reach, whatever access the
+  initializer itself has. Where the call can reach it, the type's own initializer comes before a protocol
+  extension's, unless every such initializer is inside `#if`, carries an attribute such as `@available` or is
+  `async`: the call may not be able to use those, so the path stays `dynamic`.
 - `routes` resolves a `pathSuffix` argument the call omits instead of always emitting `dynamic`: an overload
   without that parameter and a `nil` or `[]` default add nothing, and a non-empty literal default is appended.
   It stays `dynamic` when the signature is unknown, matching overloads disagree, or the default is `""` or not
