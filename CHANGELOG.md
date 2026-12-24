@@ -64,23 +64,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   one that matched `pathArg` was used, so a `suffix:` call was read with the declaration without a suffix, and
   the result depended on the order in the file. The declaration with the most `pathSuffix` arguments present
   in the call now wins, then the one with the fewest absent, then the earlier one. A declaration is not used
-  when an overload the call can reach appends a default it does not mention, a function declaration has to
-  bind the path the call passes, and declarations that disagree on `scalar` and `array` are told apart by type
-  or leave the path `dynamic`. When several declarations share a name, limitations add their position
+  when an overload the call can reach appends a default it does not mention, unless an overload without that
+  default is known to be callable wherever the other one is. A function declaration has to bind the path the
+  call passes, and declarations that disagree on `scalar` and `array` are told apart by type or leave the path
+  `dynamic`. When several declarations share a name, limitations add their position
   (`Endpoint.init (wrappers[2])`).
+- `routes` no longer drops a wrapper call that uses a label only an inherited method, an inherited initializer
+  or a protocol extension has. The call matched none of the owner's own signatures and left no trace. It is read
+  with the inherited signature, and when a supertype outside the sources could supply the label, the call is
+  kept and an omitted `pathSuffix` argument makes it `dynamic`.
 - `routes` resolves a `pathSuffix` argument the call omits instead of always emitting `dynamic`: an overload
   without that parameter and a `nil` or `[]` default add nothing, and a non-empty literal default is appended.
   It stays `dynamic` when the signature is unknown, matching overloads disagree, or the default is `""` or not
-  a literal, and an explicit `nil` stays `dynamic` too. Inherited methods and protocol extension methods count
-  as overloads, a supertype outside the sources leaves a method's default undecided, and variadic parameters
-  match any number of values.
+  a literal, and an explicit `nil` stays `dynamic` too. Inherited methods and initializers and the ones a
+  protocol extension adds count as overloads. When not every signature is visible (a memberwise initializer, a
+  type the sources only extend, a supertype outside the sources), the visible ones decide neither a default nor
+  whether an argument is a string or an array. Variadic parameters match any number of values.
 - `routes` attaches USRs in projects where several modules compile the same files (a production and a
   development target, for example). Every declaration then has one USR per module on the same line, the tie was
   rejected, and no fact had a USR. The first USR in sorted order is used when name and kind match and all of
   them are indexed at the position of the declaration's name in the source, and `route-usrs-multi-module:`
-  names the modules. When nothing is indexed at that position the tie stays unresolved, so a type excluded by
-  `#if` does not take the USR of a namesake. `bridges` still rejects such ties, because the USR it picks
-  becomes retention evidence for `dead`.
+  names the modules. `bridges` still rejects such ties, because the USR it picks becomes retention evidence for
+  `dead`.
+- `routes` attaches a USR only when the symbol is indexed at the position of the declaration's name. A
+  declaration missing from the index (inside an `#if` no target enables, or a local function) took the USR of
+  the only other declaration with its name, and following that USR led to a method that does not make the
+  request. A declaration whose line moved since the build now has no USR until the project is rebuilt.
 - `missing-route-usrs:` says why: no index store, a store without this project's declarations, several matching
   declarations, or none.
 - The READMEs link to isthmus by URL. `../isthmus/…` only worked with both repositories checked out side by

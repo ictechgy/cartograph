@@ -1547,20 +1547,32 @@ like a constructor, only when the call passes its `pathArg`. Among declarations 
 choice is made in this order, so the order they are written in does not matter here:
 
 1. A declaration is ruled out when an overload the call can reach appends a default for an argument the
-   declaration does not mention. If that rules out all of them, the path is `dynamic`.
+   declaration does not mention. If that rules out all of them, the path is `dynamic`. When an overload
+   that uses no default fits as well, Swift calls that one, but only where both can be called. If the types
+   of the arguments and trailing closures, access level, result type, `static`, `mutating` or `async`,
+   attributes, generic requirements or `#if` conditions differ, it is not known which one runs.
 2. The declarations with the most `pathSuffix` arguments present in the call stay.
-3. When those give the same argument as both `scalar` and `array`, the type of the parameter or the
-   argument decides; if it is not known, the path is `dynamic`.
+3. When those give the same argument as both `scalar` and `array`, the type of the parameter, or the
+   literal or constant passed, decides; if neither is known, the path is `dynamic`.
 4. The fewest absent arguments win, then the earlier declaration.
 
+Inherited methods and initializers and the ones a protocol extension adds are overloads too, and a call that
+uses a label only they have still matches. When not every signature is visible, the types and defaults of the
+visible ones prove nothing: step 3 looks at the argument alone, and a call that omits an argument another
+declaration lists in `pathSuffix` is `dynamic`. That is the case for a struct built with its memberwise
+initializer, a type the sources only extend, and a type with a supertype outside the sources, except those
+known to add no member that takes a path (`NSObject`, `Sendable`, `URLSessionDelegate`,
+`URLRequestConvertible` and the like). When neither the owner type nor a signature is in the sources, the
+declarations are taken at their word.
+
 A `pathSuffix` argument the call omits is decided by the scanned signature, when every matching
-overload agrees. For a function, inherited methods and protocol extension methods count as overloads too:
+overload agrees:
 
 | Omitted argument | Path |
 |---|---|
 | the overload has no such parameter, its default is `nil` or `[]`, or it is a variadic parameter given no value | nothing is appended |
 | the default is a non-empty string literal, or an array of them | the default is appended |
-| the default is `""` or not a literal, or not every signature is visible (a type outside the sources, a memberwise or possibly inherited initializer, a function whose type has a supertype outside the sources other than the likes of `NSObject` and `Sendable`) | `dynamic` |
+| the default is `""` or not a literal, or the signature is not in the sources, or not every signature is visible | `dynamic` |
 
 An explicit `nil` stays `dynamic`. A path the declaration cannot vouch for is not finalized either:
 
@@ -1656,8 +1668,10 @@ none. A store named with `--index-store` that has no declarations of the project
 does for the other commands, unless you pass `--allow-empty-index`. When several modules compile the same
 file, a declaration has one USR per module; the fact carries the first in sorted order among those indexed
 at the position of the declaration's name in the source, and `route-usrs-multi-module:` names the modules.
-If nothing is indexed there (a type excluded by `#if`, a local function) and namesakes have several USRs, the
-fact gets none of them and counts as having no matching declaration. The same flags `bridges` refuses are refused for the same reason.
+If nothing is indexed there, the fact does not take the USR of a namesake, not even of the only one, and counts
+as having no matching declaration. That covers a type inside an `#if` no target enables, a local function, and a
+declaration whose line moved since the build, which gets its USR back after a rebuild. The same flags
+`bridges` refuses are refused for the same reason.
 
 ### `skill` — teach a coding agent to use this
 
