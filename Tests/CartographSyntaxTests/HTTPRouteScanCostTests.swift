@@ -50,7 +50,7 @@ struct HTTPRouteScanCostTests {
         let surface = HTTPRouteCallScanner.declarations(source: source, path: "/p/App.swift")
         let lookup = HTTPSupertypeLookup()
         let supertypes = surface.supertypes(of: (levels + ["Endpoint"]).joined(separator: "."), in: lookup)
-        #expect(supertypes.chains == ["Network.Provider"])
+        #expect(supertypes.chains.map(\.chain) == ["Network.Provider"])
         #expect(supertypes.isComplete)
         #expect(!supertypes.hasAmbiguousName)
         #expect(lookup.computations == depth)
@@ -86,14 +86,14 @@ struct HTTPRouteScanCostTests {
         let lookup = HTTPSupertypeLookup()
         let supertypes = surface.supertypes(of: (levels + ["Endpoint"]).joined(separator: "."), in: lookup)
         let owner = inheritsNestedTypes ? "Shared" : "Network"
-        #expect(supertypes.chains == ["\(owner).Provider"])
+        #expect(supertypes.chains.map(\.chain) == ["\(owner).Provider"])
         #expect(supertypes.isComplete)
         #expect(!supertypes.hasAmbiguousName)
         // 중첩한 타입마다 한 번이다. 물려받은 중첩 타입을 찾느라 `Network` 한 번과, 다시 만난 물음에 기댄 `Proxy` 를
         // 한 번 더 계산할 수 있다.
         #expect(lookup.computations <= depth + (inheritsNestedTypes ? 3 : 0))
-        #expect(surface.spellings(of: "Network") == ["Network"])
-        #expect(surface.spellings(of: "Proxy.Network") == ["\(owner).Backend.Network", "Proxy.Network"])
+        #expect(surface.spellings(of: "Network").map(\.chain) == ["Network"])
+        #expect(surface.spellings(of: "Proxy.Network").map(\.chain) == ["\(owner).Backend.Network", "Proxy.Network"])
     }
 
     @Test("래퍼와 이름이 다른 호출은 시그니처 후보를 찾지 않는다")

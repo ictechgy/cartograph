@@ -208,12 +208,12 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         let types = enclosingTypes.flatMap { $0.split(separator: ".").map(String.init) }
         let viewer = types.joined(separator: ".")
         let lookup = HTTPSupertypeLookup()
-        /// 그 타입이 선언한 이름 가운데 쓰는 자리에서 보이는 것들. 보이는지 모르는 선언이 있으면 nil 이다.
-        func visible(in owner: String) -> Set<HTTPDeclaredReceiver>? {
+        /// 그 사슬에 그 타입이 선언한 이름 가운데 쓰는 자리에서 보이는 것들. 보이는지 모르는 선언이 있으면 nil 이다.
+        func visible(in owner: HTTPTypeRecords) -> Set<HTTPDeclaredReceiver>? {
             var result: Set<HTTPDeclaredReceiver> = []
-            for receiver in memberReceivers[owner + "." + name, default: []] {
+            for receiver in memberReceivers[owner.chain + "." + name, default: []] where owner.holds(receiver.path) {
                 let isVisible = isVisible(
-                    receiver.access, declaredIn: owner, path: receiver.path, from: viewer, path: path, in: lookup
+                    receiver.access, declaredIn: owner.chain, path: receiver.path, from: viewer, path: path, in: lookup
                 )
                 guard let isVisible else { return nil }
                 if isVisible { result.insert(receiver) }
@@ -221,20 +221,22 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
             return result
         }
         /// 그 사슬들이 선언한 이름이 말하는 타입들. 선언이 없는 사슬은 빠진다. 보이는지 모르는 선언이 있으면 nil 이다.
-        func declared(in owners: [String]) -> Set<String?>? {
+        func declared(in owners: [HTTPTypeSpelling]) -> Set<String?>? {
             var result: Set<String?> = []
-            for owner in owners {
+            for owner in records(of: owners) {
                 guard let receivers = visible(in: owner) else { return nil }
                 if receivers.isEmpty { continue }
-                result.insert(typeName(of: receivers, declaredIn: owner.split(separator: ".").map(String.init)))
+                result.insert(typeName(of: receivers, declaredIn: owner.chain.split(separator: ".").map(String.init)))
             }
             return result
         }
         for depth in stride(from: types.count, through: 1, by: -1) {
-            let owner = types.prefix(depth).joined(separator: ".")
+            // 감싸는 사슬은 이 파일에서 가리키는 타입으로 푼다. 같은 표기의 익스텐션이 다른 파일에서는 다른 타입을
+            // 확장한다.
+            let owner = enclosingType(writtenAs: types.prefix(depth).joined(separator: "."), at: path, in: lookup)
             // 직접 선언한 이름이다. 같은 타입을 다른 경로로 확장한 익스텐션(`extension Network.Provider`)이 적은 것도
             // 물려받은 것이 아니라 그 타입의 것이라, 상위 타입이나 프로토콜의 같은 이름보다 먼저다.
-            guard let direct = declared(in: spellings(of: owner, in: lookup)) else { return .declared(nil) }
+            guard let direct = declared(in: ownSpellings(of: owner, from: path, in: lookup)) else { return .declared(nil) }
             if !direct.isEmpty { return .declared(direct.count == 1 ? direct.first ?? nil : nil) }
             let supertypes = supertypes(of: owner, from: path, in: lookup)
             guard supertypes.isComplete, let inherited = declared(in: supertypes.chains) else { return .declared(nil) }
@@ -277,7 +279,9 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         let lookup = HTTPSupertypeLookup()
         let owners: [String]
         if qualifier.isEmpty {
-            owners = (0...chain.count).map { chain.prefix($0).joined(separator: ".") }
+            owners = (0...chain.count).map {
+                enclosingType(writtenAs: chain.prefix($0).joined(separator: "."), at: path, in: lookup)
+            }
         } else {
             switch qualifiedOwner(qualifier, from: chain, path: path, in: lookup) {
             case let .declared(owner): owners = [owner]
@@ -299,17 +303,20 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         return owners.contains { owner in
             // 같은 타입을 다른 경로로 확장한 익스텐션(`extension Network.Provider`)이 선언하거나 거기서 채택한
             // 프로토콜이 준 함수도 그 타입의 것이다. 무엇을 확장하는지 풀지 못한 익스텐션의 함수도 그럴 수 있다.
-            let declaring = owner.isEmpty ? [owner] : supertypes(of: owner, from: path, in: lookup).memberChains
-                + unresolvedExtensions(of: owner, in: lookup)
-            let functions = declaring.filter { accepts(functionCandidates(named: name, in: $0), declaredIn: $0) }
+            // 같은 표기로 다른 타입을 확장한 다른 파일의 익스텐션이 적은 함수는 아니다.
+            let declaring = owner.isEmpty ? [HTTPTypeRecords(chain: owner) { _ in true }] : records(
+                of: supertypes(of: owner, from: path, in: lookup).memberChains + unresolvedExtensions(of: owner, in: lookup)
+            )
+            let functions = declaring.filter { accepts(functionCandidates(named: name, in: $0), declaredIn: $0.chain) }
             guard !functions.isEmpty else { return false }
             // 프로토콜이 준 함수뿐이면 그 타입에 중첩한 같은 이름의 타입이 먼저다. `Provider.APIClient()` 는
             // `struct APIClient` 를 만들고, `extension Service { static func APIClient() }` 를 부르지 않는다. 타입이나
             // 상위 클래스가 직접 선언한 함수와 겹치면 어느 쪽인지 가리지 않는다.
-            guard !owner.isEmpty, functions.allSatisfy(protocolChains.contains),
+            guard !owner.isEmpty, functions.allSatisfy({ protocolChains.contains($0.chain) }),
                   case let .declared(type) = nestedType(named: name, in: owner, from: viewer, path: path, in: lookup),
                   isConcreteType(type) else { return true }
-            let initializers = spellings(of: type, in: lookup).map { ($0, initializerCandidates(in: $0)) }
+            let initializers = records(of: ownSpellings(of: type, from: path, in: lookup))
+                .map { ($0.chain, initializerCandidates(in: $0)) }
             // 이니셜라이저를 적지 않은 타입은 인자 없는 호출을 받는다.
             let isImplicit = initializers.allSatisfy(\.1.isEmpty) && call.labels.isEmpty && call.trailingClosures == 0
             return !isImplicit && !initializers.contains { accepts($0.1, declaredIn: $0.0) }

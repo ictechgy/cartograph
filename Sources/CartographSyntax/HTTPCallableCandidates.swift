@@ -118,7 +118,11 @@ extension HTTPDeclarationSurface {
     /// - Parameter caller: 호출을 감싸는 타입 사슬. 그 타입이 상속한 메서드가 모듈 함수를 가릴 수 있다.
     func candidates(of declaration: HTTPWrapperDeclaration, caller: [String] = []) -> HTTPCallableCandidates {
         let owners = chains(matching: declaration)
-        let inherited = Set(owners.flatMap { supertypes(of: $0).memberChains }).subtracting(owners).sorted()
+        let lookup = HTTPSupertypeLookup()
+        // 이름으로 고른 사슬은 파일마다 다른 타입일 수 있다. 가리킬 수 있는 타입마다 물려받은 것을 모은다.
+        let types = Set(owners.flatMap { declaredTypes(writtenAs: $0, in: lookup) }).union(owners).sorted()
+        let inherited = records(of: types.flatMap { supertypes(of: $0, in: lookup).memberChains })
+            .filter { !owners.contains($0.chain) }
         let all = ownCandidates(of: declaration) + inherited.flatMap { candidates(of: declaration, in: $0) }
         let coverage: HTTPCallableCandidates.Coverage
         if all.isEmpty, !owners.contains(where: isConcreteType) {
@@ -150,14 +154,30 @@ extension HTTPDeclarationSurface {
         }
     }
 
-    /// 타입이 직접 선언한 이니셜라이저들.
+    /// 그 사슬에 기록된 것 가운데 물은 타입의 것.
+    private func candidates(of declaration: HTTPWrapperDeclaration, in records: HTTPTypeRecords) -> [HTTPCallableCandidate] {
+        switch declaration.kind {
+        case .constructor: initializerCandidates(in: records)
+        case .function: functionCandidates(named: declaration.name, in: records)
+        }
+    }
+
+    /// 사슬에 기록된 이니셜라이저들.
     func initializerCandidates(in chain: String) -> [HTTPCallableCandidate] {
         candidates(initializerSignatures[chain] ?? [], in: chain)
     }
 
-    /// 타입이 직접 선언한 그 이름의 함수들. 최상위 함수는 빈 사슬이다.
-    func functionCandidates(named name: String, in chain: String) -> [HTTPCallableCandidate] {
-        candidates(functionSignatures[chain + "\0" + name] ?? [], in: chain)
+    /// 그 사슬에 기록된 이니셜라이저 가운데 물은 타입이 선언한 것들.
+    func initializerCandidates(in records: HTTPTypeRecords) -> [HTTPCallableCandidate] {
+        candidates((initializerSignatures[records.chain] ?? []).filter { records.holds($0.traits.path) }, in: records.chain)
+    }
+
+    /// 그 사슬에 기록된 그 이름의 함수 가운데 물은 타입이 선언한 것들. 최상위 함수는 빈 사슬이다.
+    func functionCandidates(named name: String, in records: HTTPTypeRecords) -> [HTTPCallableCandidate] {
+        candidates(
+            (functionSignatures[records.chain + "\0" + name] ?? []).filter { records.holds($0.traits.path) },
+            in: records.chain
+        )
     }
 
     private func candidates(_ signatures: [HTTPCallableSignature], in chain: String) -> [HTTPCallableCandidate] {
@@ -188,7 +208,9 @@ extension HTTPDeclarationSurface {
     /// 타입 문맥이 상속한 같은 이름의 메서드가 있는지. 한정 없는 호출은 모듈 함수보다 그것을 먼저 찾는다.
     private func inheritsFunction(named name: String, in caller: [String]) -> Bool {
         let caller = caller.joined(separator: ".")
-        return supertypes(of: caller).memberChains.contains { $0 != caller && functions[$0 + "\0" + name] != nil }
+        return records(of: supertypes(of: caller).memberChains).contains {
+            $0.chain != caller && !functionCandidates(named: name, in: $0).isEmpty
+        }
     }
 
     /// 호출의 레이블이 선언이 가리키는 심볼의 시그니처와 순서대로 맞을 수 있는지. 시그니처를 모르면 검사하지 않는다.

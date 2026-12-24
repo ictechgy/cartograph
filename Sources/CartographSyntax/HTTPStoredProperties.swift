@@ -49,7 +49,12 @@ extension HTTPDeclarationSurface {
         let visited = visited + [candidate]
         for delegation in storage.delegations {
             let names = Set([delegation.label, signature.names[parameter]].compactMap(\.self))
-            let targets = delegationTargets(of: delegation, from: candidate)
+            // 이 이니셜라이저가 어느 타입의 것인지 모르면 위임이 어디로 가는지도 모른다. 본 것만으로 담는 곳을
+            // 정하면 바꾼 속성을 놓쳐 이전 경로를 확정한다.
+            guard let targets = delegationTargets(of: delegation, from: candidate) else {
+                result.isComplete = false
+                continue
+            }
             // 이미 지나온 이니셜라이저는 다시 대상이 아니다. 레이블이 같은 오버로드가 자기 자신과 함께 잡힌 것이다.
             let next = targets.filter { target in
                 !visited.contains { $0.owner == target.candidate.owner && $0.signature == target.signature }
@@ -77,14 +82,21 @@ extension HTTPDeclarationSurface {
         return result
     }
 
-    /// 위임 호출이 부를 수 있는 이니셜라이저들. `self.init` 은 물려받은 것도 부른다.
+    /// 위임 호출이 부를 수 있는 이니셜라이저들. `self.init` 은 물려받은 것도 부른다. 위임하는 이니셜라이저가 어느
+    /// 타입의 것인지 풀지 못하면 nil 이다.
+    ///
+    /// 익스텐션에 적은 이니셜라이저(`extension Network.Provider`)는 그 익스텐션이 있는 파일에서 그 표기가 가리키는
+    /// 주 선언의 것이다. 그 타입을 먼저 정하고 그 타입의 이니셜라이저만 본다. 다른 파일이 같은 표기로 다른 타입을
+    /// 확장했어도 섞이지 않는다.
     private func delegationTargets(
         of delegation: HTTPInitializerDelegation, from candidate: HTTPCallableCandidate
-    ) -> [HTTPViableSignature] {
-        // 익스텐션에 적은 이니셜라이저(`extension Network.Provider`)는 그 익스텐션이 확장한 주 선언의 것이다.
-        let supertypes = supertypes(of: candidate.owner, from: candidate.signature.traits.path)
-        let owners = delegation.isSuper ? supertypes.chains : supertypes.memberChains
-        return owners.flatMap(initializerCandidates)
+    ) -> [HTTPViableSignature]? {
+        let path = candidate.signature.traits.path
+        let lookup = HTTPSupertypeLookup()
+        guard case let .declared(owner) = declaredType(writtenAs: candidate.owner, at: path, in: lookup) else { return nil }
+        let supertypes = supertypes(of: owner, from: path, in: lookup)
+        let owners = records(of: delegation.isSuper ? supertypes.chains : supertypes.memberChains)
+        return owners.flatMap { initializerCandidates(in: $0) }
             .compactMap { HTTPViableSignature($0, labels: delegation.labels, trailingClosures: delegation.trailingClosures) }
             .withoutBeaten
     }

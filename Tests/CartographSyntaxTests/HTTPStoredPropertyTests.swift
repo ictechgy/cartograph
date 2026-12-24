@@ -653,11 +653,11 @@ struct HTTPStoredPropertyTests {
             }
             """
         let unknown = HTTPRouteCallScanner.declarations(source: source, path: "").supertypes(of: "Outer.Endpoint")
-        #expect(unknown.chains == ["Network.Provider", "Outer.Network.Provider"])
+        #expect(unknown.chains.map(\.chain) == ["Network.Provider", "Outer.Network.Provider"])
         #expect(!unknown.isComplete)
         #expect(unknown.hasAmbiguousName)
         let known = HTTPRouteCallScanner.declarations(source: source, path: "/p/App.swift").supertypes(of: "Outer.Endpoint")
-        #expect(known.chains == ["Outer.Network.Provider"])
+        #expect(known.chains.map(\.chain) == ["Outer.Network.Provider"])
         #expect(known.isComplete)
         #expect(!known.hasAmbiguousName)
     }
@@ -874,6 +874,95 @@ struct HTTPStoredPropertyTests {
             #expect(kept.flatMap(Self.routes) == ["GET /items"])
             #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
         }
+    }
+
+    @Test(
+        "위임하는 이니셜라이저는 제 파일에서 확장한 타입의 이니셜라이저만 부른다",
+        arguments: ["private", "fileprivate"], [
+            // 같은 표기로 다른 타입을 확장한 익스텐션.
+            "class Other { class Provider {} }\nACCESS class Network: Other {}\nextension Network.Provider {}\n",
+            "class Other { class Provider {} }\nACCESS class Network: Other {}\n"
+                + "extension Network.Provider {\n    convenience init(_ input: String) { self.init() }\n}\n",
+            // 같은 표기의 주 선언을 중첩한 비공개 타입.
+            "ACCESS class Network { class Provider {} }\n",
+            "ACCESS class Network { fileprivate class Provider {} }\n",
+        ]
+    )
+    func delegationFollowsTheTypeItsFileExtends(access: String, other: String) {
+        // `extension Network.Provider` 의 `self.init(input)` 은 `Actual.Provider.init(_:)` 을 부른다. 다른 파일의
+        // `Network.Provider` 가 무엇이든 경로는 `route` 에 담긴다.
+        let declarations = """
+            class Actual {
+                class Provider {
+                    var route: String
+                    var retries = 0
+                    init(_ input: String) { route = input }
+                }
+            }
+            \(access) class Network: Actual {}
+            extension Network.Provider {
+                convenience init(_ input: String, retries: Int) {
+                    self.init(input)
+                    self.retries = retries
+                }
+            }
+
+            """
+        let uses = { (statement: String) in
+            """
+            \(other.replacingOccurrences(of: "ACCESS", with: access))
+            final class Endpoint: Actual.Provider {}
+            func load() {
+                let e = Endpoint("https://api.example.com/items", retries: 2)
+                \(statement)
+            }
+
+            """
+        }
+        for files in [{ [declarations, $0] }, { [$0, declarations] }] as [(String) -> [String]] {
+            let changed = Self.scan(files: files(uses("e.route = \"https://accounts.example.org/users\"")))
+            #expect(changed.flatMap(Self.routes) == ["GET ?"])
+            #expect(changed.flatMap(\.calls).first?.fact.authority == nil)
+            #expect(changed.flatMap(Self.mutatedNames) == [["route"]])
+            for statement in ["print(e.route)", "e.retries = 3"] {
+                let kept = Self.scan(files: files(uses(statement)))
+                #expect(kept.flatMap(Self.routes) == ["GET /items"], "\(statement)")
+                #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com", "\(statement)")
+            }
+        }
+    }
+
+    @Test("위임하는 이니셜라이저가 어느 타입의 것인지 풀지 못하면 경로를 담은 속성을 정하지 않는다")
+    func delegationFromAnUnresolvedOwnerIsIncomplete() {
+        // 별칭은 따라가지 않는다. `Alias.Endpoint` 가 `Outer.Endpoint` 인지 모르면 `self.init(input)` 이 어디로
+        // 가는지도 모른다. 매개변수의 이름만 보고 `route` 를 빼면 바꾼 뒤에도 이전 URL 을 확정한다.
+        let types = """
+            struct Outer {
+                struct Endpoint {
+                    var route: String
+                    var retries = 0
+                    init(_ input: String) { route = input }
+                }
+            }
+            typealias Alias = Outer
+            extension Alias.Endpoint {
+                init(_ input: String, retries: Int) {
+                    self.init(input)
+                    self.retries = retries
+                }
+            }
+
+            """
+        let uses = { (binding: String, statement: String) in
+            "func load() {\n\(binding) e = Outer.Endpoint(\"https://api.example.com/items\", retries: 2)\n\(statement)\n}\n"
+        }
+        let changed = Self.scan(files: [types + uses("var", "e.route = \"https://accounts.example.org/users\"")])
+        #expect(changed.flatMap(Self.routes) == ["GET ?"])
+        #expect(changed.flatMap(\.calls).first?.fact.authority == nil)
+        #expect(changed.flatMap(Self.mutatedNames) == [["route"]])
+        let kept = Self.scan(files: [types + uses("let", "print(e.route)")])
+        #expect(kept.flatMap(Self.routes) == ["GET /items"])
+        #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
     }
 
     @Test("블록이 끝나면 거기서 선언한 지역 변수가 옮겨 받은 값도 끝난다")

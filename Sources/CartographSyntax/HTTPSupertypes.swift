@@ -10,18 +10,58 @@ struct HTTPWrittenSupertype: Hashable, Sendable {
     let path: String
 }
 
+/// 타입 하나의 멤버가 기록된 사슬 하나와, 그 사슬에 기록된 것 가운데 그 타입의 것이 있는 파일.
+///
+/// 멤버·상속 절·중첩 타입은 적힌 사슬에 기록된다. 같은 표기도 파일마다 다른 타입을 가리킨다. `A.swift` 의
+/// `private class Network: Actual {}` 와 `main.swift` 의 `private class Network: Other {}` 가 있으면 두 파일의
+/// `extension Network.Provider` 는 `Actual.Provider` 와 `Other.Provider` 를 따로 확장한다. 사슬만 보고 모으면 한
+/// 타입의 멤버가 다른 타입의 것이 된다. 어느 파일의 것인지는 `HTTPDeclarationSurface.holds(_:recordedAt:)` 가 가린다.
+struct HTTPTypeSpelling: Hashable, Sendable {
+    let chain: String
+    /// 그 타입의 것이 기록된 파일들. nil 이면 `foreign` 을 뺀 모든 파일이다.
+    fileprivate var files: Set<String>?
+    /// 그 사슬이 다른 타입을 가리키는 파일들.
+    fileprivate var foreign: Set<String> = []
+    /// 그 사슬을 이 타입의 이름으로 본 파일. 주 선언을 파일마다 따로 한 사슬(`private class Network`)일 때만 있다.
+    /// 그 파일이 보는 선언에 적은 것만 이 타입의 것이다.
+    fileprivate var viewer: String?
+
+    /// 그 사슬에 기록된 것이 모두 그 타입의 것이라고 본다.
+    init(_ chain: String) { self.chain = chain }
+
+    /// 파일을 가리지 않고 사슬 전체를 가리키는지.
+    fileprivate var isWhole: Bool { files == nil && foreign.isEmpty && viewer == nil }
+}
+
+extension HTTPTypeSpelling: Comparable {
+    static func < (lhs: Self, rhs: Self) -> Bool { lhs.order.lexicographicallyPrecedes(rhs.order) }
+
+    /// 같은 표면이면 언제나 같은 순서가 되도록 견주는 값.
+    private var order: [String] {
+        [chain, viewer ?? "", (files ?? []).sorted().joined(separator: "\0"), foreign.sorted().joined(separator: "\0")]
+    }
+}
+
+/// 사슬 하나와, 거기 기록된 것 가운데 물은 타입들의 것을 가르는 조건.
+struct HTTPTypeRecords {
+    let chain: String
+    /// 그 파일에서 그 사슬에 기록한 것이 물은 타입들의 것인지.
+    let holds: (String) -> Bool
+}
+
 /// 타입이 상속하거나 준수하는 것 중 스캔한 소스에서 보이는 것.
 struct HTTPSupertypes {
-    /// 물은 타입을 가리키는 사슬들. 주 선언의 사슬이 먼저고 그 타입을 다른 경로로 확장한 익스텐션의 사슬이 뒤따른다.
+    /// 물은 타입의 멤버가 기록된 사슬들. 주 선언의 사슬이 먼저고 그 타입을 다른 경로로 확장한 익스텐션의 사슬이
+    /// 뒤따른다.
     ///
     /// `class Network: Actual {}` 의 `extension Network.Provider` 가 적은 멤버는 `Network.Provider` 사슬에
     /// 기록된다. 그것은 `Actual.Provider` 가 직접 선언한 멤버지 물려받은 멤버가 아니다.
-    var own: [String] = []
-    /// 상위 타입일 수 있는 프로젝트의 타입 사슬들. 상위 타입을 다른 경로로 확장한 익스텐션의 사슬도 든다.
+    var own: [HTTPTypeSpelling] = []
+    /// 상위 타입일 수 있는 프로젝트의 타입들. 상위 타입을 다른 경로로 확장한 익스텐션의 사슬도 든다.
     ///
     /// 상속 절이 경로를 적었고(`Network.Provider`) 그 경로를 선언한 자리에서 풀었으면 그 타입 하나다. 그 밖에는
     /// 이름이 같은 것을 모두 담으므로 실제보다 많을 수 있다.
-    var chains: [String] = []
+    var chains: [HTTPTypeSpelling] = []
     /// 상위 타입을 모두 봤는지. 소스 밖의 타입이 있으면 거기서 온 메서드를 모른다.
     var isComplete = true
     /// 상위 타입 하나가 프로젝트의 타입 사슬 여럿 가운데 어느 것인지 모르는지. 그렇다면 `chains` 의 일부는 상위
@@ -29,15 +69,17 @@ struct HTTPSupertypes {
     var hasAmbiguousName = false
 
     /// 그 타입의 멤버가 기록됐을 수 있는 사슬 모두. 직접 선언한 것이 먼저다.
-    var memberChains: [String] { own + chains }
+    var memberChains: [HTTPTypeSpelling] { own + chains }
 }
 
-/// 익스텐션으로만 본 사슬이 확장하는 타입.
-struct HTTPExtendedTypes {
-    /// 익스텐션이 있는 파일에서 푼 주 선언의 사슬들. 파일마다 다른 타입이면 여럿이다.
-    var declared: Set<String> = []
-    /// 무엇을 확장하는지 풀지 못한 익스텐션이 있는지(`typealias Network = Actual` 의 `extension Network.Provider`).
-    var hasUnknown = false
+/// 한정자(`Env`, `Outer.Env`)나 적힌 타입 사슬이 쓴 자리에서 가리키는 타입.
+enum HTTPQualifiedOwner: Hashable {
+    /// 소스에 선언된 타입 사슬.
+    case declared(String)
+    /// 별칭을 거쳐 무엇인지 모른다.
+    case unknown
+    /// 소스에 없는 타입이거나 모듈 이름이다.
+    case undeclared
 }
 
 /// 상위 타입 조회 한 번이 쓰는 상태.
@@ -51,16 +93,16 @@ final class HTTPSupertypeLookup {
         case supertypes(String)
         /// 타입을 가리키는 사슬들.
         case spellings(String)
-        /// 익스텐션에 적힌 사슬이 확장하는 타입.
-        case extended(String)
+        /// 파일 하나에 적힌 사슬이 가리키는 타입.
+        case written(String)
     }
 
     /// 지금 풀고 있는 단계 → 들어온 순서. 다시 만나면 `A: B.X` 와 `B: A.Y` 처럼 서로를 알아야 풀리는 것이다.
     private var active: [Step: Int] = [:]
     /// 끝까지 푼 결과. 덜 푼 답에 기댄 결과는 넣지 않는다.
     fileprivate var supertypes: [String: HTTPSupertypes] = [:]
-    fileprivate var spellings: [String: [String]] = [:]
-    fileprivate var extended: [String: HTTPExtendedTypes] = [:]
+    fileprivate var spellings: [String: [HTTPTypeSpelling]] = [:]
+    fileprivate var written: [String: HTTPQualifiedOwner] = [:]
     /// 지금 단계를 푸는 동안 다시 만난 단계 가운데 가장 먼저 들어온 것의 순서. 없으면 `Int.max` 다.
     private var reentered = Int.max
     /// 상위 타입을 실제로 계산한 횟수. 타입마다 한 번을 넘지 않아야 한다.
@@ -139,48 +181,47 @@ extension HTTPDeclarationSurface {
             || chain.split(separator: ".").last.map { Self.inertSupertypes.contains(String($0)) } == true
     }
 
-    /// 타입 사슬의 상위 타입을 끝까지 따라간 것.
+    /// 타입의 상위 타입을 끝까지 따라간 것.
     ///
     /// - Parameters:
+    ///   - chain: 주 선언의 사슬. 익스텐션에만 적힌 사슬이면 그것이 확장하는 타입이 하나일 때 그 타입이다. 파일을
+    ///     아는 사슬은 `declaredType(writtenAs:at:in:)` 으로 먼저 푼다.
     ///   - path: 그 타입을 쓰는 파일. `private class Network` 를 파일마다 따로 선언했으면 그 파일의 선언이 적은
-    ///     상속 절만 따라간다. 모르면 모든 선언의 상속 절을 합친다.
+    ///     것만 따라간다. 모르면 모든 선언의 것을 합친다.
     ///   - lookup: 이 조회가 이어 쓰는 상태. 끝난 사슬은 다시 계산하지 않고, 찾는 중인 사슬을 다시 만나면 풀지
     ///     못한다고 한다.
     func supertypes(
         of chain: String, from path: String? = nil, in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()
     ) -> HTTPSupertypes {
         // 익스텐션에 적힌 사슬을 물어도 그 타입의 주 선언에서 시작한다. 상속 절은 사슬마다 따로 기록된다.
-        let own = spellings(of: chain, in: lookup)
+        let own = ownSpellings(of: chain, from: path, in: lookup)
         // 파일마다 다른 타입인 사슬만 보는 파일에 따라 답이 다르다.
-        let viewer = path.flatMap { path in path.isEmpty || !own.contains(where: isDeclaredPerFile) ? nil : path }
-        let key = viewer.map { own[0] + "\0" + $0 } ?? own[0]
+        let viewer = own.contains { $0.viewer != nil } ? path : nil
+        let key = viewer.map { own[0].chain + "\0" + $0 } ?? own[0].chain
         var result = lookup.resolve(
             .supertypes(key), key: key, cached: \.supertypes, cyclic: HTTPSupertypes(isComplete: false)
-        ) { inherited(by: own, from: viewer, in: lookup) }
+        ) { inherited(by: own, in: lookup) }
         result.own = own
         return result
     }
 
-    /// 타입 하나를 가리키는 사슬들의 상속 절을 모두 따라간 것. 그 사슬들은 결과에 없다.
+    /// 타입 하나의 사슬들에 적힌 상속 절을 모두 따라간 것. 그 사슬들은 결과에 없다.
     ///
-    /// 상속 절이 적은 타입의 상속 절은 그 절이 있는 파일에서 본 것으로 따라간다. `A.swift` 의 `class Screen:
-    /// Network` 는 `A.swift` 의 `private class Network` 를 물려받는다.
-    private func inherited(by own: [String], from path: String?, in lookup: HTTPSupertypeLookup) -> HTTPSupertypes {
+    /// 상속 절은 그 타입의 것만 따라간다. 같은 사슬이라도 다른 파일에서 다른 타입을 확장한 익스텐션의 준수 선언은
+    /// 그 타입의 것이 아니다. 상속 절이 적은 타입의 상속 절은 그 절이 있는 파일에서 본 것으로 따라간다. `A.swift` 의
+    /// `class Screen: Network` 는 `A.swift` 의 `private class Network` 를 물려받는다.
+    private func inherited(by own: [HTTPTypeSpelling], in lookup: HTTPSupertypeLookup) -> HTTPSupertypes {
         var result = HTTPSupertypes()
         lookup.computations += 1
-        /// 파일마다 다른 타입인 사슬은 본 파일마다 따로 따라간다.
-        func visit(_ chain: String, from path: String?) -> String {
-            path.map { isDeclaredPerFile(chain) ? chain + "\0" + $0 : chain } ?? chain
-        }
-        var visited = Set(own.map { visit($0, from: path) })
-        var supertypes: Set<String> = []
-        var pending = own.map { (chain: $0, path: path) }
-        while let (next, path) = pending.popLast() {
-            if chainsWithUnreadableSupertypes.contains(next) { result.isComplete = false }
-            for written in supertypeNames[next, default: []] where isClause(written, of: next, seenFrom: path) {
+        var visited = Set(own)
+        var supertypes: Set<HTTPTypeSpelling> = []
+        var pending = own
+        while let next = pending.popLast() {
+            if chainsWithUnreadableSupertypes.contains(next.chain) { result.isComplete = false }
+            for written in supertypeNames[next.chain, default: []] where holds(next, recordedAt: written.path) {
                 guard let name = written.name.split(separator: ".").last.map(String.init) else { continue }
-                let named = typeChainsByLastName[name, default: []]
-                let declared: Set<String>
+                let named = Set(typeChainsByLastName[name, default: []].map(HTTPTypeSpelling.init))
+                let declared: Set<HTTPTypeSpelling>
                 switch chains(writtenAs: written, in: lookup) {
                 case let .exact(chains): declared = chains
                 case .named:
@@ -192,13 +233,16 @@ extension HTTPDeclarationSurface {
                     result.hasAmbiguousName = true
                     result.isComplete = false
                 }
-                let isKnown = declared.contains { isConcreteType($0) || protocolChains.contains($0) }
+                let isKnown = declared.contains { isConcreteType($0.chain) || protocolChains.contains($0.chain) }
                 if typeAliasNames.contains(name) || (!isKnown && !Self.inertSupertypes.contains(name)) {
                     result.isComplete = false
                 }
-                for inherited in declared where visited.insert(visit(inherited, from: written.path)).inserted {
-                    if !own.contains(inherited) { supertypes.insert(inherited) }
-                    pending.append((inherited, written.path))
+                for inherited in declared.map({ spelling($0, seenFrom: written.path) })
+                where visited.insert(inherited).inserted {
+                    // 이름으로 고른 사슬이 물은 타입의 사슬이면 물려받은 것이 아니다.
+                    let isOwn = own.contains { $0 == inherited || (inherited.isWhole && $0.chain == inherited.chain) }
+                    if !isOwn { supertypes.insert(inherited) }
+                    pending.append(inherited)
                 }
             }
         }
@@ -206,33 +250,85 @@ extension HTTPDeclarationSurface {
         return result
     }
 
-    /// 주 선언을 파일마다 따로 했고 그 가운데 그 파일에서만 보이는 것이 있는 사슬인지.
-    ///
-    /// `A.swift` 와 `main.swift` 가 저마다 `private class Network` 를 선언하면 `Network` 는 두 타입이다. 멤버와 상속
-    /// 절은 사슬 하나에 함께 기록되므로 어느 선언의 것인지는 적힌 파일로 가른다.
-    private func isDeclaredPerFile(_ chain: String) -> Bool {
-        let declarations = typeAccess[chain, default: []]
-        return Set(declarations.map(\.path)).count > 1 && declarations.contains { $0.access < .internalAccess }
+    // MARK: 사슬과 파일
+
+    /// 그 사슬에 `path` 파일에서 기록한 것이 그 타입의 것인지.
+    func holds(_ spelling: HTTPTypeSpelling, recordedAt path: String) -> Bool {
+        guard !spelling.foreign.contains(path), spelling.files?.contains(path) != false else { return false }
+        return isSameDeclaration(of: spelling.chain, recordedAt: path, seenFrom: spelling.viewer)
     }
 
-    /// 그 상속 절이 `path` 파일에서 보는 선언의 것인지. 가를 수 없으면 그렇다고 본다.
+    /// 사슬마다 한 번씩, 거기 기록된 것 가운데 그 타입들의 것을 가르는 조건. 순서는 처음 나온 대로다.
     ///
-    /// 그 파일에 한정된 선언이 있으면 그 선언이 다른 파일의 선언을 가린다. 없으면 다른 파일에 한정된 선언은 보이지
-    /// 않는다.
-    private func isClause(_ written: HTTPWrittenSupertype, of chain: String, seenFrom path: String?) -> Bool {
-        guard let path, !path.isEmpty, !written.path.isEmpty, isDeclaredPerFile(chain) else { return true }
+    /// 같은 사슬이 두 번 들면(이름으로 고른 것과 경로로 푼 것) 한 선언을 두 번 세지 않도록 합친다.
+    func records(of spellings: [HTTPTypeSpelling]) -> [HTTPTypeRecords] {
+        var order: [String] = []
+        var grouped: [String: [HTTPTypeSpelling]] = [:]
+        for spelling in spellings {
+            if grouped[spelling.chain] == nil { order.append(spelling.chain) }
+            grouped[spelling.chain, default: []].append(spelling)
+        }
+        return order.map { chain in
+            let group = grouped[chain, default: []]
+            return HTTPTypeRecords(chain: chain) { path in group.contains { holds($0, recordedAt: path) } }
+        }
+    }
+
+    /// 주 선언을 파일마다 따로 했고 그 가운데 그 파일에서만 보이는 것이 있는 사슬인지. 감싸는 타입이 그래도 그렇다.
+    ///
+    /// `A.swift` 와 `main.swift` 가 저마다 `private class Network` 를 선언하면 `Network` 는 두 타입이고, 거기 중첩한
+    /// `Network.Provider` 도 두 타입이다. 멤버와 상속 절은 사슬 하나에 함께 기록되므로 어느 선언의 것인지는 적힌
+    /// 파일로 가른다.
+    private func isDeclaredPerFile(_ chain: String) -> Bool {
+        prefixes(of: chain).contains { scopedDeclarationPaths(of: $0) != nil }
+    }
+
+    /// 사슬과 그것을 감싸는 사슬들. 바깥이 먼저다.
+    private func prefixes(of chain: String) -> [String] {
+        let components = chain.split(separator: ".")
+        return components.indices.map { components[...$0].joined(separator: ".") }
+    }
+
+    /// 주 선언을 파일마다 따로 한 사슬이면 그 파일에서만 보이는 선언이 있는 파일들. 아니면 nil 이다.
+    private func scopedDeclarationPaths(of chain: String) -> Set<String>? {
         let declarations = typeAccess[chain, default: []]
+        guard declarations.count > 1, Set(declarations.map(\.path)).count > 1 else { return nil }
         let scoped = Set(declarations.filter { $0.access < .internalAccess }.map(\.path))
-        if scoped.contains(path) { return written.path == path }
-        // 이 파일에서 보이는 선언이 하나도 없으면 어느 선언을 묻는지 모른다.
-        guard declarations.contains(where: { $0.access >= .internalAccess }) else { return true }
-        return !scoped.contains(written.path)
+        return scoped.isEmpty ? nil : scoped
+    }
+
+    /// `declarationPath` 파일에서 그 사슬에 적은 것이 `path` 파일에서 보는 선언의 것인지. 가를 수 없으면 그렇다고 본다.
+    ///
+    /// 보는 파일에 그 파일에 한정된 선언이 있으면 그 선언이 다른 파일의 선언을 가린다. 없으면 다른 파일에 한정된
+    /// 선언은 보이지 않는다. 다른 파일의 `private class Network { class Provider {} }` 가 적은 `Network.Provider` 는
+    /// 이 파일의 `Network` 에 중첩한 타입이 아니다.
+    private func isSameDeclaration(of chain: String, recordedAt declarationPath: String, seenFrom path: String?) -> Bool {
+        guard let path, !path.isEmpty, !declarationPath.isEmpty, path != declarationPath else { return true }
+        for prefix in prefixes(of: chain) {
+            guard let scoped = scopedDeclarationPaths(of: prefix) else { continue }
+            if scoped.contains(path) { return false }
+            // 이 파일에서 보이는 선언이 하나도 없으면 어느 선언을 묻는지 모른다.
+            guard typeAccess[prefix, default: []].contains(where: { $0.access >= .internalAccess }) else { continue }
+            if scoped.contains(declarationPath) { return false }
+        }
+        return true
+    }
+
+    /// 그 사슬을 `path` 파일에서 본 것으로 둔다. 파일마다 다른 타입인 사슬만 보는 파일을 기억한다.
+    ///
+    /// 익스텐션의 사슬은 그 타입을 확장한 파일을 이미 골랐다. 그 파일들은 보는 자리와 무관하게 그 타입의 것이다.
+    private func spelling(_ spelling: HTTPTypeSpelling, seenFrom path: String?) -> HTTPTypeSpelling {
+        var result = spelling
+        result.viewer = path.flatMap { path in
+            path.isEmpty || spelling.files != nil || !isDeclaredPerFile(spelling.chain) ? nil : path
+        }
+        return result
     }
 
     /// 상속 절에 적은 이름이 가리키는 타입들을 어떻게 골랐는지.
     private enum WrittenChains {
         /// 경로를 선언한 자리에서 풀었다. 그 타입과, 같은 타입을 다른 경로로 확장한 익스텐션의 사슬이다.
-        case exact(Set<String>)
+        case exact(Set<HTTPTypeSpelling>)
         /// 이름 하나거나 첫 이름이 소스의 타입이 아니다. 그 이름으로 끝나는 타입 모두다.
         case named
         /// 경로가 무엇을 가리키는지 증명하지 못했다.
@@ -257,51 +353,120 @@ extension HTTPDeclarationSurface {
         return .exact(Set(spellings(of: key, in: lookup)))
     }
 
-    /// 타입 하나를 가리키는 사슬 모두. 주 선언의 사슬이 먼저고 그 타입을 다른 경로로 확장한 익스텐션의 사슬이 뒤따른다.
+    /// 타입 하나의 멤버가 기록된 사슬 모두. 주 선언의 사슬이 먼저고 그 타입을 다른 경로로 확장한 익스텐션의 사슬이
+    /// 뒤따른다.
     ///
     /// 멤버와 상속 절은 적힌 사슬에 기록된다. `class Network: Actual {}` 의 `extension Network.Provider` 가 적은 것을
-    /// `Actual.Provider` 에서 찾으려면, 또 그 반대로 찾으려면 두 사슬을 모두 봐야 한다. 익스텐션에 적힌 사슬을 물어도
-    /// 답은 같다. 익스텐션이 무엇을 확장하는지는 그 익스텐션이 있는 파일이 정하므로 묻는 자리와 무관하다.
-    func spellings(of chain: String, in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()) -> [String] {
-        lookup.resolve(.spellings(chain), key: chain, cached: \.spellings, cyclic: [chain]) {
-            var primary = chain
-            let extended = extendedTypes(by: chain, in: lookup).declared
-            // 파일마다 다른 타입을 확장한 사슬은 어느 하나의 것이 아니다.
-            if extended.count == 1, let key = extended.first { primary = key }
-            guard let name = primary.split(separator: ".").last.map(String.init) else { return [chain] }
-            let extensions = typeChainsByLastName[name, default: []].filter {
-                $0 != primary && extendedTypes(by: $0, in: lookup).declared.contains(primary)
+    /// `Actual.Provider` 에서 찾으려면 두 사슬을 모두 봐야 한다. 익스텐션이 무엇을 확장하는지는 그 익스텐션이 있는
+    /// 파일이 정하므로 사슬마다 그 타입을 확장한 파일만 든다. 다른 파일에서 같은 표기로 다른 타입을 확장한 것은
+    /// 그 타입의 것이 아니다. 묻는 자리와는 무관하다.
+    ///
+    /// - Parameter chain: 주 선언의 사슬. 익스텐션에만 적힌 사슬이면 그것이 확장하는 타입이 하나일 때 그 타입이다.
+    func spellings(of chain: String, in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()) -> [HTTPTypeSpelling] {
+        lookup.resolve(.spellings(chain), key: chain, cached: \.spellings, cyclic: [HTTPTypeSpelling(chain)]) {
+            let primary = primaryChain(of: chain, in: lookup)
+            if primary != chain { return spellings(of: primary, in: lookup) }
+            guard let name = chain.split(separator: ".").last.map(String.init) else { return [HTTPTypeSpelling(chain)] }
+            var own = HTTPTypeSpelling(chain)
+            // 주 선언의 사슬도 다른 파일에서는 다른 타입의 익스텐션일 수 있다.
+            own.foreign = extensionPaths[chain, default: []].filter { path in
+                if case let .declared(key) = declaredType(writtenAs: chain, at: path, in: lookup) { return key != chain }
+                return false
             }
-            return [primary] + extensions.sorted()
+            var result = [own]
+            for other in typeChainsByLastName[name, default: []].sorted() where other != chain {
+                let files = extensionPaths[other, default: []].filter {
+                    declaredType(writtenAs: other, at: $0, in: lookup) == .declared(chain)
+                }
+                guard !files.isEmpty else { continue }
+                var extended = HTTPTypeSpelling(other)
+                extended.files = files
+                result.append(extended)
+            }
+            return result
         }
+    }
+
+    /// `path` 파일에서 본 그 타입의 사슬들.
+    func ownSpellings(
+        of chain: String, from path: String?, in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()
+    ) -> [HTTPTypeSpelling] {
+        spellings(of: chain, in: lookup).map { spelling($0, seenFrom: path) }
     }
 
     /// 그 타입을 확장하는지 풀지 못한 익스텐션의 사슬들. 이름의 끝이 같은 것이다.
     ///
     /// `typealias Network = Actual` 의 `extension Network.Provider` 는 `Actual.Provider` 를 확장하지만 별칭을
     /// 따라가지 않아 잇지 못한다. 그 익스텐션의 멤버가 그 타입에 없다고 말할 수는 없다.
-    func unresolvedExtensions(of chain: String, in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()) -> [String] {
+    func unresolvedExtensions(
+        of chain: String, in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()
+    ) -> [HTTPTypeSpelling] {
         guard let name = chain.split(separator: ".").last.map(String.init) else { return [] }
-        return typeChainsByLastName[name, default: []].filter { extendedTypes(by: $0, in: lookup).hasUnknown }.sorted()
+        return typeChainsByLastName[name, default: []].sorted().compactMap { other in
+            let files = extensionPaths[other, default: []].filter {
+                declaredType(writtenAs: other, at: $0, in: lookup) == .unknown
+            }
+            guard !files.isEmpty else { return nil }
+            var unresolved = HTTPTypeSpelling(other)
+            unresolved.files = files
+            return unresolved
+        }
     }
 
-    /// 익스텐션으로만 본 사슬이 확장하는 타입들. 주 선언이 그 사슬에 있거나 소스에서 찾지 못하면 비어 있다.
+    /// `path` 파일에 적힌 타입 사슬이 가리키는 주 선언. 선언 본문이나 익스텐션 머리에 적은 사슬이다.
     ///
-    /// 익스텐션이 있는 파일마다 그 파일에서 보이는 이름으로 푼다. `private class Network: Actual {}` 와 같은 파일의
-    /// `extension Network.Provider` 는 `Actual.Provider` 를 확장한다. 그 익스텐션의 멤버를 다른 파일에서 쓸 수
-    /// 있는지는 멤버의 접근 수준이 따로 말한다.
-    private func extendedTypes(by chain: String, in lookup: HTTPSupertypeLookup) -> HTTPExtendedTypes {
-        guard typeAccess[chain, default: []].isEmpty, let paths = extensionPaths[chain] else { return HTTPExtendedTypes() }
-        return lookup.resolve(.extended(chain), key: chain, cached: \.extended, cyclic: HTTPExtendedTypes()) {
-            let components = chain.split(separator: ".").map(String.init)
-            return paths.reduce(into: HTTPExtendedTypes()) { result, path in
-                switch qualifiedOwner(components, from: [], path: path, in: lookup) {
-                case let .declared(key): if key != chain { result.declared.insert(key) }
-                case .unknown: result.hasUnknown = true
-                case .undeclared: break
-                }
-            }
+    /// 그 파일에 그 사슬의 주 선언이 있으면 그 선언이다. 없으면 익스텐션에 적은 이름이라 그 파일에서 보이는 이름으로
+    /// 푼다. `private class Network: Actual {}` 와 같은 파일의 `extension Network.Provider` 는 `Actual.Provider` 를
+    /// 확장한다. 다른 파일이 `private class Network { class Provider {} }` 로 같은 표기의 주 선언을 가졌어도 그렇다.
+    /// 소스에서 찾지 못한 사슬은 소스 밖의 타입이라 그 사슬이 곧 타입이다. 별칭을 거쳐 풀지 못하면 `.unknown` 이다.
+    func declaredType(
+        writtenAs chain: String, at path: String, in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()
+    ) -> QualifiedOwner {
+        if chain.isEmpty || typeAccess[chain, default: []].contains(where: { $0.path == path }) { return .declared(chain) }
+        // 감싸는 이름까지 모두 어느 파일에서나 보이는 주 선언이면 어디에 적어도 그 타입이다. 익스텐션이 많은 타입을
+        // 파일마다 다시 풀지 않는다.
+        if prefixes(of: chain).allSatisfy(isDeclaredForEveryFile) { return .declared(chain) }
+        let key = chain + "\0" + path
+        return lookup.resolve(.written(key), key: key, cached: \.written, cyclic: .declared(chain)) {
+            let found = qualifiedOwner(chain.split(separator: ".").map(String.init), from: [], path: path, in: lookup)
+            if case .undeclared = found { return .declared(chain) }
+            return found
         }
+    }
+
+    /// 주 선언이 있고 모두 어느 파일에서나 보이며 같은 이름의 별칭이 없는 사슬인지.
+    private func isDeclaredForEveryFile(_ chain: String) -> Bool {
+        let declarations = typeAccess[chain, default: []]
+        return !declarations.isEmpty && declarations.allSatisfy { $0.access >= .internalAccess }
+            && typeAliases[chain, default: []].isEmpty
+    }
+
+    /// `path` 파일에서 감싸는 타입으로 적힌 사슬이 가리키는 타입. 풀지 못하면 적힌 사슬 그대로다.
+    func enclosingType(
+        writtenAs chain: String, at path: String, in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()
+    ) -> String {
+        if case let .declared(key) = declaredType(writtenAs: chain, at: path, in: lookup) { return key }
+        return chain
+    }
+
+    /// 파일을 모르는 사슬이 가리킬 수 있는 주 선언들. 주 선언이 있으면 그것이고, 익스텐션이 있는 파일마다 푼 것을
+    /// 더한다. 파일마다 다른 타입이면 여럿이다. 풀지 못한 파일(`typealias Network = Actual` 의 `extension
+    /// Network.Provider`)은 빠진다.
+    func declaredTypes(writtenAs chain: String, in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()) -> Set<String> {
+        var result: Set<String> = typeAccess[chain, default: []].isEmpty ? [] : [chain]
+        for path in extensionPaths[chain, default: []] {
+            if case let .declared(key) = declaredType(writtenAs: chain, at: path, in: lookup) { result.insert(key) }
+        }
+        return result
+    }
+
+    /// 파일을 모르는 사슬의 주 선언. 익스텐션에만 적힌 사슬이 확장하는 다른 타입이 하나면 그 타입이다.
+    ///
+    /// 파일마다 다른 타입을 확장한 사슬은 어느 하나의 것이 아니라 그 사슬 그대로 둔다.
+    private func primaryChain(of chain: String, in lookup: HTTPSupertypeLookup) -> String {
+        guard typeAccess[chain, default: []].isEmpty else { return chain }
+        let extended = declaredTypes(writtenAs: chain, in: lookup).subtracting([chain])
+        return extended.count == 1 ? extended.first ?? chain : chain
     }
 
     // MARK: 접근 수준
@@ -312,38 +477,36 @@ extension HTTPDeclarationSurface {
     /// 적힌 사슬이 아니라 주 선언으로 가린다. `extension Network.Provider` 의 `private` 멤버는 같은 파일의
     /// `extension Actual.Provider` 에서 보인다. 하위 클래스는 같은 파일에 있어도 보지 못한다. `fileprivate` 과 파일
     /// 최상위의 `private` 은 같은 파일이면 보인다.
+    ///
+    /// - Parameters:
+    ///   - owner: 선언이 기록된 사슬. `declarationPath` 파일에 적힌 것이다.
+    ///   - viewer: 쓰는 자리를 감싸는 사슬. `viewerPath` 파일에 적힌 것이다.
     func isVisible(
         _ access: HTTPCallableTraits.Access, declaredIn owner: String, path declarationPath: String,
         from viewer: String, path viewerPath: String, in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()
     ) -> Bool? {
         if access >= .internalAccess { return true }
-        if access == .privateAccess, !owner.isEmpty, !isEnclosed(viewer, by: owner, in: lookup) { return false }
-        guard !declarationPath.isEmpty, !viewerPath.isEmpty else { return nil }
-        return declarationPath == viewerPath
+        let isKnown = !declarationPath.isEmpty && !viewerPath.isEmpty
+        if isKnown, declarationPath != viewerPath { return false }
+        if access == .privateAccess, !owner.isEmpty,
+           !isEnclosed(viewer, at: viewerPath, by: owner, at: declarationPath, in: lookup) { return false }
+        return isKnown ? true : nil
     }
 
     /// `viewer` 자리가 `owner` 타입의 선언이나 익스텐션 안인지. 감싸는 타입 가운데 `owner` 와 같은 타입이 있으면 그렇다.
-    private func isEnclosed(_ viewer: String, by owner: String, in lookup: HTTPSupertypeLookup) -> Bool {
-        if viewer == owner || viewer.hasPrefix(owner + ".") { return true }
-        let components = viewer.split(separator: ".")
-        guard !components.isEmpty else { return false }
-        let primary = spellings(of: owner, in: lookup)[0]
-        return (1...components.count).contains { depth in
-            spellings(of: components.prefix(depth).joined(separator: "."), in: lookup)[0] == primary
-        }
+    ///
+    /// 두 사슬은 저마다 적힌 파일에서 가리키는 타입으로 견준다.
+    private func isEnclosed(
+        _ viewer: String, at viewerPath: String, by owner: String, at ownerPath: String, in lookup: HTTPSupertypeLookup
+    ) -> Bool {
+        if viewerPath == ownerPath, viewer == owner || viewer.hasPrefix(owner + ".") { return true }
+        let primary = enclosingType(writtenAs: owner, at: ownerPath, in: lookup)
+        return prefixes(of: viewer).contains { enclosingType(writtenAs: $0, at: viewerPath, in: lookup) == primary }
     }
 
     // MARK: 한정자
 
-    /// 한정자(`Env`, `Outer.Env`)가 쓴 자리에서 가리키는 타입.
-    enum QualifiedOwner {
-        /// 소스에 선언된 타입 사슬.
-        case declared(String)
-        /// 별칭을 거쳐 무엇인지 모른다.
-        case unknown
-        /// 소스에 없는 타입이거나 모듈 이름이다.
-        case undeclared
-    }
+    typealias QualifiedOwner = HTTPQualifiedOwner
 
     /// 한정자의 첫 이름을 안쪽 타입부터 모듈까지 찾고, 나머지 이름은 찾은 타입에서 차례로 찾는다. 타입 안에서 쓴
     /// 맨 앞의 `Self` 는 그 타입이다.
@@ -358,17 +521,18 @@ extension HTTPDeclarationSurface {
         let viewer = chain.joined(separator: ".")
         // 맨 앞의 `Self` 는 지금 타입이다. `Self.Env` 의 `Env` 는 그 타입에서 찾는다.
         let first = root == "Self" && !chain.isEmpty
-            ? .declared(viewer) : lexicalType(named: root, from: chain, path: path, in: lookup)
+            ? .declared(enclosingType(writtenAs: viewer, at: path, in: lookup))
+            : lexicalType(named: root, from: chain, path: path, in: lookup)
         return nestedType(following: qualifier.dropFirst(), in: first, from: viewer, path: path, in: lookup)
     }
 
-    /// 이름 하나를 쓴 자리의 안쪽 타입부터 모듈까지 찾는다.
+    /// 이름 하나를 쓴 자리의 안쪽 타입부터 모듈까지 찾는다. 감싸는 사슬은 그 파일에서 가리키는 타입으로 푼다.
     private func lexicalType(
         named name: String, from chain: [String], path: String, in lookup: HTTPSupertypeLookup
     ) -> QualifiedOwner {
         let viewer = chain.joined(separator: ".")
         for depth in stride(from: chain.count, through: 0, by: -1) {
-            let scope = chain.prefix(depth).joined(separator: ".")
+            let scope = enclosingType(writtenAs: chain.prefix(depth).joined(separator: "."), at: path, in: lookup)
             let found = nestedType(named: name, in: scope, from: viewer, path: path, in: lookup)
             if case .undeclared = found { continue }
             return found
@@ -403,19 +567,38 @@ extension HTTPDeclarationSurface {
     /// 모르거나 서로 다른 상위 타입이 그 이름을 중첩했으면 어느 것인지 모른다. 익스텐션으로만 본
     /// 이름(`extension Network.Provider {}`)은 주 선언을 가리지 않는다. 주 선언을 어디서도 찾지 못했을 때만 그 이름이
     /// 답이다. 소스 밖의 타입을 확장한 것이다.
+    ///
+    /// 사슬에 기록된 주 선언이 모두 그 타입에 중첩한 것은 아니다. 다른 파일의 `private class Network { class
+    /// Provider {} }` 가 적은 `Network.Provider` 는 이 파일의 `private class Network: Actual {}` 에 중첩한 타입이
+    /// 아니다. 그 선언이 있는 파일에서 그 사슬이 가리키는 타입과, 그 파일이 보는 바깥 선언이 같을 때만 센다.
+    ///
+    /// - Parameters:
+    ///   - scope: 주 선언의 사슬. 적힌 사슬은 `enclosingType(writtenAs:at:in:)` 으로 먼저 푼다.
+    ///   - viewer: 이름을 쓴 자리를 감싸는 사슬. `path` 파일에 적힌 것이다.
     func nestedType(
         named name: String, in scope: String, from viewer: String, path: String,
         in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()
     ) -> QualifiedOwner {
         func key(in holder: String) -> String { holder.isEmpty ? name : holder + "." + name }
-        /// 그 타입들 안에 주 선언이 있는 것. 없거나 볼 수 없으면 `.undeclared`, 여럿이면 `.unknown` 이다.
-        func primary(in holders: [String]) -> QualifiedOwner {
+        /// 그 사슬들 안에 주 선언이 있는 것. 없거나 볼 수 없으면 `.undeclared`, 여럿이면 `.unknown` 이다.
+        ///
+        /// `holds` 는 그 파일에서 그 사슬에 적은 것이 찾는 타입의 것인지다. 모르면 nil 이다.
+        func primary(in holders: [(chain: String, holds: (String) -> Bool?)]) -> QualifiedOwner {
             var found: Set<String> = []
             for holder in holders {
-                let key = key(in: holder)
+                let key = key(in: holder.chain)
                 if !typeAliases[key, default: []].isEmpty { return .unknown }
-                let visibility = typeAccess[key, default: []].map {
-                    isVisible($0.access, declaredIn: holder, path: $0.path, from: viewer, path: path, in: lookup)
+                var visibility: Set<Bool?> = []
+                for declaration in typeAccess[key, default: []] {
+                    guard let isHeld = holder.holds(declaration.path) else {
+                        visibility.insert(nil)
+                        continue
+                    }
+                    guard isHeld else { continue }
+                    visibility.insert(isVisible(
+                        declaration.access, declaredIn: holder.chain, path: declaration.path, from: viewer, path: path,
+                        in: lookup
+                    ))
                 }
                 if visibility.contains(true) {
                     found.insert(key)
@@ -426,18 +609,31 @@ extension HTTPDeclarationSurface {
             guard let first = found.first else { return .undeclared }
             return found.count == 1 ? .declared(first) : .unknown
         }
-        let written = primary(in: [scope])
+        func holders(_ spellings: [HTTPTypeSpelling]) -> [(chain: String, holds: (String) -> Bool?)] {
+            records(of: spellings).map { record in (record.chain, { record.holds($0) }) }
+        }
+        // 적힌 사슬에서는 그 이름을 선언한 파일만 푼다. 그 사슬의 익스텐션을 모두 풀지 않는다.
+        let written = primary(in: [(scope, { declarationPath in
+            guard !scope.isEmpty else { return true }
+            guard isSameDeclaration(of: scope, recordedAt: declarationPath, seenFrom: path) else { return false }
+            switch declaredType(writtenAs: scope, at: declarationPath, in: lookup) {
+            case let .declared(key): return key == scope
+            // 풀지 못한 사슬도 같은 파일에서는 같은 타입이다.
+            case .unknown: return declarationPath == path ? true : nil
+            case .undeclared: return true
+            }
+        })])
         guard case .undeclared = written else { return written }
-        let own = scope.isEmpty ? [scope] : spellings(of: scope, in: lookup)
-        let direct = primary(in: own.filter { $0 != scope })
+        let others = scope.isEmpty ? [] : ownSpellings(of: scope, from: path, in: lookup).filter { $0.chain != scope }
+        let direct = primary(in: holders(others))
         guard case .undeclared = direct else { return direct }
-        let extensionOnly = ([scope] + own).map(key(in:)).first {
+        let extensionOnly = ([scope] + others.map(\.chain)).map(key(in:)).first {
             typeChains.contains($0) && typeAccess[$0, default: []].isEmpty
         }
         let extended = extensionOnly.map(QualifiedOwner.declared) ?? .undeclared
         guard !scope.isEmpty else { return extended }
         let supertypes = supertypes(of: scope, from: path, in: lookup)
-        switch primary(in: supertypes.chains) {
+        switch primary(in: holders(supertypes.chains)) {
         case .undeclared: return extended
         case let .declared(found): return supertypes.hasAmbiguousName ? .unknown : .declared(found)
         case .unknown: return .unknown
