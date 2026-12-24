@@ -512,6 +512,11 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     /// 않는다. 직접 적은 것이 있으면 프로토콜 익스텐션이 준 것보다 먼저다. 그 밖의 후보(다른 표기나 별칭으로 적은
     /// 익스텐션, 무엇을 확장하는지 풀지 못한 익스텐션)가 이 레이블을 받으면 어느 쪽인지 가리지 않는다.
     ///
+    /// 부를 수 있는지는 이니셜라이저를 적은 타입부터 본다. 다른 파일의 `private struct Endpoint` 가 적은
+    /// `init(_ value: Extra)` 는 접근 수준을 적지 않았어도 이 파일의 `Endpoint(.users)` 가 부르는 것이 아니다.
+    /// `#if` 안에 있거나 `@available` 같은 속성이 붙었거나 `async` 인 것은 이 호출이 쓸 수 있는지 모른다. 그런 것만
+    /// 직접 적었으면 프로토콜 익스텐션이 준 것보다 먼저라고 하지 않는다.
+    ///
     /// - Parameters:
     ///   - viewer: 호출을 감싸는 타입 사슬. `path` 파일에 적힌 것이다.
     ///   - path: 호출이 있는 파일.
@@ -530,10 +535,18 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         /// 호출하는 자리에서 부를 수 있는지. 모르면 nil 이다.
         func isCallable(_ viable: HTTPViableSignature) -> Bool? {
             let traits = viable.signature.traits
-            return isVisible(
+            let isOwnerVisible = isVisible(viable.candidate.declaredOwner, from: viewer, path: path, in: lookup)
+            let isVisible = isVisible(
                 traits.access, declaredIn: viable.candidate.owner, path: traits.path, from: viewer, path: path,
                 in: lookup
             )
+            if isOwnerVisible == false || isVisible == false { return false }
+            return isOwnerVisible == nil ? nil : isVisible
+        }
+        /// 조건부 컴파일이나 가용성, `async` 때문에 이 호출이 쓰지 못할 수 있는지.
+        func isRestricted(_ viable: HTTPViableSignature) -> Bool {
+            let traits = viable.signature.traits
+            return !traits.conditions.isEmpty || !traits.restrictions.isEmpty || traits.isAsync
         }
         var own: [HTTPViableSignature] = []
         for viable in ownViableSignatures(of: declaration, labels: labels) {
@@ -547,7 +560,8 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         // 프로토콜인지는 후보마다 그것을 적은 익스텐션이 확장하는 타입으로 가린다. 별칭으로 적은
         // `extension Serving` 도 프로토콜 익스텐션이다.
         guard !all.mayBeUnresolved(labels, trailingClosures: 0),
-              others.allSatisfy({ isProtocol($0.candidate.declaredOwner) }) else { return [] }
+              others.allSatisfy({ isProtocol($0.candidate.declaredOwner) }),
+              others.isEmpty || own.contains(where: { !isRestricted($0) }) else { return [] }
         let candidates = own.map { viable -> [String]? in
             guard actualIndex < viable.mapping.count else { return nil }
             let parameterIndex = viable.mapping[actualIndex]

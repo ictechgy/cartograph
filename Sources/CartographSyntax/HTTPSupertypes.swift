@@ -648,6 +648,36 @@ extension HTTPDeclarationSurface {
         }
     }
 
+    // MARK: 타입의 접근 수준
+
+    /// 그 타입을 `viewer` 자리에서 이름으로 쓸 수 있는지. 감싸는 타입까지 모두 보여야 한다. 모르면 nil 이다.
+    ///
+    /// 다른 파일의 `private struct Endpoint` 는 이 파일의 `Endpoint(…)` 가 만드는 타입이 아니다. 그 타입이 적은
+    /// 이니셜라이저에 접근 수준이 없어도 부를 수 없다. 주 선언을 소스에서 보지 못한 사슬은 볼 수 있다고 본다.
+    ///
+    /// - Parameters:
+    ///   - viewer: 쓰는 자리를 감싸는 사슬. `path` 파일에 적힌 것이다.
+    func isVisible(
+        _ type: HTTPDeclaredType, from viewer: String, path: String,
+        in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()
+    ) -> Bool? {
+        var isKnown = true
+        var enclosing = ""
+        for prefix in prefixes(of: type.chain) {
+            defer { enclosing = prefix }
+            let declarations = typeAccess[prefix, default: []].filter {
+                isSameDeclaration(of: prefix, recordedAt: $0.path, seenFrom: type.path)
+            }
+            if declarations.isEmpty { continue }
+            let visibility = Set(declarations.map {
+                isVisible($0.access, declaredIn: enclosing, path: $0.path, from: viewer, path: path, in: lookup)
+            })
+            if visibility.contains(true) { continue }
+            if visibility.contains(nil) { isKnown = false } else { return false }
+        }
+        return isKnown ? true : nil
+    }
+
     /// `path` 파일에서 감싸는 타입으로 적힌 사슬이 가리키는 타입. 풀지 못하면 적힌 사슬 그대로다.
     func enclosingType(
         writtenAs chain: String, at path: String, in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()

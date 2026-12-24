@@ -1473,6 +1473,72 @@ struct HTTPStoredPropertyTests {
 
     private static let implicitUse = "func load() {\n    let e = Endpoint(.users)\n    print(e.route)\n}\n"
 
+    @Test(
+        "다른 파일의 비공개 타입이 적은 이니셜라이저는 이 파일의 호출이 부르는 것이 아니다",
+        arguments: ["private", "fileprivate"], ["private ", ""]
+    )
+    func initializerOfAnotherFilesPrivateNamesake(access: String, own: String) {
+        // 다른 파일의 `Endpoint` 는 이 파일에서 보이지 않는다. 그 `init(_: Extra)` 는 접근 수준을 적지 않았어도
+        // `Endpoint(.users)` 가 부르는 것이 아니다. 이니셜라이저의 접근 수준만 보면 엉뚱한 URL 을 확정한다.
+        let other = """
+            enum Extra: String { case users = "https://other.example.net/test" }
+            \(access) struct Endpoint { init(_ value: Extra) {} }
+
+            """
+        let calls = Self.service() + """
+            private struct Endpoint: Service {
+                var route = ""
+                init() {}
+                \(own)init(_ value: Old) { route = value.rawValue }
+            }
+
+            """ + Self.implicitUse
+        for files in [[other, calls], [calls, other]] {
+            let facts = Self.scan(files: files).flatMap(\.calls).map(\.fact)
+            if own.isEmpty {
+                #expect(facts.map(\.channel) == ["/items"])
+                #expect(facts.first?.authority == "api.example.com")
+            } else {
+                // 이 파일의 `private init` 도 바깥에서 부르지 못한다. 남는 것은 프로토콜 익스텐션의 것이다.
+                #expect(facts.map(\.isDynamic) == [true])
+                #expect(facts.first?.authority == nil)
+            }
+        }
+    }
+
+    @Test(
+        "이 호출이 쓰지 못할 수 있는 이니셜라이저만 직접 적었으면 프로토콜 익스텐션의 것보다 먼저라고 하지 않는다",
+        arguments: [
+            ("#if DEBUG\n    init(_ value: Old) { route = value.rawValue }\n    #endif", false),
+            ("@available(*, unavailable) init(_ value: Old) { route = value.rawValue }", false),
+            ("init(_ value: Old) async { route = value.rawValue }", false),
+            ("init(_ value: Old) { route = value.rawValue }", true),
+        ]
+    )
+    func restrictedInitializerBesideAProtocolExtension(own: String, isUsable: Bool) {
+        // `#if` 가 빼거나 쓸 수 없다고 표시했거나 `async` 인 `init(_: Old)` 는 동기 호출 `Endpoint(.users)` 가 부르지
+        // 않는다. Swift 는 프로토콜 익스텐션의 `init(_: Live)` 를 부른다. 직접 적었다는 것만으로 먼저라고 하면 이전
+        // URL 을 확정한다.
+        let endpoint = """
+            private struct Endpoint: Service {
+                var route = ""
+                init() {}
+                private init(_ value: Extra) { route = value.rawValue }
+                \(own)
+            }
+            enum Extra: String { case users = "https://other.example.net/test" }
+
+            """
+        let facts = Self.scan(files: [Self.service() + endpoint + Self.implicitUse]).flatMap(\.calls).map(\.fact)
+        if isUsable {
+            #expect(facts.map(\.channel) == ["/items"])
+            #expect(facts.first?.authority == "api.example.com")
+        } else {
+            #expect(facts.map(\.isDynamic) == [true])
+            #expect(facts.first?.authority == nil)
+        }
+    }
+
     @Test("별칭으로 적은 프로토콜 익스텐션의 이니셜라이저도 타입이 직접 적은 것보다 뒤다", arguments: ["Serving", "Service"])
     func initializerInAProtocolExtensionWrittenThroughAnAlias(extended: String) {
         // `extension Serving` 은 `Service` 의 익스텐션이다. Swift 는 `Endpoint` 가 직접 적은 `init(_: Old)` 를 부른다.
