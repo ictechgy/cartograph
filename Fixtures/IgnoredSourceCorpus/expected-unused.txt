@@ -1,11 +1,14 @@
+class 'IgnoredSources.UncalledSum' is never used
 enum 'IgnoredSources.DeadCallee' is never used
 enum 'IgnoredSources.ExtendedOnlyMode' is never used
 function 'IgnoredSources.deadCaller()' is never used
+function 'IgnoredSources.uncalledTotal(_:)' is never used
 method 'IgnoredSources.neverCalled()' is never used
 method 'IgnoredSources.usedOnlyByExcludedGenerated()' is never used
 method 'IgnoredSources.usedOnlyByUncompiledCopy()' is never used
 property 'IgnoredSources.title' is never used
 protocol 'IgnoredSources.IdleLending' is never used
 protocol 'IgnoredSources.LentMarker' is never used
+protocol 'IgnoredSources.UncalledLending' is never used
 struct 'IgnoredSources.ExtendedOnly' is never used
 struct 'IgnoredSources.IdleSum' is never used

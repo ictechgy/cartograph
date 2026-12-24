@@ -724,6 +724,8 @@ public struct ReachabilityAnalyzer: Sendable {
         ///
         /// 닫힌 집합의 익스텐션도 그 탐색에서 준수 하나만 따라갔을 수 있다. 이 세계에서 다른 근거로 닿으면 펼친다.
         var unexpandedExtensions: Set<NodeID> = []
+        /// 준수를 적은 상위 클래스가 살아나기를 기다리는 자리들. 값을 부를 수 있는 하위 클래스는 이미 살았다.
+        var awaitedConformances: [NodeID: [WitnessConformance]] = [:]
         if hasClosed {
             for conformances in witnessConformances.values {
                 for conformance in conformances where closed.nodes.contains(conformance.declaredIn) {
@@ -757,16 +759,29 @@ public struct ReachabilityAnalyzer: Sendable {
         /// 익스텐션은 설명 경로의 한 홉으로 살리되 펼치지 않고 그 준수 간선 하나만 따라간다. 통째로 펼치면
         /// `extension Sum: Lending, Marker {}` 의 `Marker` 처럼 증인과 무관한 준수까지 살아나고, `Lending` 을 누가
         /// 직접 가리키는지에 따라 `Marker` 의 답이 뒤집힌다. 그래서 프로토콜이 이미 살았는지도 묻지 않는다.
+        ///
+        /// 준수를 적은 것이 상위 클래스의 익스텐션이면(`extension Base: Lending {}`, `@dynamicCallable final class
+        /// Sum: Base`) 값을 부를 수 있는 `Sum` 이 살아날 때 따라가되, 경로는 `Sum → Base → 익스텐션` 으로 실재하는
+        /// 간선을 밟는다. `Base` 가 아직 살아나지 않았으면 상속 간선이 닿을 때까지 기다린다.
         func followWitnessConformances(of current: NodeID) {
             for conformance in witnessConformances[current] ?? [] {
-                let declaration = conformance.declaredIn
-                if !isReached(declaration) {
-                    reached.insert(declaration)
-                    predecessors[declaration] = current
-                    unexpandedExtensions.insert(declaration)
+                if isReached(conformance.type) {
+                    follow(conformance)
+                } else {
+                    awaitedConformances[conformance.type, default: []].append(conformance)
                 }
-                visit(conformance.provider, from: declaration)
             }
+            for conformance in awaitedConformances.removeValue(forKey: current) ?? [] { follow(conformance) }
+        }
+
+        func follow(_ conformance: WitnessConformance) {
+            let declaration = conformance.declaredIn
+            if !isReached(declaration) {
+                reached.insert(declaration)
+                predecessors[declaration] = conformance.type
+                unexpandedExtensions.insert(declaration)
+            }
+            visit(conformance.provider, from: declaration)
         }
 
         /// 이 세계에서 이미 도달했는지. 닫힌 집합과 새로 닿은 정점을 함께 본다.
@@ -864,6 +879,8 @@ public struct ReachabilityAnalyzer: Sendable {
 
     /// 조건부 증인이 필요한 타입이 그것을 주는 프로토콜을 준수한 자리 하나.
     private struct WitnessConformance {
+        /// 익스텐션이 확장한 타입. 증인이 필요한 타입 자신이거나 그 상위 클래스다.
+        let type: NodeID
         /// 준수를 적은 익스텐션.
         let declaredIn: NodeID
         /// 준수하면 증인을 물려주는 프로토콜.
@@ -878,6 +895,10 @@ public struct ReachabilityAnalyzer: Sendable {
     /// 그 프로토콜을 준수하는 타입 모두가 아니라 값을 부를 수 있는 타입만 든다. 컴파일러가 `dynamicallyCall` 을 찾는
     /// 것은 `@dynamicCallable` 인 타입의 값을 부를 때뿐이다. 평범한 준수자 `Active` 가 살았다고 프로토콜과 구현을
     /// 살리면, 부를 수 있는 `Idle` 을 아무도 만들지 않아도 그 구현이 부르는 선언까지 보고에서 사라진다.
+    ///
+    /// 준수는 상위 클래스의 익스텐션에 있고 속성은 하위 클래스에만 있을 수 있다(`extension Base: Lending {}`,
+    /// `@dynamicCallable final class Sum: Base`). 그래서 확장한 타입에서 상속을 따라 내려가며 값을 부를 수 있는
+    /// 타입을 찾는다. `Base` 만 살아서는 이 자리를 따라가지 않는다.
     private func witnessConformances(
         of conditionalWitnesses: [NodeID: NodeID], in graph: CodeGraph
     ) -> [NodeID: [WitnessConformance]] {
@@ -900,12 +921,27 @@ public struct ReachabilityAnalyzer: Sendable {
         for provider in providers.sorted() {
             for edge in graph.incomingEdges(to: provider)
             where edge.kind == .conformance && graph.node(edge.source)?.kind == .extensionDeclaration {
-                guard let type = graph.outgoingEdges(from: edge.source).first(where: { $0.kind == .extends })?.target,
-                      isDynamicallyCallable(type, in: graph) else { continue }
-                result[type, default: []].append(WitnessConformance(declaredIn: edge.source, provider: provider))
+                guard let type = graph.outgoingEdges(from: edge.source).first(where: { $0.kind == .extends })?.target
+                else { continue }
+                let conformance = WitnessConformance(type: type, declaredIn: edge.source, provider: provider)
+                for inheritor in inheritors(of: type, in: graph) where isDynamicallyCallable(inheritor, in: graph) {
+                    result[inheritor, default: []].append(conformance)
+                }
             }
         }
         return result.mapValues { $0.sorted { ($0.declaredIn, $0.provider) < ($1.declaredIn, $1.provider) } }
+    }
+
+    /// 타입 자신과, 상속 간선을 거슬러 내려간 하위 클래스들.
+    private func inheritors(of type: NodeID, in graph: CodeGraph) -> [NodeID] {
+        var visited: Set<NodeID> = [type]
+        var pending = [type]
+        while let next = pending.popLast() {
+            for edge in graph.incomingEdges(to: next) where edge.kind == .inheritance && visited.insert(edge.source).inserted {
+                pending.append(edge.source)
+            }
+        }
+        return visited.sorted()
     }
 
     /// 타입이 `@dynamicCallable` 을 직접 적었거나 상위 클래스·준수한 프로토콜에서 물려받았는지.

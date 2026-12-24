@@ -440,6 +440,48 @@ struct SynthesizedPropertyOwnerTests {
         #expect(inherited.retentions["Lending.call"] == .dynamicCallableRequirement)
     }
 
+    @Test("상위 클래스가 익스텐션에서 준수한 프로토콜의 규약 메서드도 값을 부를 수 있는 하위 클래스가 살면 지킨다")
+    func callableSubclassKeepsTheDefaultDynamicCallOfItsSuperclass() {
+        // `class Base {}`, `extension Base: Lending {}`, `@dynamicCallable final class Sum: Base {}`.
+        // `ancestors` 는 `Sum` 에서 `Base` 까지의 상위 클래스들이다.
+        func analyzed(uses types: [String], ancestors: [String] = ["Base"]) -> (UnusedCodeReport, CodeGraph) {
+            var builder = lendingProtocol()
+            builder.symbol("Sum", kind: .classType, attributes: [.dynamicCallable])
+            for (subclass, superclass) in zip(["Sum"] + ancestors, ancestors) {
+                builder.symbol(superclass, kind: .classType)
+                builder.reference(from: subclass, to: superclass, kind: .inheritance)
+            }
+            conform("Base", to: ["Lending"], in: "BaseExt", &builder)
+            for type in types { builder.reference(from: "App", to: type, kind: .reference) }
+            let snapshot = builder.build()
+            let graph = GraphBuilder(options: .init(level: .symbol)).build(from: snapshot)
+            return (ReachabilityAnalyzer(policy: RetentionPolicy()).analyze(graph: graph, snapshot: snapshot), graph)
+        }
+        let (report, graph) = analyzed(uses: ["Sum"])
+        #expect(report.unused.isEmpty)
+        #expect(report.retentions["Lending.call"] == .dynamicCallableRequirement)
+        // 값을 부르는 `Sum` 에서 준수를 적은 상위 클래스의 익스텐션을 거친다.
+        #expect(report.explain("Lending", in: graph) == .reachable(path: ["App", "Sum", "Base", "BaseExt", "Lending"]))
+        #expect(report.explain("total", in: graph)
+            == .reachable(path: ["App", "Sum", "Base", "BaseExt", "Lending", "Lending.call", "total"]))
+
+        // 상위 클래스가 `Sum` 보다 늦게 살아나도 같은 경로다.
+        let (distant, distantGraph) = analyzed(uses: ["Sum"], ancestors: ["Middle", "Upper", "Base"])
+        #expect(distant.unused.isEmpty)
+        #expect(distant.explain("Lending", in: distantGraph)
+            == .reachable(path: ["App", "Sum", "Middle", "Upper", "Base", "BaseExt", "Lending"]))
+
+        // `Base()` 만 만들면 컴파일러가 `dynamicallyCall` 을 찾을 값이 없다.
+        let (plain, _) = analyzed(uses: ["Base"])
+        #expect(Set(plain.unused.compactMap(\.usr)) == ["Sum", "Lending", "total"])
+        #expect(plain.retentions["Lending.call"] == nil)
+
+        // 둘 다 쓰면 `Base` 가 먼저 살아 있어도 `Sum` 이 살아날 때 따라간다.
+        let (both, bothGraph) = analyzed(uses: ["Base", "Sum"])
+        #expect(both.unused.isEmpty)
+        #expect(both.explain("Lending", in: bothGraph) == .reachable(path: ["App", "Base", "BaseExt", "Lending"]))
+    }
+
     @Test("@dynamicCallable 타입이 물려받은 규약 메서드는 속성 없는 조상에 있어도 지킨다")
     func dynamicCallableKeepsMethodsInheritedFromPlainAncestors() {
         var builder = SnapshotBuilder()

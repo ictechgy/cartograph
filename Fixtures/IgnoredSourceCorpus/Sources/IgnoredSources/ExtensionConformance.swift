@@ -21,7 +21,8 @@ extension Sum: Lending, LentMarker {}
 
 public func lentCall() -> Int {
     _ = PlainLender()
-    return Sum()(2, 3)
+    _ = UncalledBase()
+    return Sum()(2, 3) + DerivedSum()(4)
 }
 
 // 같은 모양이지만 아무도 값을 만들지 않는다. 프로토콜도 타입도 보고되어야 한다. 값을 부를 수 없는 `PlainLender` 가
@@ -40,3 +41,37 @@ extension IdleSum: IdleLending {}
 struct PlainLender {}
 
 extension PlainLender: IdleLending {}
+
+// 속성은 하위 클래스에, 준수는 상위 클래스의 익스텐션에 있다. `DerivedSum()(4)` 는 `LendingBase` 가 익스텐션에서
+// 얻은 구현을 부른다. `extension LendingBase: InheritedLending {}` 을 지우면 `DerivedSum` 이 컴파일되지 않는다.
+protocol InheritedLending {}
+
+extension InheritedLending {
+    func dynamicallyCall(withArguments values: [Int]) -> Int { inheritedTotal(values) }
+}
+
+func inheritedTotal(_ values: [Int]) -> Int { values.count }
+
+class LendingBase {}
+
+extension LendingBase: InheritedLending {}
+
+@dynamicCallable
+final class DerivedSum: LendingBase {}
+
+// 같은 모양이지만 상위 클래스만 만든다. 값을 부를 수 있는 `UncalledSum` 을 아무도 만들지 않으므로 프로토콜과
+// 구현이 부르는 함수는 보고되어야 한다.
+protocol UncalledLending {}
+
+extension UncalledLending {
+    func dynamicallyCall(withArguments values: [Int]) -> Int { uncalledTotal(values) }
+}
+
+func uncalledTotal(_ values: [Int]) -> Int { values.count }
+
+class UncalledBase {}
+
+extension UncalledBase: UncalledLending {}
+
+@dynamicCallable
+final class UncalledSum: UncalledBase {}

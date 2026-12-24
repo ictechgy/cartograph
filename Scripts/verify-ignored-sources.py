@@ -68,6 +68,12 @@ EXPECTED_STATES = {
     # 증인을 주는 준수와 한 익스텐션에 적은 준수, 값을 부를 수 없는 준수자는 그 경로와 무관하다.
     "LentMarker": ("unreachable", None),
     "PlainLender": ("reachable", None),
+    # 속성은 하위 클래스에, 준수는 상위 클래스의 익스텐션에 있다. 하위 클래스의 값을 부를 때만 살아난다.
+    "InheritedLending.dynamicallyCall(withArguments:)": ("retained", "dynamicCallableRequirement"),
+    "InheritedLending": ("reachable", None),
+    "inheritedTotal": ("reachable", None),
+    "UncalledLending": ("unreachable", None),
+    "uncalledTotal": ("unreachable", None),
     "neverCalled": ("unreachable", None),
     "usedOnlyByUncompiledCopy": ("unreachable", None),
     "usedOnlyByExcludedGenerated": ("unreachable", None),
