@@ -332,8 +332,12 @@ extension HTTPRouteCallCollector {
         // 무엇을 확장하는지 풀지 못한 익스텐션의 이니셜라이저가 이 호출을 받을 수 있으면 어느 본문이 인자를 담는지
         // 모른다. 본 것만으로 정하면 바꾼 속성을 놓쳐 이전 경로를 확정한다. 호출과 맞는 시그니처가 없는데 보지 못한
         // 상위 타입이 있을 때도 같다. 그 이니셜라이저는 거기서 물려받은 것이다.
+        // 맞는 것이 있어도 이 자리에서 부를 수 없으면 없는 것과 같다. 바깥에서 부른 `Endpoint("…")` 는
+        // `private convenience init(_ input: Int)` 를 부르지 않는다.
+        let viewer = chain.joined(separator: ".")
+        let isReached = signatures.contains { surface.isCallable($0, from: viewer, path: surfacePath) == true }
         let isComplete = !candidates.mayBeUnresolved(labels, trailingClosures: trailingClosures)
-            && !(signatures.isEmpty && candidates.mayInheritUnseen)
+            && !(candidates.mayInheritUnseen && !isReached)
         func properties(of binding: HTTPWrapperDeclaration.ArgumentBinding) -> HTTPStoredProperties {
             let argument = HTTPWrapperBinding.argumentIndex(for: binding, labels: labels)
             return signatures.reduce(into: HTTPStoredProperties(isComplete: isComplete)) { result, viable in

@@ -28,7 +28,7 @@ extension HTTPDeclarationSurface {
     /// 대상의 본문에서 담기는 속성을 더한다. 대상이 여럿이면 모두 더한다 — 인자의 타입이 고르는 오버로드는 여기서
     /// 가리지 못한다.
     ///
-    /// 증명한 속성과 이름으로 짐작한 속성을 따로 둔다. 대상이 소스에 없거나(멤버와이즈, 표면 밖 상위 클래스) 대상의
+    /// 증명한 속성과 이름으로 짐작한 속성을 따로 둔다. 대상이 소스에 없거나(멤버와이즈) 대상의
     /// 본문이 담는 곳을 증명하지 못하면(`let copy = value; self.kind = copy`) 넘긴 레이블과 이 매개변수의 이름이
     /// 같은 이름의 속성을 가리킨다고 짐작한다. 대상의 짐작(`value`)만 받고 제 이름(`kind`)을 버리면, 이름이 같은
     /// 속성을 바꿔도 이전 경로를 확정한다. 아무 데도 담지 않는 매개변수도 그 이름의 속성으로 짐작한다. 값을 인자로
@@ -86,6 +86,9 @@ extension HTTPDeclarationSurface {
     /// 타입의 것인지 풀지 못하면 nil 이다. 무엇을 확장하는지 풀지 못한 익스텐션의 이니셜라이저가 이 위임을 받을 수
     /// 있어도 nil 이다. `typealias Link = Outer.Endpoint`, `typealias Backend = Link` 의 `extension Backend` 가 적은
     /// `init(label:)` 은 `self.init(label:)` 이 닿는 곳일 수 있다. 처음 호출의 레이블만 견주면 그것을 놓친다.
+    /// 받을 이니셜라이저를 찾지 못했는데 읽지 못한 상위 타입이 있을 때도 nil 이다. `typealias Backend = Base` 의
+    /// `final class Endpoint: Backend` 가 부른 `super.init(label:)` 은 `Base` 의 본문으로 간다. 레이블로 짐작하면
+    /// 그 본문이 담은 속성을 놓친다. 구조체의 `self.init` 이 닿는 멤버와이즈 이니셜라이저는 레이블이 곧 속성이다.
     ///
     /// 익스텐션에 적은 이니셜라이저(`extension Network.Provider`)는 그 익스텐션이 있는 파일에서 그 표기가 가리키는
     /// 주 선언의 것이다. 그 타입을 먼저 정하고 그 타입의 이니셜라이저만 본다. 다른 파일이 같은 표기로 다른 타입을
@@ -104,8 +107,10 @@ extension HTTPDeclarationSurface {
         }
         if mayBeUnresolved { return nil }
         let owners = records(of: chains)
-        return owners.flatMap { initializerCandidates(in: $0) }
+        let targets = owners.flatMap { initializerCandidates(in: $0) }
             .compactMap { HTTPViableSignature($0, labels: delegation.labels, trailingClosures: delegation.trailingClosures) }
-            .withoutBeaten
+        let isMemberwise = !delegation.isSuper && hasMemberwiseInitializer(owner)
+        if targets.isEmpty, !supertypes.isComplete, !isMemberwise { return nil }
+        return targets.withoutBeaten
     }
 }

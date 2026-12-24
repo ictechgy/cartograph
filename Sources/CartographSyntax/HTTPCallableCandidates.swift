@@ -165,8 +165,11 @@ extension HTTPDeclarationSurface {
             let isShown = unresolved.isEmpty && owners.allSatisfy { showsEveryCandidate($0, kind: declaration.kind) }
             coverage = isShown ? .complete : .partial
         }
-        let mayInheritUnseen = !owners.contains(where: hasMemberwiseInitializer)
-            && types.contains { !supertypes(of: $0, in: lookup).isComplete }
+        // 소유 타입마다 따로 본다. 다른 파일이 같은 이름으로 선언한 구조체의 멤버와이즈 이니셜라이저가 이 파일의
+        // 클래스가 물려받는 것을 가리지 않는다.
+        let mayInheritUnseen = Set(types).union(owners.flatMap(primaryTypes)).contains {
+            !hasMemberwiseInitializer($0) && !supertypes(of: $0, in: lookup).isComplete
+        }
         return HTTPCallableCandidates(
             all: all, unresolved: unresolved, mayInheritUnseen: mayInheritUnseen, coverage: coverage
         )
@@ -249,7 +252,7 @@ extension HTTPDeclarationSurface {
     /// 타입이 선언하거나 물려받는 시그니처를 소스에서 모두 볼 수 있는지.
     private func showsEveryCandidate(_ owner: String, kind: HTTPWrapperDeclaration.Kind) -> Bool {
         isKnownType(owner) && supertypes(of: owner).isComplete
-            && (kind == .function || (isConcreteType(owner) && !hasMemberwiseInitializer(owner)))
+            && (kind == .function || (isConcreteType(owner) && !hasMemberwiseInitializer(HTTPDeclaredType(owner))))
     }
 
     /// 타입 문맥이 상속한 같은 이름의 메서드가 있는지. 한정 없는 호출은 모듈 함수보다 그것을 먼저 찾는다.

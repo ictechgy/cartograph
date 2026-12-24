@@ -441,9 +441,14 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     }
 
     /// 컴파일러가 만든 멤버와이즈 이니셜라이저를 쓸 수 있는 타입인지. 그 매개변수는 여기서 읽지 않는다.
-    func hasMemberwiseInitializer(_ chain: String) -> Bool {
-        let declarations = primaryDeclarations[chain, default: []]
+    func hasMemberwiseInitializer(_ type: HTTPDeclaredType) -> Bool {
+        let declarations = primaryDeclarations(of: type)
         return declarations.contains { $0.kind == .structType } && declarations.contains { !$0.declaresInitializer }
+    }
+
+    /// 그 사슬로 주 선언을 한 타입들. 파일마다 따로 선언한 사슬이면 파일마다 하나다.
+    func primaryTypes(_ chain: String) -> Set<HTTPDeclaredType> {
+        Set(primaryDeclarations[chain, default: []].map { type(chain, seenFrom: $0.path) })
     }
 
     /// 주 선언의 본문이 어느 빌드에서나 이니셜라이저를 선언하는지.
@@ -615,7 +620,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         case .actor, .enumType:
             return true
         case .structType:
-            return !hasMemberwiseInitializer(owner)
+            return !hasMemberwiseInitializer(type)
         case .classType:
             switch superclass(of: type) {
             case .none:

@@ -1860,6 +1860,98 @@ struct HTTPStoredPropertyTests {
         }
     }
 
+    @Test(
+        "읽지 못한 상위 타입이 있으면 위임이 닿는 이니셜라이저를 찾지 못했을 때 레이블로 짐작하지 않는다",
+        arguments: [
+            "init(_ input: String) { super.init(label: input) }",
+            "convenience init(_ input: String) { self.init(label: input) }",
+        ],
+        ["Backend", "Base"]
+    )
+    func delegationIntoAnUnreadSuperclass(initializer: String, superclass: String) {
+        // 상속 절의 별칭은 따라가지 않는다. `Endpoint: Backend` 의 `init(label:)` 이 `Base` 의 것임을 모르면 위임이
+        // 닿는 본문이 없다. 그때 레이블 `label` 과 매개변수 이름 `input` 으로 짐작하면 `Base` 가 담은 `route` 를 바꾼
+        // 뒤에도 이전 URL 을 확정한다.
+        let types = """
+            class Base {
+                var route: String
+                var retries = 0
+                init(label: String) { route = label }
+            }
+            typealias Backend = Base
+            final class Endpoint: \(superclass) {
+                \(initializer)
+            }
+
+            """
+        let uses = { (statement: String) in
+            "func load() {\n    let e = Endpoint(\"https://api.example.com/items\")\n    \(statement)\n}\n"
+        }
+        let changed = Self.scan(files: [types + uses("e.route = \"https://accounts.example.org/users\"")])
+        #expect(changed.flatMap(Self.routes) == ["GET ?"])
+        #expect(changed.flatMap(\.calls).first?.fact.authority == nil)
+        #expect(changed.flatMap(Self.mutatedNames) == [["route"]])
+        let kept = Self.scan(files: [types + uses("print(e.route)")])
+        #expect(kept.flatMap(Self.routes) == ["GET /items"])
+        #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
+        // 위임이 닿는 곳을 알면 `retries` 는 경로를 담은 속성이 아니다. 모르면 어느 속성이든 그럴 수 있다.
+        let other = Self.scan(files: [types + uses("e.retries = 3")])
+        #expect(other.flatMap(Self.routes) == [superclass == "Base" ? "GET /items" : "GET ?"])
+    }
+
+    @Test(
+        "이 호출이 부를 수 없는 이니셜라이저나 다른 파일의 구조체는 읽지 못한 상위 타입에서 물려받는 것을 가리지 않는다",
+        arguments: [
+            (
+                subclass: "final class Endpoint: %@ {\n    private convenience init(_ input: Int) { self.init() }\n}",
+                other: ""
+            ),
+            (subclass: "private final class Endpoint: %@ {}", other: "private struct Endpoint { var age = 1 }\n"),
+            (subclass: "private final class Endpoint: %@ {}", other: "fileprivate struct Endpoint { var age = 1 }\n"),
+        ],
+        ["Backend", "Base"]
+    )
+    func inheritedInitializerBesideCandidatesTheCallCannotUse(
+        variant: (subclass: String, other: String), superclass: String
+    ) {
+        // `Endpoint("…")` 는 `extension Base` 의 `init(_:)` 를 물려받아 부른다. 상속 절의 별칭은 따라가지 않아 그것을
+        // 못 본다. 레이블만 맞는 `private init(_: Int)` 가 있거나 다른 파일의 `Endpoint` 가 멤버와이즈 이니셜라이저를
+        // 가진 구조체라고 못 본 것이 없다고 하면 `route` 를 바꾼 뒤에도 이전 URL 을 확정한다.
+        let types = """
+            class Base {
+                var route = ""
+                var retries = 0
+            }
+            typealias Backend = Base
+            extension Base {
+                convenience init(_ input: String) {
+                    self.init()
+                    route = input
+                }
+            }
+            \(variant.subclass.replacingOccurrences(of: "%@", with: superclass))
+
+            """
+        let uses = { (statement: String) in
+            "func load() {\n    let e = Endpoint(\"https://api.example.com/items\")\n    \(statement)\n}\n"
+        }
+        let layouts: [(String) -> [String]] = variant.other.isEmpty ? [{ [$0] }] : [
+            { [variant.other, $0] }, { [$0, variant.other] },
+        ]
+        for files in layouts {
+            let changed = Self.scan(files: files(types + uses("e.route = \"https://accounts.example.org/users\"")))
+            #expect(changed.flatMap(Self.routes) == ["GET ?"])
+            #expect(changed.flatMap(\.calls).first?.fact.authority == nil)
+            #expect(changed.flatMap(Self.mutatedNames) == [["route"]])
+            let kept = Self.scan(files: files(types + uses("print(e.route)")))
+            #expect(kept.flatMap(Self.routes) == ["GET /items"])
+            #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
+            // 물려받은 이니셜라이저를 찾았으면 `retries` 는 경로를 담은 속성이 아니다.
+            let other = Self.scan(files: files(types + uses("e.retries = 3")))
+            #expect(other.flatMap(Self.routes) == [superclass == "Base" ? "GET /items" : "GET ?"])
+        }
+    }
+
     @Test("블록이 끝나면 거기서 선언한 지역 변수가 옮겨 받은 값도 끝난다")
     func localCopiesEndWithTheirBlock() {
         let surface = HTTPRouteCallScanner.declarations(source: """
