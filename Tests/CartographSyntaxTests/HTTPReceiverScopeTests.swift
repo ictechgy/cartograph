@@ -576,6 +576,27 @@ struct HTTPReceiverScopeTests {
         #expect(Self.channels(files: [sameFile, otherFile]) == expected)
     }
 
+    @Test("멤버에 적은 접근 수준이 비공개 익스텐션의 기본값보다 먼저다", arguments: ["internal", "package", "public", ""])
+    func explicitMemberAccessComesBeforeTheExtensionDefault(access: String) {
+        // `private extension` 의 멤버는 적지 않으면 파일 안에서만 보인다. `internal` 을 적으면 다른 파일에서도 보인다.
+        let declarations = Self.clients + """
+            class Base {}
+            private extension Base {
+                \(access) var client: LocalBus { LocalBus() }
+            }
+            final class Screen: Base {}
+            """
+        let calls = """
+            let client = APIClient()
+            extension Screen {
+                func load() { client.send("/event") }
+            }
+            """
+        let expected = access.isEmpty ? ["/event"] : []
+        #expect(Self.channels(files: [declarations, calls]) == expected)
+        #expect(Self.channels(files: [calls, declarations]) == expected)
+    }
+
     // MARK: 생성자처럼 보이는 함수
 
     @Test("대문자로 시작하는 팩터리 함수의 이름은 프로퍼티의 타입이 아니다")
@@ -742,5 +763,65 @@ struct HTTPReceiverScopeTests {
             """
         #expect(Self.channels(files: [declarations, calls]) == ["/constructed"])
         #expect(Self.channels(files: [calls, declarations]) == ["/constructed"])
+    }
+
+    @Test(
+        "부르는 자리에서 볼 수 없는 중첩 타입은 한정자가 아니고, 바깥의 같은 이름이 한정자다",
+        arguments: ["private", "fileprivate", ""]
+    )
+    func inaccessibleNestedTypeIsNotTheQualifier(access: String) {
+        // `Screen.Env.APIClient()` 는 생성자고 최상위의 `Env.APIClient()` 는 `LocalBus` 를 주는 함수다.
+        let nested = "\(access) enum Env { struct APIClient { func send(_ path: String) {} } }"
+        let uses = """
+            static let client = Env.APIClient()
+                static func load() {
+                    client.send("/event")
+                    let local = Env.APIClient()
+                    local.send("/event-local")
+                }
+            """
+        let factory = "struct LocalBus { func send(_ topic: String) {} }\n"
+            + "struct Env { static func APIClient() -> LocalBus { LocalBus() } }\n"
+        // 다른 파일의 익스텐션은 `private`·`fileprivate` 중첩 타입을 보지 못한다.
+        let declarations = factory + "struct Screen { \(nested) }"
+        let calls = "extension Screen {\n    \(uses)\n}"
+        let expected = access.isEmpty ? ["/event", "/event-local"] : []
+        #expect(Self.channels(files: [declarations, calls]) == expected)
+        #expect(Self.channels(files: [calls, declarations]) == expected)
+        // 같은 파일이면 어느 접근 수준이든 중첩 타입이 보인다.
+        let sameFile = factory + "struct Screen {\n    \(nested)\n    \(uses)\n}"
+        #expect(Self.channels(files: [sameFile]) == ["/event", "/event-local"])
+    }
+
+    @Test(
+        "상위 타입에 중첩한 타입도 한정자의 다음 이름으로 찾는다",
+        arguments: ["Factory.Env", "Provider.Env"], [true, false]
+    )
+    func nestedTypeInheritedFromASupertypeQualifiesTheCall(qualifier: String, isFactory: Bool) {
+        // `Factory.Env` 는 `Provider.Env` 다. 거기의 `APIClient` 가 함수면 타입이 아니고, 타입이면 생성자다.
+        let member = isFactory
+            ? "static func APIClient() -> LocalBus { LocalBus() }"
+            : "struct APIClient { func send(_ path: String) {} }"
+        let declarations = """
+            struct LocalBus { func send(_ topic: String) {} }
+            class Provider {
+                enum Env { \(member) }
+            }
+            final class Factory: Provider {}
+            struct Screen { let client = \(qualifier).APIClient() }
+            """
+        let calls = """
+            extension Screen {
+                func load() {
+                    client.send("/event")
+                    self.client.send("/event-self")
+                    let local = \(qualifier).APIClient()
+                    local.send("/event-local")
+                }
+            }
+            """
+        let expected = isFactory ? [] : ["/event", "/event-self", "/event-local"]
+        #expect(Self.channels(files: [declarations, calls]) == expected)
+        #expect(Self.channels(files: [calls, declarations]) == expected)
     }
 }

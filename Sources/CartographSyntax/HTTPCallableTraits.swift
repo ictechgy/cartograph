@@ -131,3 +131,38 @@ struct HTTPCallableTraits: Hashable, Sendable {
         node.tokens(viewMode: .sourceAccurate).map(\.text).joined(separator: " ")
     }
 }
+
+extension HTTPCallableTraits.Access {
+    /// 선언을 읽을 수 있는 접근 수준.
+    ///
+    /// 선언에 적은 수준이 먼저다. `private extension Base { internal var client … }` 의 `client` 는 `internal` 이다.
+    /// 적지 않았으면 감싸는 익스텐션에 적은 수준이 기본값이고, 파일 범위의 `private` 은 `fileprivate` 과 같다.
+    /// `private(set)` 은 쓰기만 좁히므로 건너뛴다.
+    static func readable(_ modifiers: DeclModifierListSyntax, of declaration: some SyntaxProtocol) -> Self {
+        if let own = level(modifiers) { return own }
+        var current = declaration.parent
+        while let syntax = current {
+            if let enclosing = syntax.as(ExtensionDeclSyntax.self) {
+                return level(enclosing.modifiers).map { max($0, .filePrivate) } ?? .internalAccess
+            }
+            if syntax.asProtocol(DeclGroupSyntax.self) != nil { break }
+            current = syntax.parent
+        }
+        return .internalAccess
+    }
+
+    private static func level(_ modifiers: DeclModifierListSyntax) -> Self? {
+        for modifier in modifiers where modifier.detail == nil {
+            switch modifier.name.tokenKind {
+            case .keyword(.private): return .privateAccess
+            case .keyword(.fileprivate): return .filePrivate
+            case .keyword(.internal): return .internalAccess
+            case .keyword(.package): return .package
+            case .keyword(.public): return .publicAccess
+            case .keyword(.open): return .open
+            default: continue
+            }
+        }
+        return nil
+    }
+}

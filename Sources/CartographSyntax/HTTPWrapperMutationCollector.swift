@@ -506,6 +506,13 @@ struct HTTPConstructorCall: Hashable, Sendable {
     let trailingClosures: Int
 }
 
+/// 타입의 주 선언 하나를 볼 수 있는 범위.
+struct HTTPTypeAccess: Hashable, Sendable {
+    let access: HTTPCallableTraits.Access
+    /// 선언이 있는 파일. 모르면 빈 문자열이다.
+    let path: String
+}
+
 /// 멤버나 파일 최상위의 선언 하나가 말하는 값의 타입.
 struct HTTPDeclaredReceiver: Hashable, Sendable {
     /// 타입 이름. 선언이 말하지 않으면 nil 이다.
@@ -527,7 +534,8 @@ extension HTTPDeclaredReceiver {
     ///
     /// - Parameter path: 선언이 있는 파일. 모르면 빈 문자열이다.
     init(_ binding: PatternBindingSyntax, path: String = "") {
-        self.init(type: nil, access: Self.readAccess(of: binding), path: path)
+        let modifiers = binding.parent?.parent?.as(VariableDeclSyntax.self)?.modifiers ?? []
+        self.init(type: nil, access: .readable(modifiers, of: binding), path: path)
         if let annotation = binding.typeAnnotation {
             type = HTTPSyntax.typeBaseName(annotation.type)
         } else if let call = binding.initializer.map({ HTTPSyntax.unwrapped($0.value) })?.as(FunctionCallExprSyntax.self),
@@ -538,30 +546,6 @@ extension HTTPDeclaredReceiver {
                 self.call = HTTPSyntax.constructorCall(call)
             }
         }
-    }
-
-    /// 프로퍼티 선언을 읽을 수 있는 접근 수준. `private`·`fileprivate` 만 가리고 나머지는 모듈 안에서 보인다.
-    ///
-    /// `private(set)` 은 쓰기만 좁힌다. 익스텐션에 적은 수준은 멤버의 기본값이고, 파일 범위의 `private` 은
-    /// `fileprivate` 과 같다.
-    private static func readAccess(of binding: PatternBindingSyntax) -> HTTPCallableTraits.Access {
-        func level(_ modifiers: DeclModifierListSyntax) -> HTTPCallableTraits.Access? {
-            for modifier in modifiers where modifier.detail == nil {
-                if modifier.name.tokenKind == .keyword(.private) { return .privateAccess }
-                if modifier.name.tokenKind == .keyword(.fileprivate) { return .filePrivate }
-            }
-            return nil
-        }
-        if let own = binding.parent?.parent?.as(VariableDeclSyntax.self).flatMap({ level($0.modifiers) }) { return own }
-        var current = binding.parent
-        while let syntax = current {
-            if let enclosing = syntax.as(ExtensionDeclSyntax.self) {
-                return level(enclosing.modifiers) == nil ? .internalAccess : .filePrivate
-            }
-            if syntax.asProtocol(DeclGroupSyntax.self) != nil { break }
-            current = syntax.parent
-        }
-        return .internalAccess
     }
 }
 
