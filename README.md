@@ -1610,7 +1610,9 @@ An explicit `nil` stays `dynamic`. A path the declaration cannot vouch for is no
   followed into that initializer's body; where that body does not show the property either, the label
   it was passed under and the parameter's name are used as well. An argument the call leaves to its
   default is traced like one it passes. An overload Swift is known not to pick is not consulted. When initializers call each
-  other in a circle or more than eight deep, a change to any property makes the fact `dynamic`.
+  other in a circle or more than eight deep, or the delegating initializer sits in an extension whose
+  type cannot be resolved (written through a `typealias`), a change to any property makes the fact
+  `dynamic`.
 - A ternary path argument yields one fact per branch, up to eight; a branch that cannot be read is
   emitted as `dynamic` next to the others. If no branch can be read, the whole expression is one
   `dynamic` fact. A branch that passes a parameter of the enclosing function through is not emitted but

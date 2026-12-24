@@ -87,11 +87,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   comes before a same-named one from a protocol or a superclass, and its `private` members and nested
   types are seen from the type's other extensions in the same file, whichever path those are written
   with. Two files that each declare a `private` or `fileprivate` type of one name declare two types,
-  and each follows the inheritance clause of its own file. An extension whose target cannot be
-  resolved (written through a `typealias`) may extend any type its name ends with, so a call to one of
-  its functions stays unproven instead of becoming a constructor. Where only a protocol gives the
+  and each follows the inheritance clause and the members of its own file. One spelling can then
+  extend a different type in each file (`extension Network.Provider` beside `private class Network:
+  Actual {}` in one file and beside `private class Network: Other {}` in another): the properties,
+  functions, initializers, nested types and conformances such an extension writes belong to the type
+  its own file extends and are no longer read as the other type's, while a type's `internal` members
+  stay visible from every file. A type that another file nests in its own private type under the same
+  spelling (`private class Network { class Provider {} }`) no longer hides what the extension extends.
+  An extension whose target cannot be resolved (written through a `typealias`) may extend any type its
+  name ends with, so a call to one of its functions stays unproven instead of becoming a constructor.
+  Where only a protocol gives the
   function (`extension Service { static func APIClient() }`) and the type nests a type of that name the
-  call can construct, the call is that constructor. A leading `Self` (`Self.Env.APIClient()`) is the
+  call can construct, the call is that constructor. Whether the call can construct it also counts what
+  the compiler supplies: a struct's memberwise initializer (its stored properties in order, those
+  with a default omittable), the no-argument initializer, and the initializers a class inherits when
+  its body declares none; an `init` written in an extension removes none of these. Where that cannot
+  be decided (a property wrapper or `#if` among the stored properties, a superclass outside the
+  sources) the call stays unproven. A leading `Self` (`Self.Env.APIClient()`) is the
   enclosing type. Each type's supertypes are worked out once per lookup, so resolving such paths no
   longer doubles with every level of nesting, also when an unrelated extension ends in the same name
   (`extension Proxy.Network {}`).
@@ -155,8 +167,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ternary goes through a call (`self.init(log: Self.labels[kind] ?? kind.rawValue)`, `self.kind =
   routes[kind] ?? kind`), both ways are kept, so the direct branch no longer hides the other. A call or
   subscript on the value that also takes it as an argument (`kind.labels[kind]`, `kind.label(for: kind)`)
-  counts both ways too. Initializers that call each other in a circle, or
-  more than eight deep, make a change to any property count. `partition(by:)`, `popFirst()`,
+  counts both ways too. A delegating initializer written in an extension follows the initializers of
+  the type its own file extends, not those of another type a different file extends under the same
+  spelling. Initializers that call each other in a circle, or
+  more than eight deep, make a change to any property count, and so does a delegating initializer in
+  an extension whose type cannot be resolved (written through a `typealias`). `partition(by:)`, `popFirst()`,
   `replace(_:with:)`, `trimPrefix(_:)` and the `withUnsafeMutableBufferPointer` family count as in-place
   changes of a suffix array like `reverse()` did.
 - Every `git` child runs through one runner with `/dev/null` as standard input. `--since` and the
