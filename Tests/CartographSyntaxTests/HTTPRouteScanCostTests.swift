@@ -30,6 +30,32 @@ struct HTTPRouteScanCostTests {
         #expect(collector.conformanceQueries == 1)
     }
 
+    @Test("상속 절의 경로를 푸는 상위 타입 계산은 중첩한 타입마다 한 번이다", arguments: [4, 11, 18])
+    func supertypeLookupsGrowWithNestingDepthOnly(depth: Int) {
+        // `L1 { L2 { … Endpoint } }` 의 모든 타입이 `Network.Provider` 를 물려받는다. 안쪽 타입의 `Network` 를 찾으려면
+        // 감싸는 타입마다 상위 타입을 알아야 한다. 끝난 결과를 다시 쓰지 않으면 한 단계마다 계산이 두 배가 된다.
+        let levels = (1..<depth).map { "L\($0)" }
+        let source = """
+            enum Network {
+                class Provider {
+                    var route: String
+                    init(_ input: String) { route = input }
+                }
+            }
+
+            """
+            + levels.map { "class \($0): Network.Provider {\n" }.joined()
+            + "final class Endpoint: Network.Provider {}\n"
+            + String(repeating: "}\n", count: levels.count)
+        let surface = HTTPRouteCallScanner.declarations(source: source, path: "/p/App.swift")
+        let lookup = HTTPSupertypeLookup()
+        let supertypes = surface.supertypes(of: (levels + ["Endpoint"]).joined(separator: "."), in: lookup)
+        #expect(supertypes.chains == ["Network.Provider"])
+        #expect(supertypes.isComplete)
+        #expect(!supertypes.hasAmbiguousName)
+        #expect(lookup.computations == depth)
+    }
+
     @Test("래퍼와 이름이 다른 호출은 시그니처 후보를 찾지 않는다")
     func queriesSignaturesOnlyForNamedCalls() {
         let wrappers = [("Endpoint", "send"), ("Client", "request"), ("App", "fetch")].map { owner, name in

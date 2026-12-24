@@ -548,6 +548,140 @@ struct HTTPStoredPropertyTests {
         #expect(kept.calls.first?.fact.authority == "api.example.com")
     }
 
+    /// 여러 파일의 표면을 합친 뒤 파일마다 훑은 결과. `Endpoint` 의 첫 인자가 경로다.
+    private static func scan(files: [String]) -> [RouteCallScanResult] {
+        let wrapper = HTTPWrapperDeclaration(
+            language: "swift", kind: .constructor, owner: "Endpoint", name: "init", methodArg: nil,
+            pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root
+        )
+        let paths = files.indices.map { "/p/File\($0).swift" }
+        var surface = HTTPDeclarationSurface()
+        for (source, path) in zip(files, paths) { surface.merge(HTTPRouteCallScanner.declarations(source: source, path: path)) }
+        let scanner = HTTPRouteCallScanner(wrappers: [wrapper], surface: surface)
+        return zip(files, paths).map { scanner.scan(source: $0, path: $1) }
+    }
+
+    @Test(
+        "상속 절의 경로는 그 절이 있는 파일에서 보이는 타입이다. 다른 파일의 비공개 중첩 타입은 건너뛴다",
+        arguments: ["private", "fileprivate", ""]
+    )
+    func inheritancePathSkipsTypesItsFileCannotSee(access: String) {
+        let hidden = """
+            struct Outer {
+                \(access) enum Network {
+                    class Provider {
+                        var backup: String
+                        init(_ input: String) { backup = input }
+                    }
+                }
+            }
+
+            """
+        let visible = """
+            enum Network {
+                class Provider {
+                    var route: String
+                    init(_ input: String) { route = input }
+                }
+            }
+
+            """
+        // 비공개 타입을 물려받는 클래스도 비공개여야 Swift 가 받는다. 그래서 `Outer` 안에서 만든다.
+        let uses = { (statement: String) in
+            """
+            extension Outer {
+                private final class Endpoint: Network.Provider {}
+                static func load() {
+                    let e = Endpoint("https://api.example.com/items")
+                    \(statement)
+                }
+            }
+
+            """
+        }
+        func expectChange(of property: String, in files: (String) -> [String], _ comment: Comment) {
+            let changed = Self.scan(files: files(uses("e.\(property) = \"https://accounts.example.org/users\"")))
+            #expect(changed.flatMap(Self.routes) == ["GET ?"], comment)
+            #expect(changed.flatMap(\.calls).first?.fact.authority == nil, comment)
+            #expect(changed.flatMap(Self.mutatedNames) == [[property]], comment)
+            let kept = Self.scan(files: files(uses("print(e.\(property))")))
+            #expect(kept.flatMap(Self.routes) == ["GET /items"], comment)
+            #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com", comment)
+        }
+        // 다른 파일의 익스텐션은 `private`·`fileprivate` 인 `Outer.Network` 를 보지 못하고 최상위 `Network` 를 본다.
+        let seen = access.isEmpty ? "backup" : "route"
+        expectChange(of: seen, in: { [hidden, visible + $0] }, "두 파일")
+        expectChange(of: seen, in: { [visible + $0, hidden] }, "두 파일, 반대 순서")
+        // 같은 파일이면 어느 접근 수준이든 안쪽 `Outer.Network` 가 먼저다.
+        expectChange(of: "backup", in: { [hidden + visible + $0] }, "한 파일")
+    }
+
+    @Test("상속 절이 있는 파일을 모르면 비공개 타입이 보이는지 정하지 않고 이름이 같은 후보를 모두 남긴다")
+    func unknownFileKeepsEveryInheritanceCandidate() {
+        let source = """
+            struct Outer {
+                fileprivate enum Network { class Provider {} }
+            }
+            enum Network { class Provider {} }
+            extension Outer {
+                fileprivate final class Endpoint: Network.Provider {}
+            }
+            """
+        let unknown = HTTPRouteCallScanner.declarations(source: source, path: "").supertypes(of: "Outer.Endpoint")
+        #expect(unknown.chains == ["Network.Provider", "Outer.Network.Provider"])
+        #expect(!unknown.isComplete)
+        #expect(unknown.hasAmbiguousName)
+        let known = HTTPRouteCallScanner.declarations(source: source, path: "/p/App.swift").supertypes(of: "Outer.Endpoint")
+        #expect(known.chains == ["Outer.Network.Provider"])
+        #expect(known.isComplete)
+        #expect(!known.hasAmbiguousName)
+    }
+
+    @Test(
+        "익스텐션에만 적힌 이름은 상속한 주 선언을 가리지 않고, 그 익스텐션의 이니셜라이저는 주 선언의 것이다",
+        arguments: [true, false]
+    )
+    func extensionNameDoesNotHideTheInheritedDeclaration(isSeparateFile: Bool) {
+        // `Network.Provider` 는 `Actual.Provider` 다. `extension Network.Provider` 는 그 타입을 확장할 뿐이다.
+        let types = """
+            class Actual {
+                class Provider {
+                    var route: String
+                    var retries = 0
+                    init(_ input: String) { route = input }
+                }
+            }
+            class Network: Actual {}
+            final class Endpoint: Network.Provider {}
+
+            """
+        let extended = """
+            extension Network.Provider {
+                convenience init(_ input: String, retries: Int) {
+                    self.init(input)
+                    self.retries = retries
+                }
+            }
+
+            """
+        func scan(_ body: String) -> [RouteCallScanResult] {
+            let use = "func load() {\n\(body)\n}\n"
+            return Self.scan(files: isSeparateFile ? [types + use, extended] : [types + extended + use])
+        }
+        let path = "\"https://api.example.com/items\""
+        for construction in ["Endpoint(\(path))", "Endpoint(\(path), retries: 2)"] {
+            let changed = scan("let e = \(construction)\ne.route = \"https://accounts.example.org/users\"")
+            #expect(changed.flatMap(Self.routes) == ["GET ?"], "\(construction)")
+            #expect(changed.flatMap(\.calls).first?.fact.authority == nil, "\(construction)")
+            #expect(changed.flatMap(Self.mutatedNames) == [["route"]], "\(construction)")
+            for untouched in ["print(e.route)", "e.retries = 3"] {
+                let kept = scan("let e = \(construction)\n\(untouched)")
+                #expect(kept.flatMap(Self.routes) == ["GET /items"], "\(construction) \(untouched)")
+                #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com", "\(construction) \(untouched)")
+            }
+        }
+    }
+
     @Test("블록이 끝나면 거기서 선언한 지역 변수가 옮겨 받은 값도 끝난다")
     func localCopiesEndWithTheirBlock() {
         let surface = HTTPRouteCallScanner.declarations(source: """

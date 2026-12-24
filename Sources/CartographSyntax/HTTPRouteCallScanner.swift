@@ -291,7 +291,9 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         }
         let viewer = chain.joined(separator: ".")
         return owners.contains { owner in
-            ([owner] + (owner.isEmpty ? [] : supertypes(of: owner).chains)).contains { declaring in
+            // 같은 타입을 다른 경로로 확장한 익스텐션(`extension Network.Provider`)이 선언한 함수도 그 타입의 것이다.
+            let declaring = owner.isEmpty ? [owner] : spellings(of: owner, path: path) + supertypes(of: owner).chains
+            return declaring.contains { declaring in
                 functionCandidates(named: name, in: declaring).contains { candidate in
                     let traits = candidate.signature.traits
                     return HTTPViableSignature(candidate, labels: call.labels, trailingClosures: call.trailingClosures) != nil
@@ -299,78 +301,6 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
                 }
             }
         }
-    }
-
-    /// 한정자(`Env`, `Outer.Env`)가 쓴 자리에서 가리키는 타입.
-    enum QualifiedOwner {
-        /// 소스에 선언된 타입 사슬.
-        case declared(String)
-        /// 별칭을 거쳐 무엇인지 모른다.
-        case unknown
-        /// 소스에 없는 타입이거나 모듈 이름이다.
-        case undeclared
-    }
-
-    /// 한정자의 첫 이름을 안쪽 타입부터 모듈까지 찾고, 나머지 이름은 찾은 타입에서 차례로 찾는다.
-    ///
-    /// - Parameters:
-    ///   - path: 한정자를 쓴 파일. nil 이면 접근 수준을 가리지 않는다.
-    ///   - resolving: 이 한정자를 풀려고 상위 타입을 찾고 있는 사슬들. `supertypes(of:resolving:)` 이 넘긴다.
-    func qualifiedOwner(
-        _ qualifier: [String], from chain: [String], path: String?, resolving: Set<String> = []
-    ) -> QualifiedOwner {
-        guard let root = qualifier.first else { return .undeclared }
-        let viewer = chain.joined(separator: ".")
-        var found = QualifiedOwner.undeclared
-        for depth in stride(from: chain.count, through: 0, by: -1) {
-            let scope = chain.prefix(depth).joined(separator: ".")
-            found = nestedType(named: root, in: scope, from: viewer, path: path, resolving: resolving)
-            if case .undeclared = found { continue }
-            break
-        }
-        for name in qualifier.dropFirst() {
-            guard case let .declared(owner) = found else { break }
-            found = nestedType(named: name, in: owner, from: viewer, path: path, resolving: resolving)
-        }
-        return found
-    }
-
-    /// 타입(빈 사슬이면 모듈)에 중첩했거나 그 상위 타입에 중첩한 그 이름의 타입.
-    ///
-    /// `final class Factory: Provider {}` 의 `Factory.Env` 는 `Provider.Env` 다. 쓰는 자리에서 볼 수 없는 선언은
-    /// 건너뛴다. 다른 파일의 `struct Screen { private struct Env {} }` 는 `extension Screen` 의 `Env` 가 아니고,
-    /// 그 이름은 바깥의 `Env` 를 가리킨다. 보이는지 모르면 무엇을 가리키는지도 모른다.
-    ///
-    /// 타입이 직접 중첩한 것이 먼저다. 상위 타입에서 찾은 것은 하나로 정해질 때만 믿는다. 상위 타입의 이름이 타입
-    /// 여럿을 가리키거나 서로 다른 상위 타입이 그 이름을 중첩했으면 어느 것인지 모른다.
-    private func nestedType(
-        named name: String, in scope: String, from viewer: String, path: String?, resolving: Set<String>
-    ) -> QualifiedOwner {
-        /// 그 타입이 직접 중첩한 것. 없거나 볼 수 없으면 `.undeclared` 다.
-        func declared(in holder: String) -> QualifiedOwner {
-            let key = holder.isEmpty ? name : holder + "." + name
-            if !typeAliases[key, default: []].isEmpty { return .unknown }
-            guard typeChains.contains(key) else { return .undeclared }
-            guard let path else { return .declared(key) }
-            let visibility = typeAccess[key, default: []].map {
-                Self.isVisible($0.access, declaredIn: holder, path: $0.path, from: viewer, path: path)
-            }
-            if visibility.isEmpty || visibility.contains(true) { return .declared(key) }
-            return visibility.contains(nil) ? .unknown : .undeclared
-        }
-        let direct = declared(in: scope)
-        guard case .undeclared = direct, !scope.isEmpty else { return direct }
-        let supertypes = supertypes(of: scope, resolving: resolving)
-        var inherited: Set<String> = []
-        for holder in supertypes.chains {
-            switch declared(in: holder) {
-            case let .declared(key): inherited.insert(key)
-            case .unknown: return .unknown
-            case .undeclared: continue
-            }
-        }
-        guard let key = inherited.first else { return .undeclared }
-        return inherited.count == 1 && !supertypes.hasAmbiguousName ? .declared(key) : .unknown
     }
 
     /// 래퍼 소유 타입이 선언한 속성의 종류. 선언을 못 찾았거나 소유 타입마다 다르면 모른다.
@@ -755,7 +685,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
         surface.addGenericParameters(
             genericTypeNames.reduce(into: Set<String>()) { $0.formUnion($1) }, to: chain
         )
-        surface.addSupertypes(inheritance, to: chain, isExtension: isExtension)
+        surface.addSupertypes(inheritance, to: chain, isExtension: isExtension, path: recorder.path)
         if !isExtension {
             let modifiers = node.asProtocol(WithModifiersSyntax.self)?.modifiers ?? []
             surface.typeAccess[chain.joined(separator: "."), default: []].insert(

@@ -933,4 +933,110 @@ struct HTTPReceiverScopeTests {
         #expect(Self.channels(files: [declarations, calls]) == expected)
         #expect(Self.channels(files: [calls, declarations]) == expected)
     }
+
+    @Test(
+        "상속 절의 경로를 그 절이 있는 파일에서 풀어야 한정자가 가리키는 중첩 타입이 맞다",
+        arguments: ["private", "fileprivate", ""], [true, false]
+    )
+    func inheritancePathIsResolvedInItsFile(access: String, hidesConstructor: Bool) {
+        // `Outer.Factory.Env` 는 `Factory` 가 물려받은 `Provider` 의 `Env` 다. 다른 파일의 익스텐션이 적은
+        // `Network.Provider` 는 비공개 `Outer.Network` 가 아니라 최상위 `Network` 의 것이다.
+        let factory = "static func APIClient() -> LocalBus { LocalBus() }"
+        let constructor = "struct APIClient { func send(_ path: String) {} }"
+        let hidden = """
+            struct LocalBus { func send(_ topic: String) {} }
+            struct Outer {
+                \(access) enum Network {
+                    class Provider {
+                        enum Env { \(hidesConstructor ? constructor : factory) }
+                    }
+                }
+            }
+
+            """
+        let visible = """
+            enum Network {
+                class Provider {
+                    enum Env { \(hidesConstructor ? factory : constructor) }
+                }
+            }
+            extension Outer {
+                private final class Factory: Network.Provider {}
+                static func load() {
+                    let client = Factory.Env.APIClient()
+                    client.send("/event")
+                }
+            }
+
+            """
+        // 안쪽 `Outer.Network` 를 고르면 `hidesConstructor` 일 때 생성자고, 최상위를 고르면 그 반대다.
+        let picksHidden = access.isEmpty
+        let expected = picksHidden == hidesConstructor ? ["/event"] : []
+        #expect(Self.channels(files: [hidden, visible]) == expected)
+        #expect(Self.channels(files: [visible, hidden]) == expected)
+        // 같은 파일이면 어느 접근 수준이든 안쪽이 먼저다.
+        #expect(Self.channels(files: [hidden + visible]) == (hidesConstructor ? ["/event"] : []))
+    }
+
+    @Test("익스텐션에만 적힌 이름은 상속한 중첩 타입을 가리지 않는다", arguments: [true, false], [true, false])
+    func extensionNameDoesNotHideTheInheritedNestedType(inheritsFactory: Bool, isSeparateFile: Bool) {
+        // `extension Network.Provider {}` 가 있어도 `Factory.Env` 는 `Actual.Provider.Env` 다.
+        let member = inheritsFactory
+            ? "static func APIClient() -> LocalBus { LocalBus() }"
+            : "struct APIClient { func send(_ path: String) {} }"
+        let declarations = """
+            struct LocalBus { func send(_ topic: String) {} }
+            class Actual {
+                class Provider {
+                    enum Env { \(member) }
+                }
+            }
+            class Network: Actual {}
+            final class Factory: Network.Provider {}
+            struct Screen {
+                let client = Factory.Env.APIClient()
+                func load() {
+                    client.send("/event")
+                    let local = Network.Provider.Env.APIClient()
+                    local.send("/event-local")
+                }
+            }
+
+            """
+        let extended = "extension Network.Provider {}\n"
+        let files = isSeparateFile ? [declarations, extended] : [declarations + extended]
+        let expected = inheritsFactory ? [] : ["/event", "/event-local"]
+        #expect(Self.channels(files: files) == expected)
+        #expect(Self.channels(files: files.reversed()) == expected)
+    }
+
+    @Test(
+        "같은 타입을 다른 경로로 확장한 익스텐션이 선언한 함수도 그 타입의 팩터리다",
+        arguments: ["Actual.Provider", "Network.Provider", "Factory"]
+    )
+    func functionDeclaredInAnExtensionUnderAnotherPathIsAFactory(qualifier: String) {
+        let declarations = """
+            struct LocalBus { func send(_ topic: String) {} }
+            struct APIClient { func send(_ path: String) {} }
+            class Actual {
+                class Provider {}
+            }
+            class Network: Actual {}
+            final class Factory: Network.Provider {}
+
+            """
+        let calls = """
+            func load() {
+                let made = \(qualifier).APIClient()
+                made.send("/event")
+                let constructed = APIClient()
+                constructed.send("/constructed")
+            }
+
+            """
+        let extended = "extension Network.Provider {\n    static func APIClient() -> LocalBus { LocalBus() }\n}\n"
+        #expect(Self.channels(files: [declarations + extended + calls]) == ["/constructed"])
+        #expect(Self.channels(files: [declarations + calls, extended]) == ["/constructed"])
+        #expect(Self.channels(files: [extended, declarations + calls]) == ["/constructed"])
+    }
 }
