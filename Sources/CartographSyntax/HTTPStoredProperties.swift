@@ -83,7 +83,9 @@ extension HTTPDeclarationSurface {
     }
 
     /// 위임 호출이 부를 수 있는 이니셜라이저들. `self.init` 은 물려받은 것도 부른다. 위임하는 이니셜라이저가 어느
-    /// 타입의 것인지 풀지 못하면 nil 이다.
+    /// 타입의 것인지 풀지 못하면 nil 이다. 무엇을 확장하는지 풀지 못한 익스텐션의 이니셜라이저가 이 위임을 받을 수
+    /// 있어도 nil 이다. `typealias Link = Outer.Endpoint`, `typealias Backend = Link` 의 `extension Backend` 가 적은
+    /// `init(label:)` 은 `self.init(label:)` 이 닿는 곳일 수 있다. 처음 호출의 레이블만 견주면 그것을 놓친다.
     ///
     /// 익스텐션에 적은 이니셜라이저(`extension Network.Provider`)는 그 익스텐션이 있는 파일에서 그 표기가 가리키는
     /// 주 선언의 것이다. 그 타입을 먼저 정하고 그 타입의 이니셜라이저만 본다. 다른 파일이 같은 표기로 다른 타입을
@@ -95,7 +97,13 @@ extension HTTPDeclarationSurface {
         let lookup = HTTPSupertypeLookup()
         guard case let .declared(owner) = declaredType(writtenAs: candidate.owner, at: path, in: lookup) else { return nil }
         let supertypes = supertypes(of: owner, in: lookup)
-        let owners = records(of: delegation.isSuper ? supertypes.chains : supertypes.memberChains)
+        let chains = delegation.isSuper ? supertypes.chains : supertypes.memberChains
+        let unresolved = Set(chains.map(\.chain)).sorted().flatMap { unresolvedExtensions(of: $0, in: lookup) }
+        let mayBeUnresolved = records(of: unresolved).flatMap { initializerCandidates(in: $0) }.contains {
+            HTTPViableSignature($0, labels: delegation.labels, trailingClosures: delegation.trailingClosures) != nil
+        }
+        if mayBeUnresolved { return nil }
+        let owners = records(of: chains)
         return owners.flatMap { initializerCandidates(in: $0) }
             .compactMap { HTTPViableSignature($0, labels: delegation.labels, trailingClosures: delegation.trailingClosures) }
             .withoutBeaten

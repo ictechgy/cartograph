@@ -1453,6 +1453,92 @@ struct HTTPStoredPropertyTests {
         #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
     }
 
+    @Test(
+        "위임한 호출을 받을 수 있는 익스텐션이 무엇을 확장하는지 풀지 못하면 경로를 담은 속성을 정하지 않는다",
+        arguments: [
+            ("typealias Backend = Outer.Endpoint", true),
+            ("typealias Link = Outer.Endpoint\ntypealias Backend = Link", false),
+            ("#if DEBUG\ntypealias Backend = Outer.Endpoint\n#else\ntypealias Backend = Outer.Endpoint\n#endif", false),
+        ]
+    )
+    func delegationAnUnresolvedExtensionMayReceive(alias: String, isResolved: Bool) {
+        // `Outer.Endpoint(_:)` 는 `self.init(label:)` 로 위임하고, 그것은 `extension Backend` 가 적었다. 별칭의 별칭과
+        // `#if` 안의 별칭은 따라가지 않는다. 처음 호출의 레이블(`_`)만 풀지 못한 익스텐션과 견주면 위임이 닿는
+        // `init(label:)` 을 놓쳐 `route` 를 바꾼 뒤에도 이전 URL 을 확정한다.
+        let types = """
+            struct Outer {
+                class Endpoint {
+                    var route = ""
+                    var retries = 0
+                }
+            }
+            typealias Alias = Outer
+            extension Alias.Endpoint {
+                convenience init(_ input: String) { self.init(label: input) }
+            }
+            \(alias)
+            extension Backend {
+                convenience init(label: String) {
+                    self.init()
+                    route = label
+                }
+            }
+
+            """
+        let uses = { (statement: String) in
+            "func load() {\n    let e = Outer.Endpoint(\"https://api.example.com/items\")\n    \(statement)\n}\n"
+        }
+        let changed = Self.scan(files: [types + uses("e.route = \"https://accounts.example.org/users\"")])
+        #expect(changed.flatMap(Self.routes) == ["GET ?"])
+        #expect(changed.flatMap(\.calls).first?.fact.authority == nil)
+        #expect(changed.flatMap(Self.mutatedNames) == [["route"]])
+        let kept = Self.scan(files: [types + uses("print(e.route)")])
+        #expect(kept.flatMap(Self.routes) == ["GET /items"])
+        #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
+        // 위임이 닿는 곳을 알면 `retries` 는 경로를 담은 속성이 아니다. 모르면 어느 속성이든 그럴 수 있다.
+        let other = Self.scan(files: [types + uses("e.retries = 3")])
+        #expect(other.flatMap(Self.routes) == [isResolved ? "GET /items" : "GET ?"])
+    }
+
+    @Test(
+        "상위 클래스를 별칭으로 적어 물려받은 이니셜라이저를 찾지 못하면 경로를 담은 속성을 정하지 않는다",
+        arguments: [("Backend", "Base"), ("Base", "Base"), ("Backend", "Backend")]
+    )
+    func initializerInheritedThroughAnAliasedSuperclass(superclass: String, extended: String) {
+        // 상속 절의 별칭은 따라가지 않는다. `Endpoint: Backend` 가 `extension Base` 의 `init(_:)` 를 물려받는다는 것을
+        // 모르면 호출과 맞는 시그니처가 없다. 그때 레이블만 견줘 `route` 를 경로와 무관하다고 하면 바꾼 뒤에도 이전
+        // URL 을 확정한다.
+        let types = """
+            class Base {
+                var route = ""
+                var retries = 0
+            }
+            typealias Backend = Base
+            extension \(extended) {
+                convenience init(_ input: String) {
+                    self.init()
+                    route = input
+                }
+            }
+            final class Endpoint: \(superclass) {}
+
+            """
+        let uses = { (statement: String) in
+            "func load() {\n    let e = Endpoint(\"https://api.example.com/items\")\n    \(statement)\n}\n"
+        }
+        let changed = Self.scan(files: [types + uses("e.route = \"https://accounts.example.org/users\"")])
+        #expect(changed.flatMap(Self.routes) == ["GET ?"])
+        #expect(changed.flatMap(\.calls).first?.fact.authority == nil)
+        #expect(changed.flatMap(Self.mutatedNames) == [["route"]])
+        let kept = Self.scan(files: [types + uses("print(e.route)")])
+        #expect(kept.flatMap(Self.routes) == ["GET /items"])
+        #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
+        // 이니셜라이저를 찾았으면 `retries` 는 경로를 담은 속성이 아니다. 못 찾았으면 어느 속성이든 그럴 수 있다.
+        let isFound = superclass == extended
+        let other = Self.scan(files: [types + uses("e.retries = 3")])
+        #expect(other.flatMap(Self.routes) == [isFound ? "GET /items" : "GET ?"])
+    }
+
     /// `Endpoint` 가 준수하는 프로토콜과, 그 익스텐션이 주는 `init(_: Live)`.
     private static func service(extending extended: String = "Service") -> String {
         liveAndOld + """

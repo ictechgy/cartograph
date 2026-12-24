@@ -108,6 +108,12 @@ struct HTTPCallableCandidates {
     /// `#if` 안의 `typealias Backend = Base` 로 적은 `extension Backend` 의 `init` 은 `Base` 의 것인지 모른다.
     /// `all` 에 넣으면 남의 본문을 따르고, 버리면 그 이니셜라이저를 부른 호출을 본 것만으로 확정한다.
     let unresolved: [HTTPCallableCandidate]
+    /// 소유 타입이 소스에서 보지 못한 상위 타입에서 시그니처를 물려받을 수 있는지. 컴파일러가 주는 멤버와이즈
+    /// 이니셜라이저만 못 본 것은 아니다.
+    ///
+    /// `typealias Backend = Base` 의 `final class Endpoint: Backend {}` 는 무엇을 물려받는지 읽지 못한다. 호출과
+    /// 맞는 시그니처를 하나도 찾지 못했으면 인자가 어느 속성에 담기는지도 모른다.
+    let mayInheritUnseen: Bool
     let coverage: Coverage
 
     /// 레이블과 후행 클로저 수가 호출과 맞는 시그니처들.
@@ -158,7 +164,11 @@ extension HTTPDeclarationSurface {
             let isShown = unresolved.isEmpty && owners.allSatisfy { showsEveryCandidate($0, kind: declaration.kind) }
             coverage = isShown ? .complete : .partial
         }
-        return HTTPCallableCandidates(all: all, unresolved: unresolved, coverage: coverage)
+        let mayInheritUnseen = !owners.contains(where: hasMemberwiseInitializer)
+            && types.contains { !supertypes(of: $0, in: lookup).isComplete }
+        return HTTPCallableCandidates(
+            all: all, unresolved: unresolved, mayInheritUnseen: mayInheritUnseen, coverage: coverage
+        )
     }
 
     /// 소유 타입이 직접 선언한 시그니처 가운데 호출과 맞는 것.
