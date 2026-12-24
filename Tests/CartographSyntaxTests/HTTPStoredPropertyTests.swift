@@ -1088,6 +1088,68 @@ struct HTTPStoredPropertyTests {
         #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
     }
 
+    @Test(
+        "다른 파일이 같은 표기로 선언한 다른 타입이 있어도 Swift 가 고르지 않는 오버로드의 본문은 따르지 않는다",
+        arguments: [true, false]
+    )
+    func beatenOverloadOfATypeAnotherFileDeclaresUnderTheSameSpelling(hasNamesake: Bool) {
+        // `Endpoint(_:)` 는 `A` 의 `init(_:)` 를 부른다. `B` 의 `init(_:retries:)` 는 기본값을 써야 해서 밀린다.
+        // 세 번째 파일의 `Network.Provider.Env` 는 `Other.Provider` 에 중첩한 다른 타입이다. 사슬만으로 세어 `Env` 를
+        // 여러 번 선언했다고 보면 밀린 오버로드가 담은 `backup` 까지 경로를 담은 속성이 된다.
+        let declarations = """
+            class Actual { class Provider {} }
+            private class Network: Actual {}
+            extension Network.Provider {
+                class Env {
+                    var route = ""
+                    convenience init(_ input: String) {
+                        self.init()
+                        route = input
+                    }
+                    var backup = ""
+                }
+            }
+
+            """
+        let overload = """
+            private class Network: Actual {}
+            extension Network.Provider.Env {
+                convenience init(_ input: String, retries: Int = 0) {
+                    self.init()
+                    backup = input
+                }
+            }
+
+            """
+        let namesake = """
+            class Other { class Provider {} }
+            private class Network: Other {}
+            extension Network.Provider { struct Env {} }
+
+            """
+        let uses = { (statement: String) in
+            (hasNamesake ? namesake : "") + """
+                final class Endpoint: Actual.Provider.Env {}
+                func load() {
+                    let e = Endpoint("https://api.example.com/items")
+                    \(statement)
+                    print(e.route)
+                }
+
+                """
+        }
+        for files in [{ [declarations, overload, $0] }, { [$0, overload, declarations] }] as [(String) -> [String]] {
+            let kept = Self.scan(files: files(uses("e.backup = \"https://accounts.example.org/users\"")))
+            #expect(kept.flatMap(Self.routes) == ["GET /items"])
+            #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
+            #expect(kept.flatMap(Self.mutatedNames).isEmpty)
+            let changed = Self.scan(files: files(uses("e.route = \"https://accounts.example.org/users\"")))
+            #expect(changed.flatMap(Self.routes) == ["GET ?"])
+            #expect(changed.flatMap(\.calls).first?.fact.authority == nil)
+            #expect(changed.flatMap(Self.mutatedNames) == [["route"]])
+        }
+    }
+
     @Test("위임하는 이니셜라이저가 어느 타입의 것인지 풀지 못하면 경로를 담은 속성을 정하지 않는다")
     func delegationFromAnUnresolvedOwnerIsIncomplete() {
         // 별칭은 따라가지 않는다. `Alias.Endpoint` 가 `Outer.Endpoint` 인지 모르면 `self.init(input)` 이 어디로

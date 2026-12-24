@@ -14,7 +14,12 @@ enum HTTPOmittedArgument: Hashable, Sendable {
 struct HTTPCallableCandidate {
     /// 시그니처를 선언한 타입 사슬. 최상위 함수면 빈 문자열이다.
     let owner: String
-    /// 같은 이름의 타입이 여러 번 선언됐는지(타깃마다 따로 두는 동명 타입 등).
+    /// 그 사슬이 시그니처를 적은 파일에서 가리키는 주 선언. 풀지 못하면 적힌 사슬 그대로다.
+    ///
+    /// 두 파일의 `extension Network.Provider.Env` 는 같은 사슬이어도 다른 타입일 수 있고, 한 타입의 것이어도 다른
+    /// 파일이 같은 표기로 선언한 다른 타입과 섞어 세면 안 된다.
+    let declaredOwner: HTTPDeclaredType
+    /// 그 타입이 여러 번 선언됐는지(타깃마다 따로 두는 동명 타입 등).
     let isOwnerDeclaredRepeatedly: Bool
     let signature: HTTPCallableSignature
     /// 매개변수마다 후행 클로저를 받을 수 있는지. 받을 수 없다고 증명한 것만 false 다.
@@ -53,7 +58,8 @@ struct HTTPViableSignature {
     /// 한 타입의 오버로드이고 부를 수 있는 조건이 같으며, 넘긴 인자와 후행 클로저의 타입 표기가 모두 같을 때만 안다.
     /// 하나라도 다르면 인자의 타입이나 호출하는 자리가 어느 쪽인지 정한다.
     func isPreferred(over other: Self) -> Bool {
-        guard usesEveryParameter, !other.usesEveryParameter, candidate.owner == other.candidate.owner,
+        guard usesEveryParameter, !other.usesEveryParameter,
+              candidate.declaredOwner == other.candidate.declaredOwner,
               !candidate.isOwnerDeclaredRepeatedly, signature.traits.isUsable(whereverUsable: other.signature.traits),
               // 최상위 함수는 파일이 다르면 다른 모듈의 것일 수 있다.
               !candidate.owner.isEmpty || signature.traits.path == other.signature.traits.path,
@@ -181,11 +187,21 @@ extension HTTPDeclarationSurface {
         )
     }
 
+    /// 시그니처마다 그것을 적은 파일에서 그 사슬이 가리키는 타입을 소유자로 둔다. 사슬만으로 소유자를 만들면 다른
+    /// 파일이 같은 표기로 선언한 다른 타입까지 세어, 한 번 선언한 타입을 여러 번 선언했다고 본다.
     private func candidates(_ signatures: [HTTPCallableSignature], in chain: String) -> [HTTPCallableCandidate] {
-        let isRepeated = isDeclaredRepeatedly(HTTPDeclaredType(chain))
+        let lookup = HTTPSupertypeLookup()
+        var owners: [String: (type: HTTPDeclaredType, isRepeated: Bool)] = [:]
         return signatures.map { signature in
-            HTTPCallableCandidate(
-                owner: chain, isOwnerDeclaredRepeatedly: isRepeated, signature: signature,
+            let path = signature.traits.path
+            let owner = owners[path] ?? {
+                let type = enclosingType(writtenAs: chain, at: path, in: lookup)
+                return (type, isDeclaredRepeatedly(type))
+            }()
+            owners[path] = owner
+            return HTTPCallableCandidate(
+                owner: chain, declaredOwner: owner.type, isOwnerDeclaredRepeatedly: owner.isRepeated,
+                signature: signature,
                 mayTakeClosure: signature.closureFits.map { mayTakeClosure($0, shadowedBy: signature.shadowedTypeNames) }
             )
         }
