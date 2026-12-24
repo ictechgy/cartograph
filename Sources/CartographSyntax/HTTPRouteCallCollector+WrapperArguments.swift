@@ -293,22 +293,47 @@ extension HTTPRouteCallCollector {
     private func readMutations(
         _ declaration: HTTPWrapperDeclaration, node: FunctionCallExprSyntax, into gaps: inout HTTPWrapperPathGaps
     ) {
+        let mutations = HTTPWrapperMutationCollector.mutations(after: node)
+        guard !mutations.isEmpty else { return }
         let suffixLabels = Set((siblings(of: declaration) + [declaration]).flatMap(\.suffixArguments).compactMap(\.binding.label))
-        for mutation in HTTPWrapperMutationCollector.mutations(after: node) {
+        let stored = storedProperties(of: declaration, node: node)
+        for mutation in mutations {
             guard let property = mutation.members.first else { continue }
             let kind = surface.memberKind(named: property, of: declaration)
-            let isPath = property == declaration.pathArg.label
+            let isPath = property == declaration.pathArg.label || stored.path.contains(property)
+            let isSuffix = suffixLabels.contains(property) || stored.suffix.contains(property)
             let words = mutation.members.map(HTTPPathSegmentNames.init)
-            if isPath || suffixLabels.contains(property) || (kind != .other && words.contains(where: \.isSegment)) {
+            if isPath || isSuffix || (kind != .other && words.contains(where: \.isSegment)) {
                 gaps.mutatedProperties.append(property)
                 gaps.mutationSite = gaps.mutationSite ?? mutation.node
                 // 경로 속성이 바뀌면 앞서 읽은 부분도 버린다. 뒤에 붙는 속성만 접두사를 남긴다.
-                let isTrailing = suffixLabels.contains(property) || words.contains(where: \.isTrailing)
+                let isTrailing = isSuffix || words.contains(where: \.isTrailing)
                 if isPath || !isTrailing { gaps.keepsPrefix = false }
             } else if kind.isStringFamily {
                 gaps.unmodelled.append(property)
             }
         }
+    }
+
+    /// 이 호출이 경로 인자와 suffix 인자를 담는 속성들.
+    ///
+    /// 레이블 없이 위치로 적은 선언(`pathArg: {index: 0}`)은 속성 이름을 말하지 않고, 레이블이 있어도 본문이 다른
+    /// 이름의 속성에 담을 수 있다. 호출에 맞는 시그니처마다 인자의 매개변수 위치를 찾아 본문의 `self.kind = kind` 를 따른다.
+    /// 시그니처를 못 찾았으면(멤버와이즈 등) 비어 있고, 호출한 쪽은 레이블로만 견준다.
+    private func storedProperties(
+        of declaration: HTTPWrapperDeclaration, node: FunctionCallExprSyntax
+    ) -> (path: Set<String>, suffix: Set<String>) {
+        let labels = HTTPSyntax.labels(node.arguments)
+        let signatures = surface.candidates(of: declaration)
+            .viable(labels, trailingClosures: HTTPSyntax.trailingClosureCount(node))
+        func properties(of binding: HTTPWrapperDeclaration.ArgumentBinding) -> Set<String> {
+            guard let index = HTTPWrapperBinding.argumentIndex(for: binding, labels: labels) else { return [] }
+            return signatures.reduce(into: Set<String>()) { result, viable in
+                result.formUnion(viable.signature.storedProperties(at: viable.mapping[index]))
+            }
+        }
+        let suffix = declaration.suffixArguments.reduce(into: Set<String>()) { $0.formUnion(properties(of: $1.binding)) }
+        return (properties(of: declaration.pathArg), suffix)
     }
 
     /// 같은 래퍼를 가리키는 다른 선언들. 오버로드마다 선언을 나누면 한 선언의 suffix 가 다른 선언의 빈틈을 말해 준다.

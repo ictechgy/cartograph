@@ -370,6 +370,89 @@ struct HTTPWrapperArgumentTests {
         #expect(result.counts.mutatedWrapperSites.map(\.names) == [["pathKind"]])
     }
 
+    /// 경로를 레이블 없이 위치로 받는 래퍼. 선언은 경로를 담는 속성 이름을 말하지 않는다.
+    private static func positional(
+        _ initializers: String, _ body: String, suffix: [HTTPWrapperDeclaration.PathSuffix] = []
+    ) -> RouteCallScanResult {
+        let wrapper = HTTPWrapperDeclaration(
+            language: "swift", kind: .constructor, owner: "Endpoint", name: "init", methodArg: nil,
+            pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root, pathSuffix: suffix
+        )
+        return scan("func load(id: String) {\n\(body)\n}", wrappers: [wrapper], types: """
+            enum Kind: String { case items = "/items", users = "/users" }
+            struct Endpoint {
+                var kind: Kind
+                var route: Kind
+                var suffixes: [String] = []
+                var retries = 0
+                var note = ""
+                \(initializers)
+            }
+
+            """)
+    }
+
+    @Test("위치로 받은 경로 인자를 담은 속성을 뒤에서 바꾸면 이전 경로를 확정하지 않는다")
+    func mutatedPositionalPathIsNotStatic() {
+        let stored = "init(_ kind: Kind) { self.kind = kind; route = .items }"
+        let result = Self.positional(stored, "var e = Endpoint(.items)\ne.kind = .users\nsend(e.kind.rawValue)")
+        #expect(Self.routes(result) == ["GET ?"])
+        #expect(result.counts.mutatedWrapperSites.map(\.names) == [["kind"]])
+        #expect(result.counts.mutatedWrapperSites.map(\.location.line) == [12])
+
+        // 매개변수와 이름이 다른 속성에 담아도, 다른 이니셜라이저에 넘겨도 본문이 말하는 속성을 따른다.
+        for (initializers, property) in [
+            ("init(_ kind: Kind) { route = kind; self.kind = .items }", "route"),
+            ("init(_ value: Kind) { (self.kind, self.route) = (.items, value) }", "route"),
+            ("init(_ value: Kind) { self.init(kind: value) }\ninit(kind: Kind) { self.kind = kind; route = .items }", "kind"),
+            ("init(_ kind: Kind) { self.kind = flag ? kind : .items; route = .items }", "kind"),
+        ] {
+            let result = Self.positional(initializers, "var e = Endpoint(.items)\ne.\(property) = .users")
+            #expect(Self.routes(result) == ["GET ?"], "\(initializers)")
+            #expect(result.counts.mutatedWrapperSites.map(\.names) == [[property]], "\(initializers)")
+        }
+    }
+
+    @Test("경로 인자를 담지 않은 속성의 변경은 위치로 받은 경로를 그대로 둔다")
+    func unrelatedMutationsKeepThePositionalPath() {
+        let stored = "init(_ kind: Kind) { self.kind = kind; route = .items; retries = kind == .items ? 1 : 2 }"
+        for mutation in ["e.retries = 3", "e.route = .users", "let kind = e.kind", "other.kind = .users"] {
+            let result = Self.positional(stored, "var e = Endpoint(.items)\n\(mutation)")
+            #expect(Self.routes(result) == ["GET /items"], "\(mutation)")
+            #expect(result.counts.mutatedWrapperSites.isEmpty, "\(mutation)")
+        }
+    }
+
+    @Test("위치로 받은 suffix 인자를 담은 속성을 바꾸면 기본 경로만 접두사로 남긴다")
+    func mutatedPositionalSuffixKeepsThePrefix() {
+        let initializers = "init(_ kind: Kind, _ parts: [String]) { self.kind = kind; route = kind; note = parts.joined() }"
+        let suffix: [HTTPWrapperDeclaration.PathSuffix] = [.argument(.init(index: 1), shape: .array)]
+        let result = Self.positional(initializers, "var e = Endpoint(.items, [\"a\"])\ne.note = id", suffix: suffix)
+        #expect(Self.routes(result) == ["GET ?/items"])
+        #expect(result.counts.mutatedWrapperSites.map(\.names) == [["note"]])
+    }
+
+    @Test("배열 suffix 의 순서를 제자리에서 바꾸는 partition 도 경로를 dynamic 으로 낸다")
+    func partitionReordersTheSuffix() {
+        let array = Self.wrapper([.argument(.init(label: "suffixes"), shape: .array)])
+        for mutation in [
+            "_ = e.suffixes.partition(by: { $0 == \"a\" })", "let pivot = e.suffixes.partition { $0 == \"a\" }",
+            "_ = e.suffixes.popFirst()",
+        ] {
+            let result = Self.mutated("""
+                func load() {
+                    var e = Endpoint(pathKind: .items, suffixes: ["a", "b"])
+                    \(mutation)
+                }
+                """, wrappers: [array])
+            #expect(Self.routes(result) == ["GET ?/a/b"], "\(mutation)")
+            #expect(result.counts.mutatedWrapperSites.map(\.names) == [["suffixes"]], "\(mutation)")
+        }
+        // 바꾸지 않고 읽기만 하는 메서드는 그대로 확정 경로다.
+        let read = Self.mutated("func load() {\nlet e = Endpoint(pathKind: .items, suffixes: [\"a\", \"b\"])\n_ = e.suffixes.sorted()\n}", wrappers: [array])
+        #expect(Self.routes(read) == ["GET /a/b/a/b"])
+    }
+
     @Test("값이 묶이는 모양이 달라도 뒤의 변경을 찾는다")
     func bindingShapes() {
         for body in [

@@ -724,7 +724,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
                 chain: chain,
                 signature: signature(
                     node.signature.parameterClause.parameters, generics: node.genericParameterClause,
-                    traits: HTTPCallableTraits(node, path: recorder.path)
+                    traits: HTTPCallableTraits(node, path: recorder.path), body: node.body
                 )
             )
         }
@@ -732,13 +732,14 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
     }
 
     private func signature(
-        _ parameters: FunctionParameterListSyntax, generics: GenericParameterClauseSyntax?, traits: HTTPCallableTraits
+        _ parameters: FunctionParameterListSyntax, generics: GenericParameterClauseSyntax?, traits: HTTPCallableTraits,
+        body: CodeBlockSyntax? = nil
     ) -> HTTPCallableSignature {
         HTTPCallableSignature(
             parameters, traits: traits,
             shadowedTypeNames: genericTypeNames.reduce(into: Set<String>()) { $0.formUnion($1) }
                 .union(generics?.parameters.map { SyntaxIdentifiers.unescaped($0.name.text) } ?? []),
-            isInExtension: typeIsExtension.last ?? false
+            isInExtension: typeIsExtension.last ?? false, body: body
         )
     }
 }

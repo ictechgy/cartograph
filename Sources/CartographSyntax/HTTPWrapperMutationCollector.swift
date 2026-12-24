@@ -14,8 +14,9 @@ final class HTTPWrapperMutationCollector: SyntaxVisitor {
 
     /// 문자열과 배열을 제자리에서 바꾸는 표준 메서드.
     private static let mutatingMethods: Set<String> = [
-        "append", "insert", "popLast", "remove", "removeAll", "removeFirst", "removeLast", "removeSubrange",
-        "replaceSubrange", "reverse", "shuffle", "sort", "swapAt",
+        "append", "insert", "partition", "popFirst", "popLast", "remove", "removeAll", "removeFirst", "removeLast",
+        "removeSubrange", "replace", "replaceSubrange", "reverse", "shuffle", "sort", "swapAt", "trimPrefix",
+        "withContiguousMutableStorageIfAvailable", "withUnsafeMutableBufferPointer",
     ]
     private static let comparisonOperators: Set<String> = ["==", "!=", "<=", ">=", "===", "!==", "~="]
 
