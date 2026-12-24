@@ -107,10 +107,13 @@ struct HTTPCallableTraits: Hashable, Sendable {
     }
 
     /// 확장한 타입에 직접 적은 제네릭 인자. `where T == Int` 와 같은 제약이다. `[Int]` 같은 표기는 통째로 제약이다.
+    ///
+    /// 바깥 타입의 인자 앞에는 한 단계마다 점을 둔다. `Outer.Endpoint<Int>` 는 `<Int>`, `Outer<Int>.Endpoint` 는 `.<Int>` 다.
     private static func boundArguments(_ type: TypeSyntax) -> String {
         if let identifier = type.as(IdentifierTypeSyntax.self) { return identifier.genericArgumentClause.map(text) ?? "" }
         guard let member = type.as(MemberTypeSyntax.self) else { return text(type) }
-        return boundArguments(member.baseType) + (member.genericArgumentClause.map(text) ?? "")
+        let outer = boundArguments(member.baseType)
+        return (member.genericArgumentClause.map(text) ?? "") + (outer.isEmpty ? "" : "." + outer)
     }
 
     private static func conditions(around node: some SyntaxProtocol) -> Set<Int> {

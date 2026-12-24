@@ -313,10 +313,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         case .actor, .enumType:
             return true
         case .structType:
-            let hasApplicableExtensionInitializer = initializerSignatures[owner, default: []].contains {
-                $0.isInExtension && $0.mapping(suppliedLabels) != nil
-            }
-            return !hasApplicableExtensionInitializer || !hasMemberwiseInitializer(owner)
+            return !hasMemberwiseInitializer(owner)
         case .classType:
             guard let clauses = classInheritanceClauses[owner], clauses.count == 1,
                   let clause = clauses.first else { return false }

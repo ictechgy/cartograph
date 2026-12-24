@@ -150,6 +150,9 @@ struct HTTPWrapperSelectionTests {
             func load() { _ = App<String>.Endpoint(path: "/items") }
             """
         #expect(Self.routes(Self.inBothOrders(nested, [Self.constructor(), Self.constructor(Self.scalar)])) == ["GET ?/items"])
+        #expect(Self.routes(Self.inBothOrders(
+            nested.replacing("App<Int>.Endpoint", with: "App.Endpoint"), [Self.constructor(), Self.constructor(Self.scalar)]
+        )) == ["GET /items"])
         // 같은 인자로 확장한 자리의 오버로드끼리는 그대로 우선한다.
         let source = """
             struct Endpoint<T> {}
@@ -160,6 +163,36 @@ struct HTTPWrapperSelectionTests {
         #expect(Self.routes(Self.inBothOrders(source, [Self.constructor(), Self.constructor(Self.scalar)])) == ["GET ?/items"])
         let explicit = source.replacing("struct Endpoint<T> {}", with: "struct Endpoint<T> { init() {} }")
         #expect(Self.routes(Self.inBothOrders(explicit, [Self.constructor(), Self.constructor(Self.scalar)])) == ["GET /items"])
+    }
+
+    @Test("제네릭 인자가 어느 단계의 타입에 붙었는지가 다르면 같은 제약이 아니다")
+    func boundGenericArgumentsKeepTheirLevel() {
+        let short = "(path: String)"
+        let long = "(path: String, suffix: String = \"details\")"
+        for (first, second, expected) in [
+            ("Outer<Int>.Endpoint", "Outer.Endpoint<Int>", "GET ?/items"), ("Outer.Endpoint<Int>", "Outer<Int>.Endpoint", "GET ?/items"),
+            ("Outer<Int>.Endpoint", "Outer<Int>.Endpoint<Int>", "GET ?/items"),
+            ("Outer<Int>.Endpoint", "Outer<Int>.Endpoint", "GET /items"), ("Outer.Endpoint<Int>", "Outer.Endpoint<Int>", "GET /items"),
+        ] {
+            for (name, call, wrappers) in [
+                ("init", "_ = Outer<String>.Endpoint", [Self.constructor(), Self.constructor(Self.scalar)]),
+                ("func send", "api.send", [Self.function(), Self.function(Self.scalar)]),
+            ] {
+                let extensions = ["extension \(first) { \(name)\(short) {} }", "extension \(second) { \(name)\(long) {} }"]
+                for declarations in [extensions, extensions.reversed()] {
+                    let source = """
+                        enum Outer<A> { struct Endpoint<B> { init() {} } }
+                        \(declarations.joined(separator: "\n"))
+                        func load(api: Outer<String>.Endpoint<Int>) {
+                            \(call)(path: "/items")
+                            \(call)(path: "/users", suffix: "more")
+                        }
+                        """
+                    let result = Self.inBothOrders(source, wrappers, "\(source)")
+                    #expect(Self.routes(result) == [expected, "GET /users/more"], "\(source)")
+                }
+            }
+        }
     }
 
     @Test("함수의 종류·결과·접근 수준이 갈리면 기본값 없는 오버로드를 우선하지 않는다")
@@ -602,6 +635,137 @@ struct HTTPWrapperSelectionTests {
         let known = Self.scan("final class Endpoint {\n    \(members)\n}", [wrapper])
         #expect(Self.routes(known) == ["GET /users/more"])
         #expect(known.counts == RouteCallScanCounts())
+    }
+
+    @Test("매개변수나 지역 선언이 가린 이름으로 부른 호출은 래퍼 호출이 아니다")
+    func localNamesHideFunctions() {
+        let wrappers = [[], Self.scalar].map { suffix in
+            HTTPWrapperDeclaration(
+                language: "swift", kind: .function, owner: "Endpoint", name: "send", methodArg: nil,
+                pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root, pathSuffix: suffix
+            )
+        }
+        let closure = "{ (path: String, id: Int) in print(path, id) }"
+        let chat = "send(\"/chat\", 42)"
+        for (parameters, body) in [
+            ("send: (String, Int) -> Void", chat), ("with send: (String, Int) -> Void", chat),
+            ("", "func send(_ path: String, _ id: Int) {}\n\(chat)"), ("", "\(chat)\nfunc send(_ path: String, _ id: Int) {}"),
+            ("", "let send = \(closure)\n\(chat)"), ("", "let (id, send) = (1, \(closure))\n\(chat)"),
+            ("", "let send = \(closure)\nif ready { queue.async { \(chat) } }"),
+            ("", "run { (send: (String, Int) -> Void) in \(chat) }"), ("", "run { send in \(chat) }"),
+            ("", "run { [send = chat.send] in \(chat) }"),
+            ("", "if let send = chat.send { \(chat) }"), ("", "if let send = chat.send, \(chat) {}"),
+            ("", "guard let send = chat.send else { return }\n\(chat)"), ("", "while let send = next() { \(chat) }"),
+            ("", "for send in handlers { \(chat) }"), ("", "switch state { case let .ready(send): \(chat)\ndefault: break }"),
+            ("", "do { try run() } catch let send { \(chat) }"),
+            // 매개변수의 옵셔널을 벗겨 같은 이름에 묶어도 매개변수다.
+            ("send: ((String, Int) -> Void)?", "guard let send else { return }\n\(chat)"),
+            // 어느 빌드에서나 지역 이름이다.
+            ("", "#if DEBUG\nlet send = \(closure)\n#else\nfunc send(_ path: String, _ id: Int) {}\n#endif\n\(chat)"),
+            ("", "#if DEBUG\nlet send = \(closure)\n\(chat)\n#endif"),
+        ] {
+            // 부모를 읽지 못해 레이블로 거를 수 없을 때도, 레이블이 맞는 시그니처를 볼 때도 같다.
+            for types in [
+                "class Base { func send(_ path: String, secure: Bool) {} }\ntypealias Parent = Base\nfinal class Endpoint: Parent {",
+                "final class Endpoint {\nfunc send(_ path: String, _ id: Int) {}\nfunc send(_ path: String, secure: Bool) {}",
+            ] {
+                let source = """
+                    \(types)
+                        func send(_ path: String, retry: Bool) {}
+                        func load(\(parameters)) {
+                            \(body)
+                            self.send("/items", secure: true)
+                            self.send("/real", retry: false)
+                        }
+                        func other() { send("/other", secure: true) }
+                    }
+                    """
+                for wrapper in wrappers {
+                    let result = Self.scan(source, [wrapper])
+                    #expect(result.calls.map(\.fact).map { $0.channelPrefix ?? $0.channel } == ["/items", "/real", "/other"], "\(source)")
+                    #expect(result.counts.unprovenReceiverSites.isEmpty, "\(source)")
+                }
+            }
+        }
+        for source in [
+            "final class Endpoint {\nsubscript(send: (String) -> Void) -> Int { send(\"/chat\"); return 1 }\nfunc send(_ path: String) {}\n}",
+            "final class Endpoint {\nvar hook: (String) -> Void { get { print } set(send) { send(\"/chat\") } }\nfunc send(_ path: String) {}\n}",
+            "final class Endpoint {\ninit(send: (String) -> Void) { send(\"/chat\") }\nfunc send(_ path: String) {}\n}",
+        ] {
+            #expect(Self.routes(Self.scan(source, [wrappers[0]])).isEmpty, "\(source)")
+        }
+    }
+
+    @Test("한 블록에서 가린 이름은 다른 이름의 래퍼 호출을 막지 않는다")
+    func hiddenNamesAreIndependent() {
+        let wrappers = ["send", "request"].map { name in
+            HTTPWrapperDeclaration(
+                language: "swift", kind: .function, owner: "Endpoint", name: name, methodArg: nil,
+                pathArg: .init(label: "path"), defaultMethod: "GET", pathAnchor: .root
+            )
+        }
+        for calls in [["send(path: \"/chat\")", "request(path: \"/items\")"], ["request(path: \"/items\")", "send(path: \"/chat\")"]] {
+            let source = """
+                final class Endpoint {
+                    func send(path: String) {}
+                    func request(path: String) {}
+                    func load() {
+                        func send(path: String) {}
+                        \(calls.joined(separator: "\n"))
+                    }
+                }
+                """
+            #expect(Self.routes(Self.scan(source, wrappers)) == ["GET /items"], "\(calls)")
+        }
+    }
+
+    @Test("가리지 않는 자리의 같은 이름은 한정 없는 래퍼 호출을 막지 않는다")
+    func unrelatedLocalNamesDoNotHideFunctions() {
+        let items = "send(\"/items\", secure: true)"
+        for (parameters, body) in [
+            ("sender send: Int, send id: Int", items.replacing("send(", with: "self.send(")), ("send id: Int", items),
+            ("", "\(items)\nlet send = 1\nprint(send)"), ("", "do { let send = 1; print(send) }\n\(items)"),
+            ("", "run { send in print(send) }\n\(items)"), ("", "let result = \(items)\nprint(result)"),
+            ("", "if let send = chat.send { print(send) } else { \(items) }"), ("", "if \(items), let send = chat.send { print(send) }"),
+            ("", "guard let send = chat.send else { \(items); return }\nprint(send)"),
+            ("", "for send in \(items) { print(send) }"),
+            // 같은 메서드를 같은 이름에 다시 묶었다.
+            ("", "let send = self.send\n\(items)"), ("", "run { [weak self] in guard let send = self?.send else { return }; \(items) }"),
+            ("", "run { [send = self.send] in \(items) }"),
+            // 선언하지 않는 빌드에서는 메서드를 부른다.
+            ("", "#if DEBUG\nlet send = mock\n#endif\n\(items)"), ("", "#if DEBUG\nlet send = mock\n#elseif TEST\nlet send = mock\n#endif\n\(items)"),
+        ] {
+            let source = """
+                final class Endpoint {
+                    func send(_ path: String, secure: Bool) {}
+                    func load(\(parameters)) {
+                        \(body)
+                    }
+                }
+                """
+            let wrapper = HTTPWrapperDeclaration(
+                language: "swift", kind: .function, owner: "Endpoint", name: "send", methodArg: nil,
+                pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root
+            )
+            #expect(Self.routes(Self.scan(source, [wrapper])) == ["GET /items"], "\(source)")
+        }
+        // 파일 최상위의 선언은 지역 이름이 아니라 래퍼로 적은 모듈 함수다.
+        for source in [
+            "func send(path: String) {}\nfunc load() { send(path: \"/items\") }",
+            "#if os(iOS)\nfunc send(path: String) {}\nfunc load() { send(path: \"/items\") }\n#endif",
+        ] {
+            #expect(Self.routes(Self.scan(source, [Self.function(owner: "App")])) == ["GET /items"], "\(source)")
+        }
+        // 지역 타입의 메서드에서는 멤버가 바깥 매개변수보다 먼저 보인다.
+        let local = """
+            func run(send: Int) {
+                final class Endpoint {
+                    func send(path: String) {}
+                    func load() { send(path: "/items") }
+                }
+            }
+            """
+        #expect(Self.routes(Self.scan(local, [Self.function()])) == ["GET /items"])
     }
 
     @Test("위치로 선언한 경로의 생성자 호출도 보지 못한 시그니처가 있으면 사실로 남긴다")

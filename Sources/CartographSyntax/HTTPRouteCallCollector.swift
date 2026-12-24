@@ -80,6 +80,10 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     /// 프로젝트 프로토콜을 훑어 준수 이름을 계산한 횟수. 함수마다 계산하면 스캔이 파일 수의 제곱으로 늘어
     /// 테스트가 어댑터 후보에서만 계산하는지 센다.
     var conformanceQueries = 0
+    /// 호출의 레이블을 래퍼의 시그니처 후보와 대조한 횟수. 후보를 모으려면 프로젝트의 모든 타입 이름을 훑으므로, 래퍼와
+    /// 무관한 호출마다 하면 스캔이 호출 수와 타입 수의 곱으로 는다. 테스트가 이름이 다른 호출에서 0 인지 센다.
+    private(set) var signatureQueries = 0
+    private(set) var functionNames = HTTPFunctionNameScope()
 
     let wrappers: [HTTPWrapperDeclaration]
     let surface: HTTPDeclarationSurface
@@ -288,7 +292,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         guard isOwner else { return .none }
         let labels = HTTPSyntax.labels(node.arguments)
         if HTTPWrapperBinding.argumentIndex(for: declaration.pathArg, labels: labels) != nil {
-            return surface.acceptsLabels(labels, of: declaration, isReceiverKnown: true)
+            return acceptsLabels(labels, of: declaration, isReceiverKnown: true)
                 ? .match : unmatched(declaration, callee: callee, node: node)
         }
         return surface.acceptsOmittedPath(of: declaration, labels: labels)
@@ -305,32 +309,38 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         ) ? .none : .unmatchedOwner
     }
 
-    /// `name(` 은 소유 타입 안(또는 모듈 함수), `self.name(`·`Owner.name(` 은 증명된 소유자,
+    /// `name(` 은 매개변수나 지역 선언이 가리지 않은 소유 타입 안(또는 모듈 함수), `self.name(`·`Owner.name(` 은 증명된 소유자,
     /// 그 밖의 수신자는 타입 표기나 생성자 바인딩으로 타입을 증명했을 때만 맞는다.
     private func functionMatch(_ declaration: HTTPWrapperDeclaration, callee: HTTPCallee, node: FunctionCallExprSyntax) -> HTTPWrapperMatch {
-        let match = functionReceiverMatch(declaration, callee: callee, node: node)
+        let receiver = functionReceiverMatch(declaration, callee: callee, node: node)
+        guard receiver != .none else { return .none }
         let labels = HTTPSyntax.labels(node.arguments)
-        guard surface.acceptsLabels(labels, of: declaration, isReceiverKnown: match == .match) else { return .none }
-        let bindsPath = HTTPWrapperBinding.argumentIndex(for: declaration.pathArg, labels: labels) != nil
-        return match == .match && !bindsPath ? .missingPath : match
+        guard acceptsLabels(labels, of: declaration, isReceiverKnown: receiver == .match) else { return .none }
+        if receiver == .unproven { return isLikelyWrapperCall(node, declaration) ? .unproven : .none }
+        return HTTPWrapperBinding.argumentIndex(for: declaration.pathArg, labels: labels) == nil ? .missingPath : .match
     }
 
+    private func acceptsLabels(_ labels: [String?], of declaration: HTTPWrapperDeclaration, isReceiverKnown: Bool) -> Bool {
+        signatureQueries += 1
+        return surface.acceptsLabels(labels, of: declaration, isReceiverKnown: isReceiverKnown)
+    }
+
+    /// 이름과 수신자만 본 결과. 수신자의 타입을 모르면 `.unproven` 이다.
     private func functionReceiverMatch(
         _ declaration: HTTPWrapperDeclaration, callee: HTTPCallee, node: FunctionCallExprSyntax
     ) -> HTTPWrapperMatch {
         guard callee.name == declaration.name else { return .none }
-        let isModuleFunction = surface.chains(matching: declaration).isEmpty
         switch callee {
         case .plain:
-            if isModuleFunction { return declaresMethod(named: declaration.name) ? .none : .match }
-            return declaration.ownerMatches(chain) ? .match : .none
+            let isModuleFunction = surface.chains(matching: declaration).isEmpty
+            let isOwned = isModuleFunction ? !declaresMethod(named: declaration.name) : declaration.ownerMatches(chain)
+            return isOwned && !functionNames.hides(declaration.name, at: node) ? .match : .none
         case let .member(base, _):
             if Self.isSelfReference(base) { return declaration.ownerMatches(chain) ? .match : .none }
             if let dotted = HTTPSyntax.dottedName(base), dotted.first?.first?.isUppercase == true {
                 return declaration.ownerMatches(dotted) ? .match : .none
             }
-            if receiverType(of: base).map({ declaration.ownerMatches([$0]) }) == true { return .match }
-            return isLikelyWrapperCall(node, declaration) ? .unproven : .none
+            return receiverType(of: base).map({ declaration.ownerMatches([$0]) }) == true ? .match : .unproven
         case .implicit:
             return .none
         }

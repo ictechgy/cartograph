@@ -30,6 +30,66 @@ struct HTTPRouteScanCostTests {
         #expect(collector.conformanceQueries == 1)
     }
 
+    @Test("래퍼와 이름이 다른 호출은 시그니처 후보를 찾지 않는다")
+    func queriesSignaturesOnlyForNamedCalls() {
+        let wrappers = [("Endpoint", "send"), ("Client", "request"), ("App", "fetch")].map { owner, name in
+            HTTPWrapperDeclaration(
+                language: "swift", kind: .function, owner: owner, name: name, methodArg: nil,
+                pathArg: .init(label: "path"), defaultMethod: "GET", pathAnchor: .root
+            )
+        }
+        let unrelated = """
+            unrelated()
+                    self.unrelated(path: "/a")
+                    Endpoint.unrelated(path: "/b")
+                    api.unrelated(path: "/c")
+                    makeClient().unrelated("/d") { _ in }
+                    _ = Model(path: "/e")
+                    _ = Model.init(path: "/f")
+            """
+        func queries(_ calls: String) -> Int {
+            let source = """
+                final class Endpoint {
+                    func send(path: String) {}
+                    func load(api: Client) {
+                        \(calls)
+                    }
+                }
+                final class Client { func request(path: String) {} }
+                func fetch(path: String) {}
+                """
+            return HTTPRouteCallScanner(wrappers: wrappers).collect(source: source, path: "/p/Endpoint.swift").signatureQueries
+        }
+        #expect(queries(unrelated) == 0)
+        // 이름이 같은 호출만 선언 하나에서 한 번씩 찾는다.
+        #expect(queries(unrelated + "\nsend(path: \"/x\")\napi.request(path: \"/y\")\nfetch(path: \"/z\")") == 3)
+        // 이름이 같아도 소유 타입이 다르다고 알거나 지역 이름이 가리면 찾지 않는다.
+        #expect(queries("Client.send(path: \"/x\")\nrequest(path: \"/y\")\nlet send = api.request\nsend(\"/z\")") == 0)
+    }
+
+    @Test("한 블록에 래퍼 호출이 여럿이어도 가리는 지역 이름을 찾으려고 블록을 다시 훑지 않는다")
+    func scansBlocksOnceForLocalNames() {
+        let wrapper = HTTPWrapperDeclaration(
+            language: "swift", kind: .function, owner: "Endpoint", name: "send", methodArg: nil,
+            pathArg: .init(label: "path"), defaultMethod: "GET", pathAnchor: .root
+        )
+        let calls = (0..<40).map { "send(path: \"/p\($0)\")" }.joined(separator: "\n")
+        let source = """
+            final class Endpoint {
+                func send(path: String) {}
+                func load() {
+                    \(calls)
+                    if ready { \(calls) }
+                    let send = { (path: String) in }
+                    \(calls)
+                }
+            }
+            """
+        let collector = HTTPRouteCallScanner(wrappers: [wrapper]).collect(source: source, path: "/p/Endpoint.swift")
+        #expect(collector.calls.count == 80)
+        #expect(collector.functionNames.scannedBlocks == 2)
+    }
+
     @Test("선언 표면에 이미 합친 파일은 스캔할 때 프로젝트 표면을 복사해 다시 합치지 않는다")
     func reusesProjectSurfaceForDeclaredFile() {
         let source = "struct Client { func load() {} }\nenum Route: String { case users = \"/users\" }"

@@ -592,6 +592,32 @@ struct HTTPRouteCallScannerTests {
         }
     }
 
+    @Test("조건부 생성자만 선언한 struct 는 빌드마다 경로 타입이 달라 암시적 enum 경로를 확정하지 않는다")
+    func conditionalInitializersKeepImplicitPathDynamic() throws {
+        let enums = "enum LivePath: String { case items = \"/live\" }\nenum DebugPath: String { case items = \"/debug\" }\n"
+        let cases: [(members: String, channel: String?)] = [
+            ("#if DEBUG\nvar path: DebugPath\ninit(path: DebugPath) { self.path = path }\n#else\nvar path: LivePath\n#endif", nil),
+            ("#if DEBUG\nvar path: DebugPath\n#else\nvar path: LivePath\ninit(path: LivePath) { self.path = path }\n#endif", nil),
+            // 본문에 언제나 있는 생성자가 멤버와이즈 생성자를 가린다.
+            ("var path: LivePath\ninit(path: LivePath) { self.path = path }", "/live"),
+            ("var path: LivePath\ninit(path: LivePath) { self.path = path }\n#if DEBUG\ninit(debug: DebugPath) { path = .items }\n#endif", "/live"),
+        ]
+        for suffix in [[], [HTTPWrapperDeclaration.PathSuffix.literal("v1")]] {
+            let wrapper = HTTPWrapperDeclaration(
+                language: "swift", kind: .constructor, owner: "Endpoint", name: "init", methodArg: nil,
+                pathArg: .init(label: "path"), defaultMethod: "GET", pathAnchor: .root, pathSuffix: suffix
+            )
+            for item in cases {
+                let source = enums + "struct Endpoint {\n\(item.members)\n}\nfunc load() { _ = Endpoint(path: .items) }"
+                let result = HTTPRouteCallScanner(wrappers: [wrapper]).scan(source: source, path: "/p/Endpoint.swift")
+                #expect(result.calls.count == 1, "\(item.members)")
+                let fact = try #require(result.calls.first?.fact)
+                #expect(fact.isDynamic == (item.channel == nil), "\(item.members)")
+                if let channel = item.channel { #expect(fact.channel == channel + (suffix.isEmpty ? "" : "/v1"), "\(item.members)") }
+            }
+        }
+    }
+
     @Test("일반 struct와 프로젝트에서 확인한 protocol-only class는 암시적 enum 경로를 유지한다")
     func completeInitializerSetsResolveImplicitPath() throws {
         let cases: [(owner: String, channel: String, source: String)] = [
