@@ -38,6 +38,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Upgrade note:** `fix --apply` without `--verify-build` writes only to regular files inside the project
+  root, as the verified path already did. A file outside the root is skipped as `outsideProject`, and a
+  symbolic link or a file reached through a linked directory as `notRegularFile` (two new
+  `skipped[].reason` values, also in the dry run); a link used to be replaced by a regular file. A
+  rewritten file keeps its permission bits, and the check just before the write also compares the file's
+  identity, not only its bytes.
+- **Upgrade note:** `routes` proves a receiver's type only from declarations visible at the call. A
+  parameter or local annotated in one function typed every receiver of that name in the file, so
+  `session.request(…)` or a wrapper method on an unrelated value was emitted as an HTTP call. Such calls
+  are no longer facts; a receiver that cannot be proven is counted under `route-call-coverage:`. A
+  file-scope value with a type annotation still counts unless a nearer declaration or member shadows it.
+- **Upgrade note:** `routes` no longer attaches a USR when the function or initializer indexed at the
+  declaration's position has other argument labels (`load(id:)` in the index, `load(slug:)` or `load()` in
+  the source). That index is older than the source, and the new request was attributed to the old method,
+  also by picking one of several modules' copies. The fact keeps its qualified name and
+  `missing-route-usrs:` counts it as "matched a declaration indexed with other argument labels (rebuild the
+  project)". `bridges` is unchanged.
 - **Upgrade note:** `routes` emits more wrapper calls as `dynamic`. A call that passes a path segment the
   declaration does not mention (`suffix:`, `subpath:`, `pathComponents:`), or that changes such a property
   after construction (`endpoint.suffixes = […]`, also inside `if let endpoint`), was emitted with only its
@@ -60,6 +77,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `dead` keeps a `@dynamicCallable` default implementation that a type gets through a conformance written
+  in an extension. With `extension Sum: Lending {}` and `dynamicallyCall` in an extension of `Lending`,
+  `sum(2, 3)` leaves no call in the index and nothing led from `Sum` to `Lending`, so the protocol and
+  whatever the method calls were reported as unused although removing them breaks the build. A live type
+  now leads through such an extension to a protocol that hands down a conditionally retained member, and
+  `--explain` shows that path. Conformances that hand down nothing are left alone, so an unused protocol
+  is still reported.
+- `routes` follows a wrapper's path argument into the property that stores it. With a path declared by
+  position (`pathArg: {"index": 0}`) or stored under another name, `var e = Endpoint(.items); e.kind =
+  .users` kept the static `GET /items`. The initializer body (`self.kind = kind`, a delegating
+  `self.init(kind:)`) now says which property holds the path and which the suffix: changing the first
+  drops prefix and host, changing the second keeps the prefix. `partition(by:)`, `popFirst()`,
+  `replace(_:with:)`, `trimPrefix(_:)` and the `withUnsafeMutableBufferPointer` family count as in-place
+  changes of a suffix array like `reverse()` did.
+- Every `git` child runs through one runner with `/dev/null` as standard input. `--since` and the
+  `git ls-files` source selection inherited the caller's input, so a repository setting such as
+  `include.path=/dev/stdin` made the lookup wait on an open pipe or consume input meant for something
+  else. Source selection now also sets an empty `GIT_ALLOW_PROTOCOL`, as `--since` does. `--since`
+  output is limited to 256 MiB: beyond it the pipes are closed, git is stopped
+  (`SIGTERM`, then `SIGKILL`) and the command fails instead of using a partial list.
 - `routes` picks the wrapper declaration that fits the call when overloads are declared separately. The first
   one that matched `pathArg` was used, so a `suffix:` call was read with the declaration without a suffix, and
   the result depended on the order in the file. The declaration with the most `pathSuffix` arguments present

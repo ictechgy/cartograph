@@ -419,7 +419,10 @@ cartograph fix --apply --verify-command '["swift","build","--build-tests"]'
 기본은 드라이런입니다. 편집은 위치로 밀어 넣지 않고 **지금 소스**에서 다시 찾습니다:
 기록된 자리의 선언이 요청과 일치해야 하고, import 줄에 다른 코드가 없어야 하며,
 고쳐 쓴 파일이 다시 파싱되어야 씁니다. 파일의 바이트도 분석이 읽은 것과 같아야 합니다. `fix`가 도는
-동안 저장한 파일은 `sourceChanged`로 건너뛰며, 다시 읽을 때와 쓰기 직전에 확인합니다. 이 검사를 통과하지
+동안 저장한 파일은 `sourceChanged`로 건너뛰며, 다시 읽을 때와 쓰기 직전에 확인합니다. 프로젝트 루트 밖의
+파일은 `outsideProject`로, 제 이름의 일반 파일이 아닌 경로(심볼릭 링크, 링크된 디렉터리를 거친 파일)는
+`notRegularFile`로 건너뛰므로 링크를 일반 파일로 바꿔 쓰지 않습니다. 고쳐 쓴 파일의 권한 비트는 그대로
+둡니다. 이 검사를 통과하지
 못한 편집은 추측하지 않고 이유와 함께 건너뜁니다. 쓰기는 파일 단위로 원자적이지만 파일을 잠그지는
 않으므로 적용하는 동안에는 다른 편집을 멈추세요. 베이스라인이 이미 받아들였거나
 (`baseline`이 두 종류를 모두 기록합니다) `--since` 범위 밖인 발견은 건드리지 않습니다.
@@ -1515,8 +1518,10 @@ v1과 같은 동작을 합니다. wrapper의 `service`로 선언한 HTTP 서비�
   `http-wrapper-arguments-unmodelled:`에 적습니다. isthmus는 이것을 공백으로 보지 않습니다. 그중
   세그먼트를 붙이는 인자가 있으면 선언하세요.
 - 생성한 뒤 지역 변수로 경로 속성을 바꾸면(`e.suffixes = […]`, `+=`, `.append`, 조건문과 `if let e` 안도
-  포함) 사실은 `dynamic`입니다. 바뀐 값은 풀지 않습니다. `pathArg` 속성 자체를 바꾸면 접두사와 host도
-  남기지 않습니다.
+  포함) 사실은 `dynamic`입니다. 바뀐 값은 풀지 않습니다. `pathArg` 인자를 담은 속성을 바꾸면 접두사와 host도
+  남기지 않고, `pathSuffix` 인자를 담은 속성을 바꾸면 접두사는 남깁니다. 어느 속성인지는 이니셜라이저
+  본문(`self.kind = kind`)에서 읽으므로 위치로 선언한 인자(`{"index": 0}`)와 다른 이름으로 담은 인자도
+  따라갑니다. 그런 대입이 없으면 매개변수 이름을 씁니다.
 - 경로 인자가 삼항식이면 가지마다 사실을 냅니다(최대 8개). 읽지 못한 가지도 `dynamic`으로 함께 냅니다.
   읽은 가지가 하나도 없으면 식 전체가 `dynamic` 사실 하나입니다. 감싸는 함수의 매개변수를 그대로 넘기는
   가지는 사실로 내지 않고 `http-wrapper-undeclared:`로 셉니다.
@@ -1585,12 +1590,14 @@ Foundation의 `appendingPathComponent`·`appending(path:)`·`URLComponents.path`
 스코프 없는 한계는 모든 선언에 적용됩니다.
 여기서는 인덱스가 선택입니다: 찾으면 USR을 붙이고, 없으면 qualifiedName만 싣고
 `missing-route-usrs:`로 까닭을 알립니다. 인덱스 스토어 없음, 이 프로젝트의 선언이 없는 스토어, 맞는
-선언이 여럿, 맞는 선언 없음을 구분합니다. `--index-store`로 지정한 스토어에 프로젝트 선언이 하나도
+선언이 여럿, 맞는 선언 없음, 다른 인자 레이블로 색인된 선언을 구분합니다. `--index-store`로 지정한 스토어에 프로젝트 선언이 하나도
 없으면 다른 명령처럼 종료 코드 2로 실패합니다(`--allow-empty-index`면 이어 갑니다). 여러 모듈이 같은
 파일을 컴파일하면 선언마다 모듈 수만큼 USR이 있습니다. 소스의 선언 이름과 같은 위치에 색인된 USR들
 가운데 사전순 첫 값을 싣고 `route-usrs-multi-module:`에 모듈 이름을 적습니다. 그 위치에 색인된 USR이
 없으면 이름이 같은 선언이 하나뿐이어도 그 USR을 붙이지 않고 맞는 선언 없음으로 셉니다. 어느 타깃도 켜지
 않은 `#if` 안의 타입, 지역 함수, 빌드한 뒤 줄이 밀린 선언이 그렇습니다. 마지막 경우는 다시 빌드하면 붙습니다.
+그 위치에 다른 인자 레이블로 색인된 함수나 이니셜라이저(소스는 `load(slug:)`인데 색인은 `load(id:)`)는
+빌드했을 때의 선언입니다. 여러 모듈이 색인했어도 그 USR은 붙이지 않고, 다시 빌드하라는 말과 함께 따로 셉니다.
 `bridges`가 거부하는 인자는 같은 이유로 거부합니다.
 
 ### `skill` — 코딩 에이전트에게 이 도구 쓰는 법 설치하기
@@ -1951,7 +1958,7 @@ Interface Builder 연결, 원시값 열거형의 동적 생성은 전부 보이�
 | 원시값 없는 `Codable` 열거형의 케이스(`retain_codable_properties`) | 합성 디코딩이 케이스 이름으로 만듦 |
 | `Equatable`/`Hashable`(그리고 `Comparable`) 타입의 저장 프로퍼티 | 합성된 `==`/`hash(into:)`가 참조를 남기지 않음 |
 | 분석 범위 밖 선언을 오버라이드하거나 준수하는 **멤버** | 프레임워크가 호출. 이 규칙만으로 소유 타입까지 살리지는 않음 |
-| `@dynamicCallable` 타입, 그 속성을 상위 클래스나 프로토콜에서 물려받은 타입, 이 타입들에 메서드를 물려주는 상위 클래스와 프로토콜의 인스턴스 메서드 `dynamicallyCall(withArguments:)`, `dynamicallyCall(withKeywordArguments:)` | 컴파일러가 `value(1)` 자리에서 호출. 메서드를 선언한 타입 자체가 도달 가능할 때만 |
+| `@dynamicCallable` 타입, 그 속성을 상위 클래스나 프로토콜에서 물려받은 타입, 이 타입들에 메서드를 물려주는 상위 클래스와 프로토콜의 인스턴스 메서드 `dynamicallyCall(withArguments:)`, `dynamicallyCall(withKeywordArguments:)` | 컴파일러가 `value(1)` 자리에서 호출. 메서드를 선언한 타입 자체가 도달 가능할 때만. 익스텐션에서 메서드를 주는 프로토콜은 그것을 익스텐션에서 준수한(`extension Sum: Lending {}`) 살아 있는 타입에서도 닿습니다 |
 | `subscript(dynamicMember:)`, `@_dynamicReplacement`, `dynamic` | 동적 디스패치 |
 | 컴파일러 합성 선언 | 지울 수 없음. 그것을 담은 타입까지 살리지도 않음 |
 | `// cartograph:ignore`, `// cartograph:ignore:all` | 사용자가 지정 |
@@ -2060,8 +2067,10 @@ Periphery는 둘 다 꺼져 있습니다. 합성된 `==`나 `hash(into:)`만 읽
   fetch는 저장소 설정이 고른 명령(`remote.<이름>.uploadpack`, `core.sshCommand`, `ext::` URL)을
   실행하기 때문입니다. 이 변수를 모르는 git을 위해 빈 `GIT_ALLOW_PROTOCOL`도 함께 줍니다. 물려받은
   `GIT_*` 변수는 먼저 전부 지웁니다. git 훅 안에서는 `GIT_DIR` 때문에 다른 저장소의 답이 나올 수 있기
-  때문입니다. `GIT_CONFIG_*`도 지우므로 `safe.directory` 같은 설정은 git 설정 파일에 두세요. 300초 안에
-  끝나지 않는 조회는 멈추고 실패로 다룹니다. 그 결과 내용은 같고 stat만 바뀐 추적 파일(git이 인덱스를 갱신하기 전의 복사한
+  때문입니다. `GIT_CONFIG_*`도 지우므로 `safe.directory` 같은 설정은 git 설정 파일에 두세요. git의 표준 입력은
+  `/dev/null`이라 그것을 읽는 설정(`include.path=/dev/stdin`)이 호출한 쪽의 입력을 기다리거나 읽지 못합니다.
+  소스를 고르는 `git ls-files`도 같습니다. 300초 안에 끝나지 않거나 256 MiB 넘게 출력하는 조회는 멈추고
+  실패로 다룹니다. 그 결과 내용은 같고 stat만 바뀐 추적 파일(git이 인덱스를 갱신하기 전의 복사한
   작업 트리 등)도 변경으로 보고되고, git-lfs처럼 필터로 정규화되던 파일은 변경으로 보여 순회가
   `HEAD` revision을 싣지 않으며, 서브모듈이 있으면 순회가 revision을 생략하고, `-c`로 끌 수 없는
   필터 이름이 있거나 조회에 필요한 객체가 클론에 없으면(treeless 클론 `--filter=tree:0`의 옛 트리

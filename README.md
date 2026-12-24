@@ -426,7 +426,10 @@ The default is a dry run. Every edit is looked up in the current source rather t
 position: the declaration at the recorded location must still match, an import line must not carry
 other code, and the rewritten file must re-parse before anything is written. The file's bytes must
 also be the ones the analysis read: a file saved while `fix` runs is skipped as `sourceChanged`,
-checked when it is read again and once more just before it is written. Anything that fails those
+checked when it is read again and once more just before it is written. A file outside the project
+root is skipped as `outsideProject`, and a path that is not a plain file of its own — a symbolic link,
+or a file reached through a linked directory — as `notRegularFile`, so a link is never replaced by a
+regular file. A rewritten file keeps its permission bits. Anything that fails those
 checks is reported as skipped with a reason instead of guessed at. Writes are atomic per file, but
 files are not locked, so keep other edits idle while applying. Findings already accepted in the
 baseline (`baseline` records both classes) or outside `--since` are left alone. Without `--apply`,
@@ -1591,7 +1594,11 @@ An explicit `nil` stays `dynamic`. A path the declaration cannot vouch for is no
   them does add a segment, declare it.
 - A path property changed after construction through the local variable (`e.suffixes = […]`, `+=`,
   `.append`, also inside a condition or `if let e`) makes the fact `dynamic`. The new value is not
-  resolved. Changing the `pathArg` property itself drops the prefix and the host as well.
+  resolved. Changing the property that holds the `pathArg` argument drops the prefix and the host as
+  well, and changing one that holds a `pathSuffix` argument keeps the prefix. Which property that is
+  comes from the initializer body (`self.kind = kind`), so it also works for an argument declared by
+  position (`{"index": 0}`) or stored under another name; without such an assignment the parameter's
+  name is used.
 - A ternary path argument yields one fact per branch, up to eight; a branch that cannot be read is
   emitted as `dynamic` next to the others. If no branch can be read, the whole expression is one
   `dynamic` fact. A branch that passes a parameter of the enclosing function through is not emitted but
@@ -1668,14 +1675,17 @@ places to look at (`sites`: project-relative path, line and enclosing declaratio
 paths of the calls they hide, so the document carries no `limitationScopes` and each gap applies to
 every declaration, as the contract prescribes for unscoped limitations. The index is optional here: USRs
 are attached when one is found, otherwise facts carry qualified names and `missing-route-usrs:`
-says why: no index store, a store without this project's declarations, several matching declarations, or
-none. A store named with `--index-store` that has no declarations of the project fails with exit 2, as it
+says why: no index store, a store without this project's declarations, several matching declarations,
+none, or a declaration indexed with other argument labels. A store named with `--index-store` that has no declarations of the project fails with exit 2, as it
 does for the other commands, unless you pass `--allow-empty-index`. When several modules compile the same
 file, a declaration has one USR per module; the fact carries the first in sorted order among those indexed
 at the position of the declaration's name in the source, and `route-usrs-multi-module:` names the modules.
 If nothing is indexed there, the fact does not take the USR of a namesake, not even of the only one, and counts
 as having no matching declaration. That covers a type inside an `#if` no target enables, a local function, and a
-declaration whose line moved since the build, which gets its USR back after a rebuild. The same flags
+declaration whose line moved since the build, which gets its USR back after a rebuild. A function or
+initializer indexed at that position with other argument labels (`load(id:)` where the source now says
+`load(slug:)`) is the declaration as it was built: its USR is not attached either, also when several
+modules indexed it, and it is counted on its own with a request to rebuild. The same flags
 `bridges` refuses are refused for the same reason.
 
 ### `skill` — teach a coding agent to use this
@@ -2044,7 +2054,7 @@ fill that gap, and every one of them records *why* so `--explain` can answer for
 | Cases of `Codable` enums without raw values (`retain_codable_properties`) | synthesized decoding creates them by name |
 | Stored properties of `Equatable`/`Hashable` (and `Comparable`) types | synthesized `==`/`hash(into:)` leaves no reference |
 | Members that override or satisfy a declaration outside the analyzed code | the framework calls them — the owning type is not kept by this rule |
-| `dynamicallyCall(withArguments:)`, `dynamicallyCall(withKeywordArguments:)` instance methods on `@dynamicCallable` types, on types that inherit the attribute from a superclass or protocol, and on the superclasses and protocols those types inherit the methods from | the compiler calls them for `value(1)` — only once the declaring type itself is reachable |
+| `dynamicallyCall(withArguments:)`, `dynamicallyCall(withKeywordArguments:)` instance methods on `@dynamicCallable` types, on types that inherit the attribute from a superclass or protocol, and on the superclasses and protocols those types inherit the methods from | the compiler calls them for `value(1)` — only once the declaring type itself is reachable. A protocol whose extension declares them is also reached from a live type that conforms to it in an extension (`extension Sum: Lending {}`) |
 | `subscript(dynamicMember:)`, `@_dynamicReplacement`, `dynamic` | dynamic dispatch |
 | Compiler-synthesized declarations | you cannot delete them — they do not keep their type alive either |
 | `// cartograph:ignore`, `// cartograph:ignore:all` | you said so |
@@ -2158,8 +2168,10 @@ override the extension's default access.
   `core.sshCommand`, an `ext::` URL); an empty `GIT_ALLOW_PROTOCOL` covers git versions that do not
   know that variable. Every inherited `GIT_*` variable is dropped first: inside a git hook `GIT_DIR`
   would otherwise answer for another repository. That includes `GIT_CONFIG_*`, so put settings such as
-  `safe.directory` in a git configuration file. A lookup that has not finished after 300 seconds is
-  stopped and fails. As a result a tracked file that is byte-identical but
+  `safe.directory` in a git configuration file. git's standard input is `/dev/null`, so a setting that
+  reads it (`include.path=/dev/stdin`) can neither wait for nor consume the caller's input; the same
+  holds for the `git ls-files` that selects sources. A lookup that has not finished after 300 seconds,
+  or that writes more than 256 MiB, is stopped and fails. As a result a tracked file that is byte-identical but
   stat-changed (for example in a copied working tree, until git refreshes its index) is reported as
   changed; a file a filter normalized, such as Git LFS, looks changed and makes the traversal omit
   its `HEAD` revision; a submodule makes the traversal omit the revision; and a filter driver whose
