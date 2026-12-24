@@ -1,10 +1,12 @@
 import CartographCore
+import CartographKit
 import Foundation
 
 /// 주어진 기준점 이후 바뀐 파일을 git 에게 물어본다.
 ///
-/// git 접근은 CLI 계층에만 둔다. 도메인과 분석 계층이 저장소가 git 인지조차
-/// 몰라야 인덱스 스토어도 저장소도 없이 테스트할 수 있다.
+/// 변경 목록 조회는 CLI 계층에만 둔다. 도메인과 분석 계층이 저장소가 git 인지조차
+/// 몰라야 인덱스 스토어도 저장소도 없이 테스트할 수 있다. git 을 띄우는 일 자체는 Kit 의 `GitProcess` 가
+/// 맡고, Kit 의 소스 선택(`GitSourceSelection`)도 같은 실행기를 쓴다.
 enum ChangedFiles {
     /// 분석 대상 저장소에서 git 을 실행할 때 항상 붙이는 전역 인자.
     ///
@@ -221,28 +223,19 @@ enum ChangedFiles {
         return result.standardOutput
     }
 
-    /// 분석용 git 의 환경. 물려받은 `GIT_*` 를 모두 지우고 원격 접근 차단만 더한다.
+    /// 분석용 git 의 환경. 물려받은 `GIT_*` 를 모두 지우고 원격 접근 차단만 더한다(`GitProcess.isolatedEnvironment`).
     ///
-    /// `GIT_DIR`·`GIT_WORK_TREE`·`GIT_INDEX_FILE` 은 `-C` 보다 우선한다. git 훅이나 `git rebase --exec` 안에서
-    /// 실행하면 이 값들이 이미 있어, 그대로 넘기면 분석 대상이 아닌 저장소의 변경 목록이 나오고 발견이 조용히
-    /// 숨는다. `GIT_CONFIG_*` 는 아래 무력화 인자를 되돌릴 수 있고, `GIT_DIFF_OPTS` 는 명령행 `-U0` 보다 우선해
-    /// 줄 필터에 문맥 줄을 섞는다. `GitSourceSelection` 도 같은 이유로 모두 지운다.
+    /// `GIT_DIR` 을 그대로 넘기면 분석 대상이 아닌 저장소의 변경 목록이 나오고 발견이 조용히 숨는다.
+    /// `GIT_CONFIG_*` 는 아래 무력화 인자를 되돌릴 수 있고, `GIT_DIFF_OPTS` 는 명령행 `-U0` 보다 우선해
+    /// 줄 필터에 문맥 줄을 섞는다. `GitSourceSelection` 도 같은 환경에서 출발한다.
     ///
-    /// partial clone 은 빠진 객체를 promisor 원격에서 그때그때 받아 온다(lazy fetch). 그 fetch 는 분석 대상
-    /// 저장소 설정이 고른 원격 명령(`remote.<이름>.uploadpack`, `core.sshCommand`, `ext::` URL 등)을 실행하므로,
-    /// `.git` 이 통째로 배포된 저장소가 객체 하나를 빼 두면 읽기 전용 조회가 그 명령을 띄운다.
-    /// `GIT_NO_LAZY_FETCH=1` 은 git 2.45 와 2024년 5월 보안 릴리스(2.39.4 등)부터 그 fetch 를 거부한다.
-    /// 그보다 오래된 git 은 이 변수를 모른 채 무시하므로, 허용할 프로토콜이 하나도 없다는 뜻의 빈
-    /// `GIT_ALLOW_PROTOCOL` 을 함께 준다. 전역 옵션 `--no-lazy-fetch` 는 옛 git 에서 사용 오류가 되므로
-    /// 환경 변수로 준다. 빠진 객체가 꼭 필요한 조회는 실패하고, 호출자가
-    /// fail-closed 로 다룬다(`--since` 는 종료 2, revision 은 생략).
+    /// 전역 옵션 `--no-lazy-fetch` 는 옛 git 에서 사용 오류가 되므로 lazy fetch 는 환경 변수로 막는다.
+    /// 빠진 객체가 꼭 필요한 조회는 실패하고, 호출자가 fail-closed 로 다룬다(`--since` 는 종료 2,
+    /// revision 은 생략).
     static func gitEnvironment(
         inheriting inherited: [String: String] = ProcessInfo.processInfo.environment
     ) -> [String: String] {
-        var environment = inherited.filter { !$0.key.hasPrefix("GIT_") }
-        environment["GIT_NO_LAZY_FETCH"] = "1"
-        environment["GIT_ALLOW_PROTOCOL"] = ""
-        return environment
+        GitProcess.isolatedEnvironment(inheriting: inherited)
     }
 
     /// git 프로세스 하나를 실행하고 종료 코드와 양쪽 출력을 그대로 돌려준다.
@@ -273,6 +266,9 @@ enum ChangedFiles {
                 + "repository to see what it waits for"
         case let .unreadableOutput(errno):
             "git \(command) output could not be read (errno \(errno)); try again"
+        case let .outputExceeded(maximumBytes):
+            "git \(command) wrote more than \(maximumBytes / (1024 * 1024)) MiB and was stopped; a partial list "
+                + "is not used"
         }
     }
 

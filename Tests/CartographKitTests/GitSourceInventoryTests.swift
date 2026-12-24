@@ -1,5 +1,6 @@
 import CartographCore
 @testable import CartographKit
+import CartographTestSupport
 import Foundation
 import Testing
 
@@ -77,6 +78,54 @@ struct GitSourceInventoryTests {
             storeDate: nil, inventory: inventory
         ).collect(context: nil, symbolGraph: nil, emptyIndexCounts: nil)
         #expect(limitations.contains { $0.hasPrefix("source-discovery-git-unavailable: ") && $0.contains(reason) })
+    }
+
+    @Test("저장소 설정이 /dev/stdin 을 읽게 해도 열린 표준 입력에서 곧바로 Git 선택을 끝낸다")
+    func repositoryConfigReadingStandardInputDoesNotStallSelection() throws {
+        // 표준 입력을 물려주면 git 은 5초 시한까지 멈추고 선택은 `unavailable` 로 떨어진다. 분석마다 5초가 늦어지고
+        // `cartograph mcp` 에서는 git 이 JSON-RPC 요청 바이트를 읽어 간다.
+        let repository = try TemporaryRepository()
+        defer { repository.remove() }
+        try repository.git(["init", "-q"])
+        try repository.write(".gitignore", "Ignored.swift\n")
+        try repository.write("App.swift")
+        try repository.write("Ignored.swift")
+        let config = repository.root.appendingPathComponent(".git/config")
+        try (String(contentsOf: config, encoding: .utf8)
+            + "[include]\n\tpath = /dev/stdin\n[core]\n\texcludesFile = /dev/stdin\n")
+            .write(to: config, atomically: true, encoding: .utf8)
+
+        let started = Date()
+        let selection = OpenStandardInput.hold {
+            GitSourceSelection.select(fileSystem: LocalFileSystem(), projectPath: repository.path)
+        }
+        let names = Set((selection.inventory?.paths ?? []).map { ($0 as NSString).lastPathComponent })
+        #expect(names == [".gitignore", "App.swift"], "selection was \(selection)")
+        #expect(Date().timeIntervalSince(started) < 4)
+    }
+
+    @Test("목록이 출력 상한을 넘거나 시한을 넘기면 잘린 목록 대신 이유를 돌려준다")
+    func boundedSelectionReportsWhyItStopped() throws {
+        let repository = try TemporaryRepository()
+        defer { repository.remove() }
+        try repository.git(["init", "-q"])
+        try repository.write("App.swift")
+        let fileSystem = LocalFileSystem()
+        #expect(GitSourceSelection.select(fileSystem: fileSystem, projectPath: repository.path, maximumOutputBytes: 4)
+            == .unavailable(reason: "git ls-files output exceeded the 4-byte limit"))
+        #expect(GitSourceSelection.select(fileSystem: fileSystem, projectPath: repository.path, timeoutSeconds: 0)
+            == .unavailable(reason: "git ls-files was stopped after 0 seconds or by a signal"))
+    }
+
+    @Test("Git 선택도 lazy fetch 와 원격 프로토콜을 막은 환경에서 실행한다")
+    func selectionEnvironmentBlocksRemoteAccess() {
+        let environment = GitSourceSelection.environment(inheriting: [
+            "PATH": "/usr/bin", "GIT_DIR": "/other/.git", "GIT_ALLOW_PROTOCOL": "ext:file",
+        ])
+        #expect(environment == [
+            "PATH": "/usr/bin", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "",
+            "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0",
+        ])
     }
 
     @Test("저장소 밖 프로젝트는 Git 선택을 시도하지 않고 한계도 남기지 않는다")
