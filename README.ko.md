@@ -1864,7 +1864,7 @@ Interface Builder 연결, 원시값 열거형의 동적 생성은 전부 보이�
 | 원시값 없는 `Codable` 열거형의 케이스(`retain_codable_properties`) | 합성 디코딩이 케이스 이름으로 만듦 |
 | `Equatable`/`Hashable`(그리고 `Comparable`) 타입의 저장 프로퍼티 | 합성된 `==`/`hash(into:)`가 참조를 남기지 않음 |
 | 분석 범위 밖 선언을 오버라이드하거나 준수하는 **멤버** | 프레임워크가 호출. 이 규칙만으로 소유 타입까지 살리지는 않음 |
-| `@dynamicCallable` 타입의 인스턴스 메서드 `dynamicallyCall(withArguments:)`, `dynamicallyCall(withKeywordArguments:)` | 컴파일러가 `value(1)` 자리에서 호출. 타입 자체가 도달 가능할 때만 |
+| `@dynamicCallable` 타입, 그 속성을 상위 클래스나 프로토콜에서 물려받은 타입, 이 타입들에 메서드를 물려주는 상위 클래스와 프로토콜의 인스턴스 메서드 `dynamicallyCall(withArguments:)`, `dynamicallyCall(withKeywordArguments:)` | 컴파일러가 `value(1)` 자리에서 호출. 메서드를 선언한 타입 자체가 도달 가능할 때만 |
 | `subscript(dynamicMember:)`, `@_dynamicReplacement`, `dynamic` | 동적 디스패치 |
 | 컴파일러 합성 선언 | 지울 수 없음. 그것을 담은 타입까지 살리지도 않음 |
 | `// cartograph:ignore`, `// cartograph:ignore:all` | 사용자가 지정 |

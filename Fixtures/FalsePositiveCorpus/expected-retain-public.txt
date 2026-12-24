@@ -5,9 +5,11 @@ enum 'Corpus.DeadSectionState' is never used
 method 'Corpus.concreteDefaultHelper()' is never used
 method 'Corpus.dynamicallyCall(_:)' is never used
 method 'Corpus.dynamicallyCall(withArguments:)' is never used
+method 'Corpus.dynamicallyCall(withKeywordArguments:)' is never used
 method 'Corpus.run()' is never used
 method 'Corpus.run()' is never used
 method 'Corpus.unusedBesideDynamicCall()' is never used
+method 'Corpus.unusedInNamedAdder()' is never used
 method 'Corpus.unusedInOpenDynamicAdder()' is never used
 method 'Corpus.unusedProtocolExtensionHelper()' is never used
 method 'Corpus.unusedSequenceExtensionHelper()' is never used

@@ -214,6 +214,104 @@ struct SynthesizedPropertyOwnerTests {
         #expect(report.inheritedRetentions["Callable"] == nil)
     }
 
+    private static let positional = "dynamicallyCall(withArguments:)"
+    private static let keyword = "dynamicallyCall(withKeywordArguments:)"
+
+    @Test("상위 클래스에서 물려받은 @dynamicCallable 도 하위 클래스가 더한 규약 메서드를 지킨다",
+        arguments: [false, true])
+    func inheritedDynamicCallableKeepsMethodsAddedBySubclasses(live: Bool) {
+        // 하위 클래스가 다른 레이블로 더한 메서드에는 오버라이드 관계도 호출 간선도 없다. 상속 관계뿐이다.
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Command", kind: .classType, attributes: [.dynamicCallable])
+        builder.symbol("Command.call", name: Self.positional, kind: .method, parent: "Command")
+        builder.symbol("Middle", kind: .classType)
+        builder.reference(from: "Middle", to: "Command", kind: .inheritance)
+        builder.symbol("Named", kind: .classType, parent: "Command")
+        builder.reference(from: "Named", to: "Middle", kind: .inheritance)
+        builder.symbol("Named.call", name: Self.keyword, kind: .method, parent: "Named")
+        builder.symbol("Named.unused", name: "unused()", kind: .method, parent: "Named")
+        builder.symbol("Named.same", name: "dynamicallyCall(_:)", kind: .method, parent: "Named")
+        // 부를 수 있는 타입 안에 있을 뿐 상속하지 않는다. 표식이 포함 관계로 번지면 침묵한다.
+        builder.symbol("Nested", kind: .classType, parent: "Command")
+        builder.symbol("Nested.call", name: Self.keyword, kind: .method, parent: "Nested")
+        builder.reference(from: "App", to: "Command", kind: .reference)
+        builder.reference(from: "App", to: "Nested", kind: .reference)
+        if live { builder.reference(from: "App", to: "Named", kind: .reference) }
+
+        let report = analyze(builder.build())
+        let named = live ? ["Named.same", "Named.unused"] : ["Middle", "Named"]
+        #expect(Set(report.unused.compactMap(\.usr)) == Set(named + ["Nested.call"]))
+        #expect(report.retentions["Named.call"] == (live ? .dynamicCallableRequirement : nil))
+        #expect(report.inheritedRetentions["Named"] == nil)
+    }
+
+    @Test("준수하는 프로토콜에 적힌 @dynamicCallable 도 요구사항에 없는 규약 메서드를 지킨다")
+    func protocolDynamicCallableKeepsMethodsAddedByConformers() {
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Callable", kind: .protocolType, attributes: [.dynamicCallable])
+        builder.symbol("Refined", kind: .protocolType)
+        builder.reference(from: "Refined", to: "Callable", kind: .conformance)
+        for type in ["Direct", "ThroughExtension", "Unrelated"] {
+            builder.symbol(type, kind: .structType)
+            builder.symbol("\(type).call", name: Self.keyword, kind: .method, parent: type)
+            builder.reference(from: "App", to: type, kind: .reference)
+        }
+        builder.reference(from: "Direct", to: "Callable", kind: .conformance)
+        builder.symbol("Ext", name: "ThroughExtension", kind: .extensionDeclaration)
+        builder.reference(from: "Ext", to: "ThroughExtension", kind: .extends)
+        builder.reference(from: "Ext", to: "Refined", kind: .conformance)
+        builder.reference(from: "App", to: "Refined", kind: .reference)
+
+        let report = analyze(builder.build())
+        #expect(report.unused.compactMap(\.usr) == ["Unrelated.call"])
+        #expect(report.retentions["Direct.call"] == .dynamicCallableRequirement)
+        #expect(report.retentions["ThroughExtension.call"] == .dynamicCallableRequirement)
+    }
+
+    @Test("@dynamicCallable 타입이 물려받은 규약 메서드는 속성 없는 조상에 있어도 지킨다")
+    func dynamicCallableKeepsMethodsInheritedFromPlainAncestors() {
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Base", kind: .classType)
+        builder.symbol("Base.call", name: Self.positional, kind: .method, parent: "Base")
+        builder.symbol("Default", kind: .protocolType)
+        builder.symbol("Ext", name: "Default", kind: .extensionDeclaration)
+        builder.reference(from: "Ext", to: "Default", kind: .extends)
+        builder.symbol("Default.call", name: Self.positional, kind: .method, parent: "Ext")
+        builder.symbol("Callable", kind: .classType, attributes: [.dynamicCallable])
+        builder.reference(from: "Callable", to: "Base", kind: .inheritance)
+        builder.reference(from: "Callable", to: "Default", kind: .conformance)
+        // 같은 조상의 다른 자손은 부를 수 없다. 거기 더한 메서드는 소스가 직접 불러야 한다.
+        builder.symbol("Sibling", kind: .classType)
+        builder.reference(from: "Sibling", to: "Base", kind: .inheritance)
+        builder.symbol("Sibling.call", name: Self.keyword, kind: .method, parent: "Sibling")
+        builder.reference(from: "App", to: "Callable", kind: .reference)
+        builder.reference(from: "App", to: "Sibling", kind: .reference)
+
+        let report = analyze(builder.build())
+        #expect(report.unused.compactMap(\.usr) == ["Sibling.call"])
+        #expect(report.retentions["Base.call"] == .dynamicCallableRequirement)
+        #expect(report.retentions["Default.call"] == .dynamicCallableRequirement)
+    }
+
+    @Test("상속 간선을 걸러도 물려받은 @dynamicCallable 을 알아본다")
+    func inheritedDynamicCallableIgnoresEdgeFilters() {
+        var builder = SnapshotBuilder()
+        builder.symbol("Command", kind: .classType, attributes: [.dynamicCallable])
+        builder.symbol("Named", kind: .classType)
+        builder.reference(from: "Named", to: "Command", kind: .inheritance)
+        builder.symbol("Named.call", name: Self.keyword, kind: .method, parent: "Named")
+        let snapshot = builder.build()
+        let graph = GraphBuilder(options: .init(level: .symbol, edgeKinds: [.call, .reference, .member]))
+            .build(from: snapshot)
+        #expect(RetentionPolicy().retainedNodes(in: graph, snapshot: snapshot)["Named.call"]
+            == .dynamicCallableRequirement)
+        #expect(RetentionPolicy().reviewReasons(in: graph, snapshot: snapshot)["Named.call"]
+            == [.dynamicCallableRequirement])
+    }
+
     @Test("CodingKeys 는 소유 타입을 부르는 참조가 없어도 보고하지 않는다")
     func codingKeysStayUnconditional() {
         // 합성 코딩은 `CodingKeys` 를 참조로 남기지 않는다. 케이스를 조건부로 바꾸면 그 소유자인 열거형이

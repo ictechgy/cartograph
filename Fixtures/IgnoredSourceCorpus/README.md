@@ -40,12 +40,15 @@ The package does not compile without the generated file. `Screen.title` reads
 | `PublicAdder.dynamicallyCall(withArguments:)`, public | `GeneratedAccessors.swift` calls it by name; `Client/main.swift` calls `PublicAdder()(1, 4)`, which leaves no reference to the method | retained, `ignoredSourceReference`; no `redundant-public` |
 | `PublicAdder.usedByIgnoredClient()`, public | `Client/GeneratedClient.swift`, compiled in another module | no `redundant-public` |
 | `PublicAdder.usedOnlyInsideModule()`, public | none | `redundant-public` |
+| `Command.Named.dynamicallyCall(withKeywordArguments:)`, public, added by a subclass of the `@dynamicCallable` class | none; `Client/main.swift` calls `Command.Named()(one: 1, two: 2)`, which leaves no reference to the method | retained, `dynamicCallableRequirement`; no `redundant-public` |
+| `Command.Named.localOnly()`, public | none | `redundant-public` |
 
 [`expected-unused.txt`](expected-unused.txt) is the complete `unused-symbol` list, written from the
 source and not from Cartograph output. [`expected-redundant-public.txt`](expected-redundant-public.txt)
 is the complete `redundant-public` list, written the same way. Making either of the first two
-`PublicAdder` methods `internal` stops the `Client` module from compiling. The verifier also checks
-these things:
+`PublicAdder` methods or the keyword method of `Command.Named` `internal` stops the `Client` module from
+compiling. `Command` has nothing to do with ignored files. It is here because this is the corpus with two
+modules and a complete `redundant-public` list. The verifier also checks these things:
 
 - No finding and no graph node comes from an ignored file.
 - There is no cycle at type or symbol level. The real code has one, `Screen` ↔ `GeneratedAccessors`.
@@ -109,5 +112,7 @@ To see the verifier fail, make one of these changes, rebuild, and rerun:
   `RetentionPolicy.reason`. `GeneratedMode` and `GeneratedFlag` appear in the list.
 - Drop the ignored-source mark from `RedundantPublicAnalyzer.isExcluded`. `dynamicallyCall(withArguments:)`
   and `usedByIgnoredClient()` appear in the `redundant-public` list.
+- Return only the types that carry the attribute from `RetentionPolicy.dynamicCallOwners`.
+  `dynamicallyCall(withKeywordArguments:)` appears in the `redundant-public` list.
 - Drop the outside-scope sentence from the limitation. The limitation check fails. A binary built from
   the commit before this corpus fails there and nowhere else.

@@ -77,6 +77,23 @@ struct RedundantPublicTests {
         #expect(names(report) == ["Callable", "ordinary()"])
     }
 
+    @Test("상위 클래스의 @dynamicCallable 을 물려받은 하위 클래스의 규약 메서드도 줄이라고 하지 않는다")
+    func staysQuietForContractMethodsAddedBySubclasses() {
+        // 다른 모듈의 `Named()(one: 1)` 은 값의 참조로만 남는다. internal 로 줄이면 그 모듈이 컴파일되지 않는다.
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Command", kind: .classType, accessibility: .publicLevel, attributes: [.dynamicCallable])
+        builder.symbol("Named", kind: .classType, parent: "Command", accessibility: .publicLevel)
+        builder.reference(from: "Named", to: "Command", kind: .inheritance, position: .signature)
+        for name in ["dynamicallyCall(withKeywordArguments:)", "localOnly()"] {
+            builder.symbol(name, kind: .method, parent: "Named", accessibility: .publicLevel)
+            builder.reference(from: "App", to: name, kind: .call, position: .body)
+        }
+        builder.symbol("Client", kind: .structType, module: "Other", attributes: [.entryPoint])
+        builder.reference(from: "Client", to: "Named", kind: .reference, position: .body)
+        #expect(names(analyze(builder.build())) == ["localOnly()"])
+    }
+
     @Test("무시된 소스가 쓰는 public 선언은 호출 모듈을 모르므로 보고하지 않는다")
     func staysQuietWhenIgnoredSourceUsesIt() {
         var builder = SnapshotBuilder()

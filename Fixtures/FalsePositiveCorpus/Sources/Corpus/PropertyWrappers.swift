@@ -92,12 +92,45 @@ class OpenDynamicAdder {
 
     /// 규약이 아닌 메서드. 보고되어야 한다.
     func unusedInOpenDynamicAdder() {}
+
+    /// 상위 클래스의 속성을 물려받아 키워드 규약을 더한다. 상속 말고는 이 메서드로 이어지는 관계가 없다.
+    class Named: OpenDynamicAdder {
+        /// 침묵해야 한다. 지우면 `Named()(one: 1)` 이 컴파일되지 않는다.
+        func dynamicallyCall(withKeywordArguments pairs: KeyValuePairs<String, Int>) -> Int { pairs.count }
+
+        /// 규약이 아닌 메서드. 보고되어야 한다.
+        func unusedInNamedAdder() {}
+    }
+
+    /// 안에 있을 뿐 상속하지 않으므로 값을 부를 수 없다. 규약 이름의 메서드도 보고되어야 한다.
+    class Bystander {
+        func dynamicallyCall(withKeywordArguments pairs: KeyValuePairs<String, Int>) -> Int { pairs.count }
+    }
 }
 
 /// 기반 타입의 값으로만 불린다. 하위 클래스의 구현도 실행되므로 침묵해야 한다.
 final class OverridingDynamicAdder: OpenDynamicAdder {
     override func dynamicallyCall(withArguments values: [Int]) -> Int { values.reduce(0, +) }
 }
+
+/// 속성이 프로토콜에 있다. 준수 타입이 요구사항에 없는 키워드 규약을 더해도 부를 수 있으므로 침묵해야 한다.
+@dynamicCallable
+protocol DynamicAdding {
+    func dynamicallyCall(withArguments values: [Int]) -> Int
+}
+
+struct ConformingDynamicAdder: DynamicAdding {
+    func dynamicallyCall(withArguments values: [Int]) -> Int { values.count }
+    func dynamicallyCall(withKeywordArguments pairs: KeyValuePairs<String, Int>) -> Int { pairs.count }
+}
+
+/// 규약 메서드가 속성 없는 상위 클래스에 있다. 하위 클래스의 값을 부르면 실행되므로 침묵해야 한다.
+class PlainAdderBase {
+    func dynamicallyCall(withArguments values: [Int]) -> Int { values.count }
+}
+
+@dynamicCallable
+final class InheritingDynamicAdder: PlainAdderBase {}
 
 /// 아무도 만들지 않는 비최종 클래스. 규약 메서드도 무관한 멤버도 타입을 살리면 안 된다. 타입 한 건으로 보고한다.
 @dynamicCallable
@@ -113,4 +146,8 @@ func exerciseCompilerCalledMembers() {
     _ = adder(1, 2)
     let open: OpenDynamicAdder = OverridingDynamicAdder()
     _ = open(1, 2)
+    _ = OpenDynamicAdder.Named()(one: 1)
+    _ = OpenDynamicAdder.Bystander()
+    _ = ConformingDynamicAdder()(one: 1)
+    _ = InheritingDynamicAdder()(1, 2)
 }

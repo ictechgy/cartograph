@@ -56,6 +56,7 @@ public struct RetentionPolicy: Sendable {
         let externalBases = Set(externalRelations.map(\.sourceUSR))
         let typeWitnesses = Self.associatedTypeWitnesses(externalRelations, in: graph)
         let synthesized = Self.synthesizedConformances(in: snapshot)
+        let dynamicCallOwners = Self.dynamicCallOwners(in: snapshot)
         var decisions: [NodeID: RetentionReason] = [:]
         // 같은 파일의 정점은 수백 개다. retained_files 판정은 파일의 성질이지
         // 정점의 성질이 아니므로 경로별로 한 번만 답한다.
@@ -65,7 +66,7 @@ public struct RetentionPolicy: Sendable {
             if let reason = reason(
                 for: node, in: graph, symbolsWithExternalBase: externalBases, typeWitnesses: typeWitnesses,
                 pathDecisions: &pathDecisions, honoringIgnoreComments: honoringIgnoreComments,
-                synthesizedConformances: synthesized
+                synthesizedConformances: synthesized, dynamicCallOwners: dynamicCallOwners
             ) {
                 decisions[node.id] = reason
             }
@@ -85,10 +86,12 @@ public struct RetentionPolicy: Sendable {
         let externalRelationFacts = Self.externalRelationFacts(externalRelations)
         let typeWitnesses = Self.associatedTypeWitnesses(externalRelations, in: graph)
         let synthesized = Self.synthesizedConformances(in: snapshot)
+        let dynamicCallOwners = Self.dynamicCallOwners(in: snapshot)
         var results: [NodeID: Set<RetentionReason>] = [:]
         for node in graph.sortedNodes {
             let reasons = reviewReasons(for: node, in: graph, externalRelationFacts: externalRelationFacts,
-                typeWitnesses: typeWitnesses, synthesizedConformances: synthesized)
+                typeWitnesses: typeWitnesses, synthesizedConformances: synthesized,
+                dynamicCallOwners: dynamicCallOwners)
             if !reasons.isEmpty { results[node.id] = reasons }
         }
         return results
@@ -125,7 +128,8 @@ public struct RetentionPolicy: Sendable {
         typeWitnesses: Set<String>,
         pathDecisions: inout [String: Bool],
         honoringIgnoreComments: Bool = true,
-        synthesizedConformances: [String: Set<SymbolAttribute>] = [:]
+        synthesizedConformances: [String: Set<SymbolAttribute>],
+        dynamicCallOwners: Set<String>
     ) -> RetentionReason? {
         // 구문 누락을 설명해야 하므로 이미 있던 근거보다 우선한다.
         // 테스트 전용 판정도 소스 접근을 복구하기 전에는 보수적으로 억제한다.
@@ -160,7 +164,8 @@ public struct RetentionPolicy: Sendable {
         if isDynamicallyDispatched(node) { return .dynamicDispatch }
         if node.attributes.contains(.runtimeManaged) { return .runtimeManaged }
 
-        let derived = parentDrivenReason(for: node, in: graph, synthesizedConformances: synthesizedConformances)
+        let derived = parentDrivenReason(for: node, in: graph, synthesizedConformances: synthesizedConformances,
+            dynamicCallOwners: dynamicCallOwners)
             ?? externalRelationReason(for: node, symbolsWithExternalBase: symbolsWithExternalBase,
                 typeWitnesses: typeWitnesses)
         // 무시됐지만 컴파일된 소스(생성 코드)가 부른다. 그 소스는 분석 범위 밖이라 그래프에 간선이 없다.
@@ -179,7 +184,8 @@ public struct RetentionPolicy: Sendable {
         in graph: CodeGraph,
         externalRelationFacts: [String: Set<RetentionReason>],
         typeWitnesses: Set<String>,
-        synthesizedConformances: [String: Set<SymbolAttribute>]
+        synthesizedConformances: [String: Set<SymbolAttribute>],
+        dynamicCallOwners: Set<String>
     ) -> Set<RetentionReason> {
         var reasons: Set<RetentionReason> = []
         if node.attributes.contains(.entryPoint) || Self.isTopLevelCodeDeclaration(node, in: graph) {
@@ -198,7 +204,8 @@ public struct RetentionPolicy: Sendable {
         if node.attributes.contains(.runtimeManaged) { reasons.insert(.runtimeManaged) }
         // 무시된 컴파일 소스의 호출자는 그래프에 없다. impact 가 그 사용처를 검토 근거로 알려야 한다.
         if node.attributes.contains(.referencedFromIgnoredSource) { reasons.insert(.ignoredSourceReference) }
-        reasons.formUnion(parentDrivenReasons(for: node, in: graph, synthesizedConformances: synthesizedConformances))
+        reasons.formUnion(parentDrivenReasons(for: node, in: graph, synthesizedConformances: synthesizedConformances,
+            dynamicCallOwners: dynamicCallOwners))
         if !node.kind.isTypeDeclaration, node.kind != .extensionDeclaration {
             reasons.formUnion(externalRelationFacts[node.usr ?? ""] ?? [])
         }
@@ -278,9 +285,11 @@ public struct RetentionPolicy: Sendable {
     /// 원시값 열거형의 케이스, CodingKey, 프로퍼티 래퍼/결과 빌더의 규약 멤버,
     /// Codable 타입의 저장 프로퍼티가 여기에 해당한다.
     private func parentDrivenReason(
-        for node: GraphNode, in graph: CodeGraph, synthesizedConformances: [String: Set<SymbolAttribute>]
+        for node: GraphNode, in graph: CodeGraph, synthesizedConformances: [String: Set<SymbolAttribute>],
+        dynamicCallOwners: Set<String>
     ) -> RetentionReason? {
-        parentDrivenReasons(for: node, in: graph, synthesizedConformances: synthesizedConformances).first { reason in
+        parentDrivenReasons(for: node, in: graph, synthesizedConformances: synthesizedConformances,
+            dynamicCallOwners: dynamicCallOwners).first { reason in
             switch reason {
             case .rawRepresentableEnumCase: options.retainRawRepresentableEnumCases
             // 케이스도 합성 코딩이 만드는 대상이라 프로퍼티와 같은 설정을 따른다(README 보존 규칙 표).
@@ -294,7 +303,8 @@ public struct RetentionPolicy: Sendable {
 
     /// 부모 선언이 만들어 내는 모든 런타임 근거를 대표 사유 순서로 수집한다.
     private func parentDrivenReasons(
-        for node: GraphNode, in graph: CodeGraph, synthesizedConformances: [String: Set<SymbolAttribute>]
+        for node: GraphNode, in graph: CodeGraph, synthesizedConformances: [String: Set<SymbolAttribute>],
+        dynamicCallOwners: Set<String>
     ) -> [RetentionReason] {
         guard let parent = parent(of: node, in: graph) else { return [] }
         let conformances = conformanceAttributes(
@@ -323,7 +333,7 @@ public struct RetentionPolicy: Sendable {
         }
         // `callable(1, 2)` 를 컴파일러가 `dynamicallyCall(withArguments:)` 로 바꾸지만 인덱스에는 값의 참조만
         // 남는다. 미사용으로 보고해 지우면 호출하는 자리가 컴파일되지 않는다.
-        if parent.attributes.contains(.dynamicCallable), Self.isDynamicCallMethod(node) {
+        if Self.isDynamicCallMethod(node), parent.usr.map(dynamicCallOwners.contains) == true {
             reasons.append(.dynamicCallableRequirement)
         }
         if parent.attributes.contains(.resultBuilder), node.baseName.hasPrefix("build") {
@@ -484,6 +494,41 @@ public struct RetentionPolicy: Sendable {
         return result
     }
 
+    /// 컴파일러가 `value(1)` 자리에서 `dynamicallyCall` 을 찾는 타입들의 USR.
+    ///
+    /// `@dynamicCallable` 을 직접 적은 타입만으로는 모자라다. 상위 클래스나 준수하는 프로토콜에 적혀 있어도 값을
+    /// 부를 수 있고, 메서드는 그 타입의 멤버로 찾으므로 속성이 없는 조상이나 프로토콜의 익스텐션에 있어도 된다.
+    /// 어느 쪽이든 인덱스에 호출이 남지 않고, 지우면 부르는 자리가 컴파일되지 않는다. 그래서 속성에서 아래로 내려가
+    /// 부를 수 있는 타입을 모으고, 거기서 위로 올라가 메서드를 물려주는 타입을 더한다.
+    ///
+    /// 포함 관계는 따라가지 않는다. 부를 수 있는 타입 안에 중첩됐다는 이유로 부를 수 있게 되지는 않는다. 사용자가
+    /// 간선 종류를 걸러도 답이 같도록 그래프 간선이 아니라 스냅샷 참조를 따라간다.
+    static func dynamicCallOwners(in snapshot: IndexSnapshot) -> Set<String> {
+        let declared = Set(snapshot.symbols.filter { $0.attributes.contains(.dynamicCallable) }.map(\.usr))
+        guard !declared.isEmpty else { return [] }
+        // 익스텐션에 적은 준수는 익스텐션에서 나간다. 확장하는 타입의 관계로 읽는다.
+        var extendedType: [String: String] = [:]
+        for reference in snapshot.references where reference.kind == .extends {
+            extendedType[reference.sourceUSR] = reference.targetUSR
+        }
+        var derived: [String: [String]] = [:]
+        var bases: [String: [String]] = [:]
+        for reference in snapshot.references where reference.kind == .inheritance || reference.kind == .conformance {
+            let type = extendedType[reference.sourceUSR] ?? reference.sourceUSR
+            derived[reference.targetUSR, default: []].append(type)
+            bases[type, default: []].append(reference.targetUSR)
+        }
+        func closure(from start: Set<String>, through relations: [String: [String]]) -> Set<String> {
+            var visited = start
+            var pending = Array(start)
+            while let next = pending.popLast() {
+                for related in relations[next] ?? [] where visited.insert(related).inserted { pending.append(related) }
+            }
+            return visited
+        }
+        return closure(from: closure(from: declared, through: derived), through: bases)
+    }
+
     /// 익스텐션에서 타입으로 옮겨 오는 표식.
     static let conformanceDerivedAttributes: Set<SymbolAttribute> = [
         .codable, .codingKey, .rawRepresentable, .caseIterable, .equatable, .hashable,
@@ -515,7 +560,7 @@ public struct RetentionPolicy: Sendable {
     private static func isDynamicCallMethod(_ node: GraphNode) -> Bool {
         node.kind == .method && dynamicCallMethodNames.contains(node.name) && node.usr?.hasSuffix("FZ") != true
     }
-    /// `@dynamicCallable` 타입이 제공해야 하는 메서드 이름.
+    /// `@dynamicCallable` 규약이 요구하는 메서드 이름.
     static let dynamicCallMethodNames: Set<String> = [
         "dynamicallyCall(withArguments:)", "dynamicallyCall(withKeywordArguments:)",
     ]

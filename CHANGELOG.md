@@ -70,6 +70,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `static subscript(_enclosingInstance:wrapped:storage:)` (and `projected:`) of a `@propertyWrapper` type,
   and the instance methods `dynamicallyCall(withArguments:)` and `dynamicallyCall(withKeywordArguments:)` of
   a `@dynamicCallable` type that is itself reachable (new retention reason `dynamicCallableRequirement`).
+  The attribute also counts when a superclass or an adopted protocol carries it, and the method also when a
+  superclass or protocol without the attribute declares it. A type that is only nested in such a type does
+  not count.
   Unused members of a non-final `@dynamicCallable` class, and the class itself when nothing uses it, are now
   reported. The attribute was not recognized, so the dynamic role the index gives every overridable member
   kept all of them.

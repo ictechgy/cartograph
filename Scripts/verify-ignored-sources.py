@@ -57,7 +57,9 @@ EXPECTED_STATES = {
     "slowMode": ("retained", "rawRepresentableEnumCase"),
     "inactiveFlag": ("retained", "caseIterableEnumCase"),
     # 규약 근거도 있지만 대표 사유는 무시 소스다. redundant-public 은 사유가 아니라 표식을 보고 침묵해야 한다.
-    "dynamicallyCall(withArguments:)": ("retained", "ignoredSourceReference"),
+    "PublicAdder.dynamicallyCall(withArguments:)": ("retained", "ignoredSourceReference"),
+    # 무시 파일과 무관하다. 속성은 상위 클래스에만 있어 상속 관계로만 규약을 알아볼 수 있다.
+    "Named.dynamicallyCall(withKeywordArguments:)": ("retained", "dynamicCallableRequirement"),
     "neverCalled": ("unreachable", None),
     "usedOnlyByUncompiledCopy": ("unreachable", None),
     "usedOnlyByExcludedGenerated": ("unreachable", None),

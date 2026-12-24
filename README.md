@@ -1949,7 +1949,7 @@ fill that gap, and every one of them records *why* so `--explain` can answer for
 | Cases of `Codable` enums without raw values (`retain_codable_properties`) | synthesized decoding creates them by name |
 | Stored properties of `Equatable`/`Hashable` (and `Comparable`) types | synthesized `==`/`hash(into:)` leaves no reference |
 | Members that override or satisfy a declaration outside the analyzed code | the framework calls them — the owning type is not kept by this rule |
-| `dynamicallyCall(withArguments:)`, `dynamicallyCall(withKeywordArguments:)` instance methods on `@dynamicCallable` types | the compiler calls them for `value(1)` — only once the type itself is reachable |
+| `dynamicallyCall(withArguments:)`, `dynamicallyCall(withKeywordArguments:)` instance methods on `@dynamicCallable` types, on types that inherit the attribute from a superclass or protocol, and on the superclasses and protocols those types inherit the methods from | the compiler calls them for `value(1)` — only once the declaring type itself is reachable |
 | `subscript(dynamicMember:)`, `@_dynamicReplacement`, `dynamic` | dynamic dispatch |
 | Compiler-synthesized declarations | you cannot delete them — they do not keep their type alive either |
 | `// cartograph:ignore`, `// cartograph:ignore:all` | you said so |
