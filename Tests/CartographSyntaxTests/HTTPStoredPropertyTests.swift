@@ -1188,6 +1188,68 @@ struct HTTPStoredPropertyTests {
     }
 
     @Test(
+        "호출하는 자리에서 부를 수 없는 이니셜라이저는 열거형 인자의 타입을 정하지 않는다",
+        arguments: ["private ", "fileprivate ", ""], [true, false]
+    )
+    func initializerTheCallCannotReach(access: String, isClass: Bool) {
+        // 바깥에서 부른 `Endpoint(.users)` 는 `private init(_: Old)` 를 부를 수 없어 프로토콜 익스텐션의
+        // `init(_: Live)` 를 부른다. 부를 수 있으면 타입이 직접 적은 쪽이 프로토콜 익스텐션보다 먼저다.
+        let service = Self.liveAndOld + """
+            protocol Service\(isClass ? ": AnyObject" : "") {
+                init()
+                var route: String { get set }
+            }
+            extension Service {
+                init(_ value: Live) {
+                    self.init()
+                    route = value.rawValue
+                }
+            }
+
+            """
+        let endpoint = isClass ? """
+            private class Base: Service {
+                required init() {}
+                var route = ""
+            }
+            private final class Endpoint: Base {
+                \(access)convenience init(_ value: Old) {
+                    self.init()
+                    route = value.rawValue
+                }
+            }
+
+            """ : """
+            private struct Endpoint: Service {
+                init() {}
+                var route = ""
+                \(access)init(_ value: Old) {
+                    self.init()
+                    route = value.rawValue
+                }
+            }
+
+            """
+        let outside = "func load() {\n    let e = Endpoint(.users)\n    print(e.route)\n}\n"
+        let inside = "extension Endpoint {\n    static func make() -> Endpoint { Endpoint(.users) }\n}\n"
+        let unrelated = "private struct Base {}\n"
+        for files in [[unrelated, service + endpoint + outside], [service + endpoint + outside, unrelated]] {
+            let calls = Self.scan(files: files).flatMap(\.calls)
+            if access == "private " {
+                #expect(calls.map(\.fact.isDynamic) == [true])
+                #expect(calls.first?.fact.authority == nil)
+            } else {
+                #expect(calls.map(\.fact.channel) == ["/items"])
+                #expect(calls.first?.fact.authority == "api.example.com")
+            }
+        }
+        // 타입의 익스텐션 안에서는 `private` 도 부를 수 있다.
+        let calls = Self.scan(files: [unrelated, service + endpoint + inside]).flatMap(\.calls)
+        #expect(calls.map(\.fact.channel) == ["/items"])
+        #expect(calls.first?.fact.authority == "api.example.com")
+    }
+
+    @Test(
         "다른 파일이 같은 표기로 선언한 다른 타입이 있어도 Swift 가 고르지 않는 오버로드의 본문은 따르지 않는다",
         arguments: [true, false]
     )

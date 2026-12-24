@@ -473,7 +473,10 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         let value = BindingCollector.unparenthesized(expression)
         guard let member = value.as(MemberAccessExprSyntax.self), member.base == nil else { return nil }
         guard !hasTrailingClosures else { return [.value(value)] }
-        guard let type = surface.pathTypes(of: declaration, labels: labels).first else { return [.value(value)] }
+        let types = surface.pathTypes(
+            of: declaration, labels: labels, from: chain.joined(separator: "."), path: surfacePath
+        )
+        guard let type = types.first else { return [.value(value)] }
         guard let raw = surface.rawValue(ofCase: SyntaxIdentifiers.unescaped(member.declName.baseName.text), inTypeNamed: type),
               !isLexicalTypeShadow(named: type.first ?? "", expression: value) else { return [.value(value)] }
         return [.literal(raw)]

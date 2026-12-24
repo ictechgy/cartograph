@@ -501,7 +501,19 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     }
 
     /// 실행 가능한 오버로드의 경로 타입을 유일하게 찾는다. 모호하면 해석하지 않는다.
-    func pathTypes(of declaration: HTTPWrapperDeclaration, labels: [String?]) -> [[String]] {
+    ///
+    /// 소유 타입이 직접 적은 이니셜라이저 가운데 호출하는 자리에서 부를 수 있는 것만 후보다. 바깥에서 부른
+    /// `private convenience init(_ value: Old)` 는 후보가 아니고, 그때 Swift 는 물려받은 것이나 프로토콜
+    /// 익스텐션의 `init(_ value: Live)` 를 고른다. 부를 수 있는 것이 직접 적은 것 가운데 없으면 타입을 정하지
+    /// 않는다. 직접 적은 것이 있으면 프로토콜 익스텐션이 준 것보다 먼저다. 그 밖의 후보(다른 표기나 별칭으로 적은
+    /// 익스텐션, 무엇을 확장하는지 풀지 못한 익스텐션)가 이 레이블을 받으면 어느 쪽인지 가리지 않는다.
+    ///
+    /// - Parameters:
+    ///   - viewer: 호출을 감싸는 타입 사슬. `path` 파일에 적힌 것이다.
+    ///   - path: 호출이 있는 파일.
+    func pathTypes(
+        of declaration: HTTPWrapperDeclaration, labels: [String?], from viewer: String, path: String
+    ) -> [[String]] {
         guard declaration.kind == .constructor else { return [] }
         guard let actualIndex = HTTPWrapperBinding.argumentIndex(for: declaration.pathArg, labels: labels) else {
             return []
@@ -510,7 +522,27 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         guard !owners.isEmpty, owners.allSatisfy({
             initializerSetIsComplete(owner: $0, suppliedLabels: labels)
         }) else { return [] }
-        let candidates = ownViableSignatures(of: declaration, labels: labels).map { viable -> [String]? in
+        let lookup = HTTPSupertypeLookup()
+        /// 호출하는 자리에서 부를 수 있는지. 모르면 nil 이다.
+        func isCallable(_ viable: HTTPViableSignature) -> Bool? {
+            let traits = viable.signature.traits
+            return isVisible(
+                traits.access, declaredIn: viable.candidate.owner, path: traits.path, from: viewer, path: path,
+                in: lookup
+            )
+        }
+        var own: [HTTPViableSignature] = []
+        for viable in ownViableSignatures(of: declaration, labels: labels) {
+            guard let isCallable = isCallable(viable) else { return [] }
+            if isCallable { own.append(viable) }
+        }
+        let all = candidates(of: declaration)
+        let others = all.viable(labels, trailingClosures: 0).filter {
+            !owners.contains($0.candidate.owner) && isCallable($0) != false
+        }
+        guard !all.mayBeUnresolved(labels, trailingClosures: 0),
+              others.allSatisfy({ protocolChains.contains($0.candidate.owner) }) else { return [] }
+        let candidates = own.map { viable -> [String]? in
             guard actualIndex < viable.mapping.count else { return nil }
             let parameterIndex = viable.mapping[actualIndex]
             guard parameterIndex < viable.signature.types.count,
