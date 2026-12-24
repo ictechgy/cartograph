@@ -167,7 +167,8 @@ struct RouteCallLimitations {
                 + "build the project or select its store with --index-store"
         case .loaded:
             let reasons = [(RouteSymbolMatch.Outcome.ambiguous, "matched several indexed declarations"),
-                           (.notIndexed, "matched no indexed declaration")]
+                           (.notIndexed, "matched no indexed declaration"),
+                           (.relabelled, "matched a declaration indexed with other argument labels (rebuild the project)")]
             return reasons.map { outcome, text in
                 let count = identities.count { $0 == outcome }
                 return count == 0 ? "" : "; \(count) \(text)"
