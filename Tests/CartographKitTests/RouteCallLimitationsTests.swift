@@ -126,6 +126,60 @@ struct RouteCallLimitationsTests {
 
     // MARK: 소스에서 끝까지
 
+    @Test("개수만 더하는 공개 계수도 문구와 합계에 들어가고, 줄이면 자리도 함께 준다")
+    func countersStayWritable() throws {
+        var counts = RouteCallScanCounts()
+        counts.undeclaredWrapperSinks += 1
+        counts.unreadableSinks += 2
+        counts.unprovenReceiverCalls += 3
+        counts.wrapperSuffixUnresolved += 4
+        let bare = messages { $0 = counts }
+        #expect(bare.count == 4)
+        for (prefix, count) in [("http-wrapper-undeclared: ", 1), ("route-call-coverage: ", 2), ("route-call-coverage: ", 3),
+                                ("http-wrapper-unresolved: ", 4)] {
+            #expect(bare.contains { $0.hasPrefix("\(prefix)\(count) ") }, "\(prefix)\(count)")
+        }
+        #expect(bare.allSatisfy { !$0.contains("sites:") })
+
+        counts.unreadableSinkSites = [site("/p/Sources/A.swift", 3, "a()"), site("/p/Sources/A.swift", 9, "b()")]
+        #expect(counts.unreadableSinks == 4)
+        #expect((counts + counts).unreadableSinks == 8)
+        #expect((counts + counts).undeclaredWrapperSinks == 2)
+        #expect((counts + counts).unprovenReceiverCalls == 6)
+        #expect((counts + counts).wrapperSuffixUnresolved == 8)
+        counts.unreadableSinks = 1
+        #expect(counts.unreadableSinkSites.map(\.declaration) == ["a()"])
+        #expect(counts.unreadableSinks == 1)
+        counts.unreadableSinks = 0
+        #expect(counts.unreadableSinkSites.isEmpty)
+        #expect(!messages { $0 = counts }.contains { $0.contains("direct request sink") })
+    }
+
+    @Test("확장한 타입 이름은 식별자만으로 적어 주석의 URL 이 자리 목록에 들어가지 않는다")
+    func extensionNamesCarryOnlyIdentifiers() throws {
+        let sink = "{ func send(path: String) { _ = URLRequest(url: URL(string: path)!) } }"
+        for (declaration, expected) in [
+            ("App /* https://example.test/sample?note=synthetic */ .Client", "Sources/A.swift:1 App.Client.send(path:)"),
+            ("App // https://example.test/sample?note=synthetic\n.Client", "Sources/A.swift:2 App.Client.send(path:)"),
+            ("App.`Client`", "Sources/A.swift:1 App.Client.send(path:)"),
+            // 이름으로 가리킬 수 없는 타입은 파일과 줄만 남는다.
+            ("[String /* https://example.test/sample?note=synthetic */]", "Sources/A.swift:1"),
+            ("(App /* https://example.test/sample?note=synthetic */)", "Sources/A.swift:1"),
+            ("App. // https://example.test/sample?note=synthetic\nClient", "Sources/A.swift:2"),
+        ] {
+            let scanned = HTTPRouteCallScanner(wrappers: []).scan(
+                source: "extension \(declaration) \(sink)", path: "/p/Sources/A.swift"
+            )
+            #expect(scanned.counts.undeclaredWrapperSites.count == 1, "\(declaration)")
+            let message = try #require(messages { $0 = scanned.counts }.first)
+            #expect(message.hasPrefix("http-wrapper-undeclared: 1 "), "\(declaration)")
+            #expect(try sites(in: message) == [expected], "\(declaration): \(message)")
+            for leaked in ["example.test", "https", "synthetic", "/*", "//"] {
+                #expect(!message.contains(leaked), "\(declaration): \(leaked)")
+            }
+        }
+    }
+
     @Test("싱크 한계는 어느 함수를 선언해야 하는지 말하고 URL·식 원문은 싣지 않는다")
     func sinkSitesNameTheEnclosingDeclaration() throws {
         let source = """

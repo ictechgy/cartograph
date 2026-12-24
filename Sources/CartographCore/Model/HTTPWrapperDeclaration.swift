@@ -167,11 +167,12 @@ public enum HTTPWrapperSuffixComposer {
         )
     }
 
-    /// 읽은 main path 를 확정 경로로 내지 않는다. 선언이 모르는 조각이 더 붙거나 경로가 뒤에 바뀔 때 쓴다.
+    /// 읽은 main path 를 접두사로만 남긴다. 선언이 모르는 조각이 뒤에 더 붙을 때 쓴다.
     ///
-    /// 조각이 앞에 붙거나 경로 자체가 바뀌면 읽은 부분은 접두사도 아니므로 `keepsPrefix` 로 버린다.
-    public static func withholding(_ base: HTTPRouteResolution, keepsPrefix: Bool) -> HTTPRouteResolution {
-        dynamic(after: base, prefix: keepsPrefix ? base.template ?? base.channelPrefix : nil)
+    /// 경로 전체가 바뀌거나 앞에 조각이 붙으면 host 와 query 도 옛 값의 증명이라 쓸 수 없다. 그때는 이것이 아니라
+    /// 아무것도 증명하지 못한 결과를 낸다.
+    public static func withholding(_ base: HTTPRouteResolution) -> HTTPRouteResolution {
+        dynamic(after: base, prefix: base.template ?? base.channelPrefix)
     }
 
     private static func dynamic(after base: HTTPRouteResolution, prefix: String?) -> HTTPRouteResolution {

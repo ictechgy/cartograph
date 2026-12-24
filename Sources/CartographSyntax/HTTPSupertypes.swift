@@ -1,0 +1,63 @@
+import SwiftSyntax
+
+/// 타입이 상속하거나 준수하는 것 중 스캔한 소스에서 보이는 것.
+struct HTTPSupertypes {
+    /// 상위 타입 이름으로 끝나는 프로젝트의 타입 사슬들. 이름만으로 고르므로 실제보다 많을 수 있다.
+    var chains: [String] = []
+    /// 상위 타입을 모두 봤는지. 소스 밖의 타입이 있으면 거기서 온 메서드를 모른다.
+    var isComplete = true
+}
+
+extension HTTPDeclarationSurface {
+    /// 요청 경로를 받는 메서드를 더하지 않는다고 아는 표준 라이브러리·Foundation·Combine 의 상위 타입.
+    ///
+    /// `NSObject` 나 `Sendable` 까지 모르는 상위 타입으로 보면 흔한 클라이언트 타입의 기본값을 하나도 읽지 못한다.
+    /// 프로젝트가 이 이름을 확장해 더한 메서드는 `chains` 에 들어온다.
+    private static let inertSupertypes: Set<String> = [
+        "Actor", "AnyObject", "BitwiseCopyable", "CaseIterable", "Codable", "CodingKey", "Comparable", "Copyable",
+        "CustomDebugStringConvertible", "CustomStringConvertible", "Decodable", "Encodable", "Equatable", "Error",
+        "Escapable", "Hashable", "Identifiable", "LocalizedError", "NSObject", "NSObjectProtocol", "ObservableObject",
+        "RawRepresentable", "Sendable",
+        // 열거형의 원시 타입.
+        "Character", "Double", "Int", "String", "UInt",
+    ]
+
+    /// 상속 절 하나를 기록한다. 합성(`Base & Client`)은 풀고, 이름으로 읽지 못하는 타입이 있으면 불완전하다고 남긴다.
+    mutating func addSupertypes(_ clause: InheritanceClauseSyntax?, to chain: [String]) {
+        guard let clause else { return }
+        let key = chain.joined(separator: ".")
+        var pending = clause.inheritedTypes.map(\.type)
+        while let type = pending.popLast() {
+            if let composition = type.as(CompositionTypeSyntax.self) {
+                pending += composition.elements.map(\.type)
+            } else if let name = HTTPSyntax.typeComponents(type)?.last {
+                supertypeNames[key, default: []].insert(name)
+            } else if !type.is(SuppressedTypeSyntax.self) {
+                chainsWithUnreadableSupertypes.insert(key)
+            }
+        }
+    }
+
+    /// 타입 사슬의 상위 타입을 끝까지 따라간 것.
+    func supertypes(of chain: String) -> HTTPSupertypes {
+        var result = HTTPSupertypes()
+        var visited: Set<String> = [chain]
+        var pending = [chain]
+        while let next = pending.popLast() {
+            if chainsWithUnreadableSupertypes.contains(next) { result.isComplete = false }
+            for name in supertypeNames[next, default: []] {
+                let declared = typeChainsByLastName[name, default: []]
+                let isKnown = declared.contains { isConcreteType($0) || protocolChains.contains($0) }
+                if typeAliasNames.contains(name) || (!isKnown && !Self.inertSupertypes.contains(name)) {
+                    result.isComplete = false
+                }
+                for inherited in declared where visited.insert(inherited).inserted {
+                    result.chains.append(inherited)
+                    pending.append(inherited)
+                }
+            }
+        }
+        result.chains.sort()
+        return result
+    }
+}

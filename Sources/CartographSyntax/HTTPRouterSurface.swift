@@ -34,11 +34,17 @@ public struct HTTPTypeDeclarationSite: Hashable, Sendable {
     public let name: String
     public let start: CartographCore.SourceLocation
     public let end: CartographCore.SourceLocation
+    /// 타입 이름 토큰의 위치. 속성·수식어가 앞에 있으면 `start` 와 다르다.
+    public let nameLocation: CartographCore.SourceLocation?
 
-    public init(name: String, start: CartographCore.SourceLocation, end: CartographCore.SourceLocation) {
+    public init(
+        name: String, start: CartographCore.SourceLocation, end: CartographCore.SourceLocation,
+        nameLocation: CartographCore.SourceLocation? = nil
+    ) {
         self.name = name
         self.start = start
         self.end = end
+        self.nameLocation = nameLocation
     }
 }
 
@@ -416,8 +422,13 @@ struct HTTPRouterSurfaceRecorder {
         let names = inheritance?.inheritedTypes.compactMap { $0.type.trimmedDescription.split(separator: ".").last.map(String.init) } ?? []
         surface.addInheritance(key, names: names, isProtocol: isProtocol)
         guard !isExtension, let converter, let name = chain.last else { return }
-        surface.addTypeSite(key, HTTPTypeDeclarationSite(name: name, start: location(node.positionAfterSkippingLeadingTrivia, converter),
-                                                         end: location(node.endPositionBeforeTrailingTrivia, converter)))
+        surface.addTypeSite(key, HTTPTypeDeclarationSite(
+            name: name, start: location(node.positionAfterSkippingLeadingTrivia, converter),
+            end: location(node.endPositionBeforeTrailingTrivia, converter),
+            nameLocation: node.asProtocol(NamedDeclSyntax.self).map {
+                location($0.name.positionAfterSkippingLeadingTrivia, converter)
+            }
+        ))
     }
 
     /// enum case 선언들을 기록한다. 원시 타입이 `String` 이면 암시적 원시값은 case 이름이다.

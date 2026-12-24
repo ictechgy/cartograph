@@ -69,7 +69,7 @@ final class HTTPWrapperMutationCollector: SyntaxVisitor {
         return scope.map { (SyntaxIdentifiers.unescaped(name), $0) }
     }
 
-    /// 괄호·`try`·`await`·`!`·`as`·삼항 가지·`??` 를 지나 실제로 묶이는 식.
+    /// 괄호·`try`·`await`·`!`·`as`·삼항 가지·`??`·`if` 와 `switch` 식의 가지를 지나 실제로 묶이는 식.
     private static func boundValue(_ expression: ExprSyntax) -> ExprSyntax {
         var value = expression
         while let parent = value.parent {
@@ -84,6 +84,8 @@ final class HTTPWrapperMutationCollector: SyntaxVisitor {
             } else if let element = parent.as(LabeledExprSyntax.self), element.label == nil,
                       let tuple = element.parent?.parent?.as(TupleExprSyntax.self), tuple.elements.count == 1 {
                 value = ExprSyntax(tuple)
+            } else if let branching = branchingExpression(resultingIn: value) {
+                value = branching
             } else {
                 break
             }
@@ -91,12 +93,38 @@ final class HTTPWrapperMutationCollector: SyntaxVisitor {
         return value
     }
 
+    /// 식이 `if`·`switch` 식의 한 가지가 내는 값이면 그 식 전체. 가지의 값은 마지막 문장이다.
+    ///
+    /// 문장으로 쓴 `if` 도 같은 모양이지만 아무 데도 묶이지 않으므로 호출한 쪽이 이름을 찾지 못한다.
+    private static func branchingExpression(resultingIn value: ExprSyntax) -> ExprSyntax? {
+        if let chain = value.parent?.as(IfExprSyntax.self), chain.elseBody?.id == value.id { return ExprSyntax(chain) }
+        let statement = value.parent?.as(ExpressionStmtSyntax.self).map(Syntax.init) ?? Syntax(value)
+        guard let item = statement.parent?.as(CodeBlockItemSyntax.self),
+              let list = item.parent?.as(CodeBlockItemListSyntax.self), list.last?.id == item.id else { return nil }
+        if let block = list.parent?.as(CodeBlockSyntax.self) {
+            return block.parent?.as(IfExprSyntax.self).map(ExprSyntax.init)
+        }
+        return list.parent?.as(SwitchCaseSyntax.self).flatMap(enclosingSwitch).map(ExprSyntax.init)
+    }
+
+    /// case 를 감싸는 `switch`. case 는 `#if` 안에 있을 수도 있다.
+    private static func enclosingSwitch(of branch: SwitchCaseSyntax) -> SwitchExprSyntax? {
+        var current = branch.parent
+        while let syntax = current, syntax.is(SwitchCaseListSyntax.self) || syntax.is(IfConfigClauseSyntax.self)
+            || syntax.is(IfConfigClauseListSyntax.self) || syntax.is(IfConfigDeclSyntax.self) {
+            current = syntax.parent
+        }
+        return current?.as(SwitchExprSyntax.self)
+    }
+
     /// 이름을 지역 변수로 선언한 가장 가까운 블록. 매개변수나 저장 속성이면 nil.
     private static func declaringScope(of name: String, from node: Syntax) -> Syntax? {
         var current = node
         while let parent = current.parent {
-            if let list = parent.as(CodeBlockItemListSyntax.self), declares(name, in: list, before: current) { return parent }
-            if introduces(name, parent, reachedFrom: current) || HTTPSyntax.typeName(of: parent) != nil { return nil }
+            if let list = parent.as(CodeBlockItemListSyntax.self), declares(name, .anyValue, in: list, before: current) {
+                return parent
+            }
+            if introduces(name, .anyValue, parent, reachedFrom: current) || HTTPSyntax.typeName(of: parent) != nil { return nil }
             current = parent
         }
         return nil
@@ -162,30 +190,46 @@ final class HTTPWrapperMutationCollector: SyntaxVisitor {
 
     // MARK: 이름 가림
 
+    /// 이름을 묶는 구문 가운데 어느 것을 찾는지.
+    private enum Binding {
+        case anyValue
+        /// 같은 값을 풀어 같은 이름에 다시 묶는 것(`if let e`, `guard let e = e as? Item`)은 뺀다. 클래스면 같은 객체라
+        /// 안에서 바꾼 것이 밖에서도 바뀐다. 값 타입이면 복사본이지만 그것을 보냈을 수 있어 나누지 않는다.
+        case otherValue
+    }
+
     /// 변경 자리의 이름이 안쪽에서 다시 선언한 다른 변수인지. 지역 타입은 바깥 지역 변수를 잡지 못한다.
     private func isShadowed(at node: Syntax) -> Bool {
         var current = node
         while current.id != scope.id, let parent = current.parent {
             if parent.id != scope.id, let list = parent.as(CodeBlockItemListSyntax.self),
-               Self.declares(name, in: list, before: current) { return true }
-            if Self.introduces(name, parent, reachedFrom: current) || HTTPSyntax.typeName(of: parent) != nil { return true }
+               Self.declares(name, .otherValue, in: list, before: current) { return true }
+            if Self.introduces(name, .otherValue, parent, reachedFrom: current) || HTTPSyntax.typeName(of: parent) != nil {
+                return true
+            }
             current = parent
         }
         return false
     }
 
     /// 블록의 앞선 문장이 이름을 지역 변수로 선언했는지. `guard let` 도 같은 블록에 이름을 남긴다.
-    private static func declares(_ name: String, in list: CodeBlockItemListSyntax, before item: Syntax) -> Bool {
+    private static func declares(
+        _ name: String, _ binding: Binding, in list: CodeBlockItemListSyntax, before item: Syntax
+    ) -> Bool {
         list.prefix { $0.id != item.id }.contains { statement in
             if let variable = statement.item.as(VariableDeclSyntax.self) {
-                return variable.bindings.contains { binds(name, in: $0.pattern) }
+                return variable.bindings.contains {
+                    binds(name, in: $0.pattern) && !(binding == .otherValue && refers($0.initializer?.value, to: name))
+                }
             }
-            return statement.item.as(GuardStmtSyntax.self).map { binds(name, in: $0.conditions) } == true
+            return statement.item.as(GuardStmtSyntax.self).map { binds(name, binding, in: $0.conditions) } == true
         }
     }
 
     /// 매개변수·조건 바인딩·반복 변수·`case let` 으로 이름을 새로 들이는 구문의 안쪽인지.
-    private static func introduces(_ name: String, _ syntax: Syntax, reachedFrom child: Syntax) -> Bool {
+    private static func introduces(
+        _ name: String, _ binding: Binding, _ syntax: Syntax, reachedFrom child: Syntax
+    ) -> Bool {
         if let function = syntax.as(FunctionDeclSyntax.self) {
             return takes(name, function.signature.parameterClause)
         }
@@ -194,13 +238,16 @@ final class HTTPWrapperMutationCollector: SyntaxVisitor {
         }
         if let closure = syntax.as(ClosureExprSyntax.self) { return takes(name, closure.signature) }
         if let branch = syntax.as(IfExprSyntax.self) {
-            return branch.elseBody.map(Syntax.init)?.id != child.id && binds(name, in: branch.conditions)
+            return branch.elseBody.map(Syntax.init)?.id != child.id && binds(name, binding, in: branch.conditions)
         }
-        if let loop = syntax.as(WhileStmtSyntax.self) { return binds(name, in: loop.conditions) }
+        if let loop = syntax.as(WhileStmtSyntax.self) { return binds(name, binding, in: loop.conditions) }
         if let loop = syntax.as(ForStmtSyntax.self) {
             return loop.sequence.id != child.as(ExprSyntax.self)?.id && binds(name, in: loop.pattern)
         }
-        if let branch = syntax.as(SwitchCaseSyntax.self) { return binds(name, in: branch.label) }
+        if let branch = syntax.as(SwitchCaseSyntax.self) {
+            return binds(name, in: branch.label)
+                && !(binding == .otherValue && refers(enclosingSwitch(of: branch)?.subject, to: name))
+        }
         if let clause = syntax.as(CatchClauseSyntax.self) { return binds(name, in: clause.catchItems) }
         return false
     }
@@ -210,9 +257,9 @@ final class HTTPWrapperMutationCollector: SyntaxVisitor {
     }
 
     private static func takes(_ name: String, _ signature: ClosureSignatureSyntax?) -> Bool {
-        // `[weak e]` 는 같은 객체를 가리킨다. `[e = other]` 만 다른 값이다.
+        // `[weak e]` 와 `[e = e]` 는 같은 객체를 가리킨다. `[e = other]` 만 다른 값이다.
         if signature?.capture?.items.contains(where: {
-            $0.initializer != nil && SyntaxIdentifiers.unescaped($0.name.text) == name
+            $0.initializer.map { !refers($0.value, to: name) } == true && SyntaxIdentifiers.unescaped($0.name.text) == name
         }) == true { return true }
         switch signature?.parameterClause {
         case let .simpleInput(parameters):
@@ -222,6 +269,25 @@ final class HTTPWrapperMutationCollector: SyntaxVisitor {
         case nil:
             return false
         }
+    }
+
+    private static func binds(_ name: String, _ binding: Binding, in conditions: ConditionElementListSyntax) -> Bool {
+        conditions.contains { element in
+            guard binds(name, in: element) else { return false }
+            guard binding == .otherValue else { return true }
+            return switch element.condition {
+            case let .optionalBinding(condition): condition.initializer.map { !refers($0.value, to: name) } == true
+            case let .matchingPattern(condition): !refers(condition.initializer.value, to: name)
+            default: true
+            }
+        }
+    }
+
+    /// 식이 그 이름의 값 자체인지. 강제 해제와 캐스팅을 지나도 같은 값이다.
+    private static func refers(_ expression: ExprSyntax?, to name: String) -> Bool {
+        guard let expression else { return false }
+        let value = HTTPSyntax.uncast(expression)
+        return value.as(DeclReferenceExprSyntax.self).map { SyntaxIdentifiers.unescaped($0.baseName.text) } == name
     }
 
     private static func binds(_ name: String, in syntax: some SyntaxProtocol) -> Bool {

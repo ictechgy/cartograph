@@ -9,9 +9,9 @@ struct RouteSymbolMatch {
         case matched
         /// 같은 소스 선언이 여러 모듈로 컴파일돼 USR 이 여럿이다. 그중 하나를 붙였다.
         case multipleModules([String])
-        /// 이름이 맞는 서로 다른 선언이 여럿이라 어느 쪽도 고르지 않았다.
+        /// 맞는 심볼이 여럿인데 같은 선언의 모듈별 사본이라고 증명하지 못해 어느 쪽도 고르지 않았다.
         case ambiguous
-        /// 이름이 맞는 선언이 인덱스에 없다. 지역 함수와 빌드 뒤 바뀐 소스가 여기에 든다.
+        /// 이 선언이 인덱스에 없다. 지역 함수, `#if` 로 빠진 선언, 빌드 뒤 바뀐 소스가 여기에 든다.
         case notIndexed
     }
 

@@ -386,6 +386,106 @@ struct HTTPWrapperArgumentTests {
         #expect(Self.routes(Self.mutated("let e = Endpoint(pathKind: .items)\ne.suffixes = [\"x\"]")) == ["GET ?/a/b"])
     }
 
+    @Test("if 와 switch 식의 가지에서 만든 값도 묶인 변수의 뒤 변경을 따라간다")
+    func branchExpressionsAreBindings() {
+        let items = "Endpoint(pathKind: .items)"
+        let users = "Endpoint(pathKind: .users)"
+        for initializer in [
+            "if flag { \(items) } else { \(users) }",
+            "if flag { \(items) } else if other { try make(\(users).id) } else { \(users) }",
+            "if flag { if other { \(items) } else { \(users) } } else { fallback }",
+            "switch flag { case true: \(items)\ncase false: \(users) }",
+            "switch flag {\n#if DEBUG\ncase true: \(items)\n#endif\ndefault: \(users) }",
+            "try if flag { (\(items)) } else { await \(users) }",
+        ] {
+            for body in ["var e = \(initializer)\ne.suffixes = [id]", "var e: Endpoint\ne = \(initializer)\ne.suffixes = [id]"] {
+                let result = Self.mutated("func load(id: String) throws {\n\(body)\n}")
+                let routes = Self.routes(result)
+                #expect(routes.first == "GET ?/a/b" && routes.last == "GET ?/users", "\(body): \(routes)")
+                #expect(result.counts.mutatedWrapperSites.count >= 2, "\(body)")
+                let line = 13 + body.split(separator: "\n").count
+                #expect(result.counts.mutatedWrapperSites.allSatisfy { $0.names == ["suffixes"] && $0.location.line == line }, "\(body)")
+            }
+        }
+        // 묶이지 않는 문장이나 가지의 값이 아닌 호출은 그 변수가 아니다.
+        for body in [
+            "var e = other\nif flag { \(items) } else { run() }\ne.suffixes = [id]",
+            "var e = other\nif flag { e = make(\(items)) }\ne.suffixes = [id]",
+            "var e = if flag { make(\(items)) } else { other }\ne.suffixes = [id]",
+            "var e = if flag { \(items); fallback } else { other }\ne.suffixes = [id]",
+            "let run = { \(items) }\nvar e = run\ne.suffixes = [id]",
+        ] {
+            let result = Self.mutated("func load(id: String) {\n\(body)\n}")
+            #expect(Self.routes(result) == ["GET /a/b"], "\(body)")
+            #expect(result.counts.mutatedWrapperSites.isEmpty, "\(body)")
+        }
+    }
+
+    @Test("같은 값을 같은 이름으로 풀어 쓰는 바인딩 안의 변경도 그 값의 변경이다")
+    func rebindingTheSameValueIsNotShadowing() {
+        let change = "e.suffixes.append(id)"
+        for rebinding in [
+            "if let e { \(change) }", "if let e = e { \(change) }", "if var e { \(change) }", "if flag, let e, let x = make() { \(change) }",
+            "if let e = (e as? Endpoint) { \(change) }", "if let `e` { \(change) }",
+            "if case let e? = e { \(change) }", "if case .some(let e) = e { \(change) }",
+            "while let e { \(change) }", "do { guard let e else { return }; \(change) }", "do { let e = e!; \(change) }",
+            "switch e { case let e?: \(change)\ndefault: break }", "run { [e = e] in \(change) }",
+            "run { [weak e] in guard let e else { return }; \(change) }", "if let e { if let e { \(change) } }",
+        ] {
+            let result = Self.mutated("func load(id: String) {\nlet e = Endpoint(pathKind: .users)\n\(rebinding)\n}")
+            #expect(Self.routes(result) == ["GET ?/users"], "\(rebinding)")
+            #expect(result.counts.mutatedWrapperSites.map(\.names) == [["suffixes"]], "\(rebinding)")
+        }
+        for shadowing in [
+            "if let e = other { \(change) }", "if let e = other, let x = e { \(change) }", "if let e = other { if let e { \(change) } }",
+            "if case let e? = other { \(change) }", "if let e = e.parent { \(change) }", "if let e = make(e) { \(change) }",
+            "do { guard let e = other else { return }; \(change) }", "while let e = next() { \(change) }",
+            "switch other { case let e?: \(change)\ndefault: break }",
+        ] {
+            let result = Self.mutated("func load(id: String) {\nlet e = Endpoint(pathKind: .users)\n\(shadowing)\n}")
+            #expect(Self.routes(result) == ["GET /users"], "\(shadowing)")
+            #expect(result.counts.mutatedWrapperSites.isEmpty, "\(shadowing)")
+        }
+    }
+
+    @Test("경로 전체를 바꾸면 옛 host 의 증명도 거두고, 뒤에 붙는 조각만 바꾸면 남긴다")
+    func replacingThePathWithdrawsTheAuthority() {
+        func facts(_ mutation: String, arguments: String = "") -> RouteCallScanResult {
+            Self.scan("""
+                func load(id: String) {
+                    let e = Endpoint(path: "https://old.example.com/items?page=1"\(arguments))
+                    \(mutation)
+                }
+                """, wrappers: [Self.wrapper(path: "path")], types: """
+                final class Endpoint {
+                    var path: String
+                    var suffixes: [String] = []
+                    init(path: String, basePath: String = "", suffix: String = "") { self.path = path }
+                }
+
+                """)
+        }
+        let untouched = facts("send(e)")
+        #expect(Self.routes(untouched) == ["GET /items"])
+        #expect(untouched.calls.first?.fact.authority == "old.example.com")
+
+        let replaced = facts("e.path = \"https://new.example.com/orders\"")
+        #expect(Self.routes(replaced) == ["GET ?"])
+        #expect(replaced.calls.first?.fact.authority == nil)
+        #expect(replaced.calls.first?.fact.queryTailStripped == false)
+        #expect(replaced.calls.first?.fact.pathAnchor == .root)
+
+        // 앞에 붙는 조각도 host 앞에 올 수 있다.
+        let prefixed = facts("send(e)", arguments: ", basePath: id")
+        #expect(Self.routes(prefixed) == ["GET ?"])
+        #expect(prefixed.calls.first?.fact.authority == nil)
+
+        for appended in [facts("e.suffixes = [id]"), facts("send(e)", arguments: ", suffix: id")] {
+            #expect(Self.routes(appended) == ["GET ?/items"])
+            #expect(appended.calls.first?.fact.authority == "old.example.com")
+        }
+    }
+
     @Test("경로와 무관한 속성, 읽기와 비교, 앞선 변경, 같은 이름의 다른 변수는 경로를 바꾸지 않는다")
     func unrelatedMutationsKeepTheStaticPath() {
         for body in [

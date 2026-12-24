@@ -24,6 +24,10 @@ struct HTTPCallableSignatureTests {
             ("Bool", .other), ("TimeInterval", .other), ("Data?", .other), ("[String: String]", .other),
             ("() -> Void", .other), ("(String, Int)", .other), ("[Bool]", .other), ("DateComponents", .other),
             ("Int", .unknown), ("Segments", .unknown), ("[Int]", .unknown), ("Array<Tag>", .unknown), ("Array", .unknown),
+            // 문자열과 배열을 받을 수 있는 타입.
+            ("Encodable", .unknown), ("any Encodable", .unknown), ("(any Codable)?", .unknown), ("some Hashable", .unknown),
+            ("any CustomStringConvertible", .unknown), ("Any", .unknown), ("AnyHashable", .unknown), ("any Sendable", .unknown),
+            ("Int...", .unknown), ("Bool...", .other), ("[any Encodable]", .unknown),
         ]
         for (type, kind) in expected {
             #expect(try signature("value: \(type)").kinds == [kind], "\(type)")
@@ -52,6 +56,48 @@ struct HTTPCallableSignatureTests {
         #expect(value.mapping([nil, "suffix"], trailingClosures: 1) == [0, 1])
         #expect(value.mapping(["path"], trailingClosures: 1) == nil)
         #expect(value.mapping([nil, "completion", "suffix"]) == nil)
+    }
+
+    @Test("가변 매개변수는 0개·1개·여러 개를 받고 뒤의 필수 레이블은 그대로 요구한다")
+    func variadicMapping() throws {
+        let last = try signature("path: String, suffix: String = \"x\", flags: Int...")
+        #expect(last.isVariadic == [false, false, true])
+        #expect(last.mapping(["path"]) == [0])
+        #expect(last.mapping(["path", "flags"]) == [0, 2])
+        #expect(last.mapping(["path", "flags", nil, nil]) == [0, 2, 2, 2])
+        #expect(last.mapping(["path", nil]) == nil)
+        let middle = try signature("path: String, tags: Int..., retry: Bool")
+        #expect(middle.mapping(["path", "retry"]) == [0, 2])
+        #expect(middle.mapping(["path", "tags", nil, "retry"]) == [0, 1, 1, 2])
+        #expect(middle.mapping(["path", "tags", nil]) == nil)
+        let unlabelled = try signature("_ parts: String..., retry: Bool = true")
+        #expect(unlabelled.mapping([]) == [])
+        #expect(unlabelled.mapping([nil, nil, "retry"]) == [0, 0, 1])
+        #expect(try signature("path: String, tags: String").isVariadic == [false, false])
+    }
+
+    @Test("상위 타입은 소스에서 끝까지 따라가고, 소스 밖이나 읽지 못하는 이름이 있으면 불완전하다고 한다")
+    func supertypes() {
+        func supertypes(_ source: String) -> HTTPSupertypes {
+            HTTPRouteCallScanner.declarations(source: source).supertypes(of: "Endpoint")
+        }
+        let known = supertypes("class Root {}\nprotocol P {}\nclass Base: Root {}\nclass Endpoint: Base, P & Sendable {}")
+        #expect(known.chains == ["Base", "P", "Root"])
+        #expect(known.isComplete)
+        let extended = supertypes("struct Endpoint: Codable, Hashable {}\nprotocol P {}\nextension Endpoint: P {}")
+        #expect(extended.chains == ["P"])
+        #expect(extended.isComplete)
+        for source in [
+            "class Endpoint: KitClient {}", "class Base: KitClient {}\nclass Endpoint: Base {}",
+            "class Root {}\ntypealias Base = Root\nclass Endpoint: Base {}", "struct Endpoint: Codable, Requesting {}",
+            // 별칭은 같은 이름의 다른 타입이나 표준 타입보다 먼저 보일 수 있다.
+            "enum Other { class Base {} }\ntypealias Base = KitClient\nclass Endpoint: Base {}",
+            "typealias ObservableObject = KitClient\nclass Endpoint: ObservableObject {}",
+        ] {
+            #expect(!supertypes(source).isComplete, "\(source)")
+        }
+        // 서로를 가리키는 잘못된 소스에서도 끝난다.
+        #expect(supertypes("class Base: Endpoint {}\nclass Endpoint: Base {}").chains == ["Base"])
     }
 
     @Test("함수 오버로드도 타입과 기본값을 함께 기록한다")

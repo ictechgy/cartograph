@@ -28,7 +28,7 @@ struct HTTPWrapperPathGaps {
     var mutationSite: Syntax?
     /// 경로에 쓰이는지 모르는 문자열 인자와 속성. 경로는 그대로 두고 알리기만 한다.
     var unmodelled: [String] = []
-    /// 읽은 부분이 여전히 경로의 접두사인지.
+    /// 읽은 부분이 여전히 경로의 접두사인지. 아니면 거기서 읽은 host 도 요청의 host 가 아니다.
     var keepsPrefix = true
 
     var blocksPath: Bool { !pathArguments.isEmpty || !mutatedProperties.isEmpty }
@@ -84,11 +84,14 @@ extension HTTPRouteCallCollector {
 extension HTTPRouteCallCollector {
     /// 선언의 `pathSuffix` 를 호출 인자와 시그니처의 기본값으로 펼친다. 하나라도 모르면 전체가 dynamic 이다.
     func readWrapperSuffix(
-        _ declaration: HTTPWrapperDeclaration, arguments: HTTPWrapperArguments, trailingClosures: Int,
+        _ choice: HTTPWrapperChoice, arguments: HTTPWrapperArguments, trailingClosures: Int,
         context: BindingCollector.Context
     ) -> HTTPWrapperSuffixReading {
+        let declaration = choice.declaration
         let labels = arguments.map(\.label)
-        var reading = HTTPWrapperSuffixReading(expansion: .dynamic)
+        var reading = HTTPWrapperSuffixReading(expansion: .dynamic, unresolved: choice.unresolvedSuffixes)
+        guard reading.unresolved.isEmpty else { return reading }
+        let signatures = surface.viableSignatures(of: declaration, labels: labels, trailingClosures: trailingClosures)
         var segments: [HTTPWrapperSuffixComposer.Segment] = []
         for suffix in declaration.pathSuffix {
             switch suffix {
@@ -97,10 +100,14 @@ extension HTTPRouteCallCollector {
             case let .argument(binding, shape):
                 let read: [HTTPWrapperSuffixComposer.Segment]?
                 if let index = HTTPWrapperBinding.argumentIndex(for: binding, labels: labels) {
-                    read = suppliedSuffix(arguments[index].expression, shape: shape, context: context)
+                    // 가변 매개변수에 값을 여러 개 넘긴 호출. 첫 값만 읽으면 나머지 조각이 빠진다.
+                    let isRepeated = signatures.contains { signature in
+                        signature.mapping.count { $0 == signature.mapping[index] } > 1
+                    }
+                    read = isRepeated ? nil : suppliedSuffix(arguments[index].expression, shape: shape, context: context)
                 } else {
                     let omitted = surface.omittedArgument(
-                        binding, of: declaration, labels: labels, trailingClosures: trailingClosures
+                        binding, of: declaration, labels: labels, trailingClosures: trailingClosures, caller: chain
                     )
                     guard omitted != .undeclared else {
                         reading.undeclared.append(binding.displayName)
@@ -153,7 +160,7 @@ extension HTTPRouteCallCollector {
         remaining: Int
     ) -> HTTPWrapperSuffixComposer.Segment? {
         guard remaining > 0 else { return nil }
-        let value = wrapperSuffixValue(expression)
+        let value = HTTPSyntax.uncast(expression)
         guard !isNonScalarSuffixValue(value) else { return nil }
         let resolved = bindings.resolveString(value, in: context)
         if !resolved.isDynamic { return .literal(resolved.text) }
@@ -172,7 +179,7 @@ extension HTTPRouteCallCollector {
         remaining: Int
     ) -> [HTTPWrapperSuffixComposer.Segment]? {
         guard remaining > 0 else { return nil }
-        let value = wrapperSuffixValue(expression)
+        let value = HTTPSyntax.uncast(expression)
         if let array = value.as(ArrayExprSyntax.self) {
             guard array.elements.count <= HTTPWrapperSuffixComposer.maximumExpandedSegments else { return nil }
             var result: [HTTPWrapperSuffixComposer.Segment] = []
@@ -188,14 +195,6 @@ extension HTTPRouteCallCollector {
         return wrapperSuffixArray(
             bound.expression, context: bound.context, remaining: remaining - 1
         )
-    }
-
-    private func wrapperSuffixValue(_ expression: ExprSyntax) -> ExprSyntax {
-        var value = HTTPSyntax.unwrapped(expression)
-        while let cast = value.as(AsExprSyntax.self) {
-            value = HTTPSyntax.unwrapped(cast.expression)
-        }
-        return value
     }
 
     private func isNonScalarSuffixValue(_ expression: ExprSyntax) -> Bool {
@@ -238,24 +237,31 @@ extension HTTPRouteCallCollector {
         into gaps: inout HTTPWrapperPathGaps
     ) {
         let labels = arguments.map(\.label)
-        let declared = Set(([declaration.pathArg, declaration.methodArg].compactMap(\.self) + Self.suffixBindings(declaration))
-            .compactMap { HTTPWrapperBinding.argumentIndex(for: $0, labels: labels) })
+        func indexes(_ bindings: [HTTPWrapperDeclaration.ArgumentBinding]) -> Set<Int> {
+            Set(bindings.compactMap { HTTPWrapperBinding.argumentIndex(for: $0, labels: labels) })
+        }
+        let pathIndexes = indexes([declaration.pathArg])
+        let declared = indexes(declaration.suffixArguments.map(\.binding) + [declaration.methodArg].compactMap(\.self))
+            .union(pathIndexes)
         guard declared.count < arguments.count else { return }
-        let siblingSuffixes = siblings(of: declaration).flatMap(Self.suffixBindings)
-        let siblingIndexes = Set(siblingSuffixes.compactMap { HTTPWrapperBinding.argumentIndex(for: $0, labels: labels) })
+        let siblingIndexes = indexes(siblings(of: declaration).flatMap(\.suffixArguments).map(\.binding))
         let signatures = surface.viableSignatures(
             of: declaration, labels: labels, trailingClosures: HTTPSyntax.trailingClosureCount(node)
         )
         for (index, argument) in arguments.enumerated() where !declared.contains(index) {
+            // 경로가 가변 매개변수면 둘째 값부터는 레이블이 없다. 첫 값만 경로로 읽었으므로 나머지는 빠진 조각이다.
+            let continuesPath = signatures.contains { signature in
+                pathIndexes.contains { signature.mapping[$0] == signature.mapping[index] }
+            }
             let parameters = Set(signatures.map { $0.signature.names[$0.mapping[index]] })
             let kinds = Set(signatures.map { $0.signature.kinds[$0.mapping[index]] })
             let kind = argumentKind(argument, signatureKinds: kinds, declaration: declaration)
             let name = argument.label ?? (parameters.count == 1 ? parameters.first : nil) ?? "argument \(index)"
             let words = parameters.union([name]).map(HTTPPathSegmentNames.init)
-            if siblingIndexes.contains(index) || (kind != .other && words.contains(where: \.isSegment)) {
-                gaps.pathArguments.append(name)
+            if siblingIndexes.contains(index) || continuesPath || (kind != .other && words.contains(where: \.isSegment)) {
+                if !gaps.pathArguments.contains(name) { gaps.pathArguments.append(name) }
                 if words.contains(where: \.isLeading) { gaps.keepsPrefix = false }
-            } else if kind.isStringFamily {
+            } else if kind.isStringFamily, !gaps.unmodelled.contains(name) {
                 gaps.unmodelled.append(name)
             }
         }
@@ -279,7 +285,7 @@ extension HTTPRouteCallCollector {
     private func readMutations(
         _ declaration: HTTPWrapperDeclaration, node: FunctionCallExprSyntax, into gaps: inout HTTPWrapperPathGaps
     ) {
-        let suffixLabels = Set((siblings(of: declaration) + [declaration]).flatMap(Self.suffixBindings).compactMap(\.label))
+        let suffixLabels = Set((siblings(of: declaration) + [declaration]).flatMap(\.suffixArguments).compactMap(\.binding.label))
         for mutation in HTTPWrapperMutationCollector.mutations(after: node) {
             guard let property = mutation.members.first else { continue }
             let kind = surface.memberKind(named: property, of: declaration)
@@ -298,17 +304,10 @@ extension HTTPRouteCallCollector {
     }
 
     /// 같은 래퍼를 가리키는 다른 선언들. 오버로드마다 선언을 나누면 한 선언의 suffix 가 다른 선언의 빈틈을 말해 준다.
-    private func siblings(of declaration: HTTPWrapperDeclaration) -> [HTTPWrapperDeclaration] {
+    func siblings(of declaration: HTTPWrapperDeclaration) -> [HTTPWrapperDeclaration] {
         wrappers.filter {
             $0 != declaration && $0.kind == declaration.kind && $0.name == declaration.name
                 && $0.ownerMatches(declaration.ownerComponents)
-        }
-    }
-
-    private static func suffixBindings(_ declaration: HTTPWrapperDeclaration) -> [HTTPWrapperDeclaration.ArgumentBinding] {
-        declaration.pathSuffix.compactMap {
-            guard case let .argument(binding, _) = $0 else { return nil }
-            return binding
         }
     }
 }

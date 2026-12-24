@@ -111,14 +111,15 @@ private struct RouterCallBuilder {
                 Subject(caseDeclaration: caseDeclaration, declaration: EnclosingDeclaration(
                     name: caseDeclaration.name, indexName: caseDeclaration.indexName,
                     qualifiedName: chain + "." + caseDeclaration.name, line: caseDeclaration.start.line,
-                    start: caseDeclaration.start, end: caseDeclaration.end
+                    start: caseDeclaration.start, end: caseDeclaration.end, nameLocation: caseDeclaration.start
                 ))
             }
         }
         let site = surface.typeSites[chain]
         let name = chain.split(separator: ".").last.map(String.init) ?? chain
         return [Subject(caseDeclaration: nil, declaration: EnclosingDeclaration(
-            name: name, indexName: name, qualifiedName: chain, line: site?.start.line ?? 0, start: site?.start, end: site?.end
+            name: name, indexName: name, qualifiedName: chain, line: site?.start.line ?? 0, start: site?.start, end: site?.end,
+            nameLocation: site?.nameLocation
         ))]
     }
 

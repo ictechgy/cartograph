@@ -89,6 +89,12 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     private var memberKinds: [String: Set<HTTPParameterKind>] = [:]
     var staticStringMembers: [String: [HTTPStaticStringMember]] = [:]
     var typeAliases: [String: [HTTPTypeAliasDeclaration]] = [:]
+    /// 별칭 이름들. 상속 절의 이름이 별칭이면 무엇을 상속하는지 이름으로 알 수 없다.
+    var typeAliasNames: Set<String> = []
+    /// 타입 사슬 → 상속 절에 적힌 타입의 마지막 이름. `inheritedNames` 는 원문이라 `@unchecked Sendable` 과 합성이 남는다.
+    var supertypeNames: [String: Set<String>] = [:]
+    /// 상속 절에 이름으로 읽지 못한 타입이 있는 사슬.
+    var chainsWithUnreadableSupertypes: Set<String> = []
     var associatedTypes: [String: [HTTPAssociatedTypeDeclaration]] = [:]
     var typeConditionality: [String: [Bool]] = [:]
     /// `declarations(source:path:)` 로 표면을 만든 파일 경로. 스캔은 여기 있는 파일의 선언을 다시 합치지 않는다.
@@ -112,6 +118,9 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         initializerSignatures.merge(other.initializerSignatures) { $0 + $1 }
         functionSignatures.merge(other.functionSignatures) { $0 + $1 }
         inheritedNames.merge(other.inheritedNames) { $0.union($1) }
+        supertypeNames.merge(other.supertypeNames) { $0.union($1) }
+        chainsWithUnreadableSupertypes.formUnion(other.chainsWithUnreadableSupertypes)
+        typeAliasNames.formUnion(other.typeAliasNames)
         protocolChains.formUnion(other.protocolChains)
         // 같은 파일을 두 번 합치면(스캔이 이 파일의 표면을 다시 더한다) case 가 겹친다. 위치로 중복을 없앤다.
         // 경로 없이 만든 표면(임베더 기본값)은 위치만으로 파일을 가를 수 없어 중복으로 보지 않는다.
@@ -222,6 +231,9 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         } ?? []
         classInheritanceClauses[key, default: []].insert(ClassInheritanceClause(types: types))
     }
+
+    /// 소스에서 주 선언을 본 class·struct·enum·actor 인지.
+    func isConcreteType(_ chain: String) -> Bool { primaryTypeKinds[chain] != nil }
 
     mutating func addGenericParameters(_ names: Set<String>, to chain: [String]) {
         genericParametersByType[chain.joined(separator: "."), default: []].formUnion(names)
@@ -353,7 +365,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
             guard let parameterIndex = HTTPWrapperBinding.argumentIndex(
                 for: declaration.pathArg, labels: candidate.signature.labels
             ) else { return false }
-            return candidate.signature.hasDefault(at: parameterIndex) && !candidate.mapping.contains(parameterIndex)
+            return candidate.signature.canOmit(at: parameterIndex) && !candidate.mapping.contains(parameterIndex)
         }
     }
 
@@ -396,15 +408,6 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         case .function:
             let candidates = owners.isEmpty ? [""] : owners
             return candidates.contains { functions[$0 + "\0" + declaration.name] != nil }
-        }
-    }
-
-    /// 선언이 가리키는 호출 가능한 시그니처들. 모르면 빈 목록이며, 그때는 레이블을 검사하지 않는다.
-    func signatures(of declaration: HTTPWrapperDeclaration) -> [[String?]] {
-        let owners = chains(matching: declaration)
-        switch declaration.kind {
-        case .constructor: return owners.flatMap { initializers[$0] ?? [] }
-        case .function: return (owners.isEmpty ? [""] : owners).flatMap { functions[$0 + "\0" + declaration.name] ?? [] }
         }
     }
 }
@@ -538,6 +541,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
         surface.addGenericParameters(
             genericTypeNames.reduce(into: Set<String>()) { $0.formUnion($1) }, to: chain
         )
+        surface.addSupertypes(inheritance, to: chain)
         recorder.recordType(node, chain: chain, inheritance: inheritance, isProtocol: isProtocol,
                             isExtension: isExtension, into: &surface)
         return .visitChildren
@@ -592,7 +596,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
     }
     override func visitPost(_: ProtocolDeclSyntax) { pop() }
     override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
-        push(node.extendedType.trimmedDescription, node, inheritance: node.inheritanceClause, isExtension: true)
+        push(HTTPSyntax.extendedTypeName(node.extendedType).text, node, inheritance: node.inheritanceClause, isExtension: true)
     }
     override func visitPost(_: ExtensionDeclSyntax) { pop() }
 
@@ -660,10 +664,9 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
     }
 
     override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
-        guard !DeclarationCollector.isInsideBody(node),
-              let target = HTTPRouterSurfaceRecorder.typeComponents(node.initializer.value) else {
-            return .skipChildren
-        }
+        guard !DeclarationCollector.isInsideBody(node) else { return .skipChildren }
+        surface.typeAliasNames.insert(SyntaxIdentifiers.unescaped(node.name.text))
+        guard let target = HTTPRouterSurfaceRecorder.typeComponents(node.initializer.value) else { return .skipChildren }
         let location = recorderLocation(of: node)
         surface.addTypeAlias(
             typeNames.flatMap { $0.split(separator: ".").map(String.init) },
@@ -893,6 +896,13 @@ enum HTTPSyntax {
         }
     }
 
+    /// `unwrapped` 가 벗기는 것에 더해 캐스팅(`as`·`as?`·`as!`)도 벗긴다.
+    static func uncast(_ expression: ExprSyntax) -> ExprSyntax {
+        var value = unwrapped(expression)
+        while let cast = value.as(AsExprSyntax.self) { value = unwrapped(cast.expression) }
+        return value
+    }
+
     /// 읽기 전용 계산 프로퍼티의 본문이 식 하나(또는 `return` 하나)뿐이면 그 식.
     static func singleGetterExpression(_ block: AccessorBlockSyntax) -> ExprSyntax? {
         let statements: CodeBlockItemListSyntax
@@ -946,6 +956,31 @@ enum HTTPSyntax {
         return nil
     }
 
+    /// 익스텐션이 확장한 타입의 이름. 출력에 실리므로 원문이 아니라 토큰으로 조립해, 안쪽에 낀 주석이 섞이지 않게 한다.
+    ///
+    /// 식별자를 점으로 이은 이름(제네릭 인자는 뺀다)이면 `isIdentified` 다. `extension [String]` 같은 표기는 어느
+    /// 선언인지 이름으로 말할 수 없으므로 토큰만 붙여 문맥을 구분하는 데 쓴다.
+    static func extendedTypeName(_ type: TypeSyntax) -> (text: String, isIdentified: Bool) {
+        if let components = nominalComponents(type) { return (components.joined(separator: "."), true) }
+        let tokens = type.tokens(viewMode: .sourceAccurate).map { token -> String in
+            if case .stringSegment = token.tokenKind { return "" }
+            return token.text
+        }
+        return (tokens.joined(), false)
+    }
+
+    /// 점으로 이은 이름의 구성 요소. 고쳐 읽은 소스에서 이름 토큰이 빠졌으면 이름이 아니다.
+    private static func nominalComponents(_ type: TypeSyntax) -> [String]? {
+        guard let name = extendedTypeToken(type)?.text, !name.isEmpty else { return nil }
+        guard let member = type.as(MemberTypeSyntax.self) else { return [SyntaxIdentifiers.unescaped(name)] }
+        return nominalComponents(member.baseType).map { $0 + [SyntaxIdentifiers.unescaped(name)] }
+    }
+
+    /// 확장한 타입에서 인덱스가 익스텐션의 위치로 적는 이름 토큰.
+    static func extendedTypeToken(_ type: TypeSyntax) -> TokenSyntax? {
+        type.as(MemberTypeSyntax.self)?.name ?? type.as(IdentifierTypeSyntax.self)?.name
+    }
+
     /// 점으로 이은 타입 식의 구성 요소(`A.B` → `["A", "B"]`). 타입 식이 아니면 nil.
     static func dottedName(_ expression: ExprSyntax) -> [String]? {
         if let reference = expression.as(DeclReferenceExprSyntax.self) {
@@ -989,6 +1024,8 @@ enum HTTPSyntax {
     }
 
     /// 바인딩 수집기가 타입 문맥으로 쌓는 선언의 이름. 프로토콜은 쌓지 않는다.
+    ///
+    /// 바인딩의 키라 익스텐션은 원문 그대로다. 출력과 선언 표면에는 `extendedTypeName` 을 쓴다.
     static func typeName(of syntax: Syntax) -> String? {
         let raw: String? = if let node = syntax.as(ClassDeclSyntax.self) { node.name.text }
             else if let node = syntax.as(StructDeclSyntax.self) { node.name.text }
@@ -997,6 +1034,19 @@ enum HTTPSyntax {
             else if let node = syntax.as(ExtensionDeclSyntax.self) { node.extendedType.trimmedDescription }
             else { nil }
         return raw.map(SyntaxIdentifiers.unescaped)
+    }
+
+    /// 노드를 감싸는 타입들의 선언 표면 쪽 이름. 바깥부터다.
+    static func surfaceTypes(of node: some SyntaxProtocol) -> [String] {
+        var types: [String] = []
+        var current = node.parent
+        while let syntax = current {
+            if let name = syntax.as(ExtensionDeclSyntax.self).map({ extendedTypeName($0.extendedType).text }) ?? typeName(of: syntax) {
+                types.append(name)
+            }
+            current = syntax.parent
+        }
+        return types.reversed()
     }
 
     /// 노드를 감싸는 함수·이니셜라이저·클로저의 매개변수 이름 → 타입 표기.

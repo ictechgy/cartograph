@@ -15,13 +15,15 @@ struct RouteSymbolMatchTests {
         }
         """
 
-    private func document(_ configure: (inout SnapshotBuilder) -> Void) throws -> RouteCallsDocument {
+    private func document(
+        source: String = source, _ configure: (inout SnapshotBuilder) -> Void
+    ) throws -> RouteCallsDocument {
         var builder = SnapshotBuilder(module: "App", path: Self.path)
         configure(&builder)
         var configuration = CartographConfiguration.default
         configuration.projectPath = "/p"
         return try CartographService(configuration: configuration, environment: CartographEnvironment(
-            fileSystem: InMemoryFileSystem(files: [Self.path: Self.source]),
+            fileSystem: InMemoryFileSystem(files: [Self.path: source]),
             indexProviderOverride: StaticIndexProvider(builder.build())
         )).routeCalls()
     }
@@ -50,14 +52,10 @@ struct RouteSymbolMatchTests {
 
     @Test("모듈만 다른 것이 아니면 동률인 후보를 고르지 않고 그 까닭을 센다")
     func differentDeclarationsStayUnresolved() throws {
-        let first = ("App", SymbolKind.method, 2, 10)
-        for second in [
-            ("App", SymbolKind.method, 2, 10), ("AppDev", .function, 2, 10), ("AppDev", .method, 2, 30),
-        ] {
+        for second in [("App", SymbolKind.method), ("AppDev", .function)] {
             let result = try document { builder in
-                for (index, candidate) in [first, second].enumerated() {
-                    builder.symbol("s:\(index)", name: "load()", kind: candidate.1, module: candidate.0,
-                                   line: candidate.2, column: candidate.3)
+                for (index, candidate) in [("App", SymbolKind.method), second].enumerated() {
+                    builder.symbol("s:\(index)", name: "load()", kind: candidate.1, module: candidate.0, line: 2, column: 10)
                 }
             }
             #expect(try symbol(result)?.usr == nil, "\(second)")
@@ -66,24 +64,107 @@ struct RouteSymbolMatchTests {
                 "missing-route-usrs: 1 route-call fact(s) lack indexed identities; 1 matched several indexed declarations",
             ], "\(second)")
         }
-        // 선언 줄에서 거리가 같은 위아래 두 선언.
-        let equidistant = try document { builder in
-            builder.symbol("s:0", name: "load()", kind: .method, module: "App", line: 1)
-            builder.symbol("s:1", name: "load()", kind: .method, module: "AppDev", line: 3)
+    }
+
+    @Test("이름 토큰의 위치에 있는 심볼만 그 선언이고, 같은 줄이나 가까운 줄의 동명 심볼은 아니다")
+    func positionDecidesAmongNamesakes() throws {
+        let sameLine = try document { builder in
+            builder.symbol("s:0", name: "load()", kind: .method, module: "AppDev", line: 2, column: 30)
+            builder.symbol("s:1", name: "load()", kind: .method, module: "App", line: 2, column: 10)
         }
-        #expect(try symbol(equidistant)?.usr == nil)
+        #expect(try symbol(sameLine)?.usr == "s:1")
+        #expect(sameLine.limitations.isEmpty)
+        for lines in [(1, 3), (2, 2)] {
+            let elsewhere = try document { builder in
+                builder.symbol("s:0", name: "load()", kind: .method, module: "App", line: lines.0, column: 30)
+                builder.symbol("s:1", name: "load()", kind: .method, module: "AppDev", line: lines.1, column: 30)
+            }
+            #expect(try symbol(elsewhere)?.usr == nil, "\(lines)")
+            #expect(elsewhere.limitations == [
+                "missing-route-usrs: 1 route-call fact(s) lack indexed identities; 1 matched no indexed declaration",
+            ], "\(lines)")
+        }
+    }
+
+    /// 두 모듈이 함께 컴파일한 선언들. 위치는 이름 토큰이다.
+    private static func shared(_ names: [(String, Int, Int)]) -> (inout SnapshotBuilder) -> Void {
+        { builder in
+            for module in ["AppDev", "App"] {
+                for (name, line, column) in names {
+                    builder.symbol("s:\(module)-\(line)", name: name, kind: .method, module: module, line: line, column: column)
+                }
+            }
+        }
+    }
+
+    private static func usrs(_ document: RouteCallsDocument) -> [String: String?] {
+        Dictionary(uniqueKeysWithValues: document.facts.map { ($0.channel ?? "?", $0.symbol?.usr) })
+    }
+
+    @Test("인덱스에 없는 선언은 두 모듈이 컴파일한 동명 선언의 USR 을 얻지 않는다")
+    func excludedDeclarationsDoNotBorrowUSRs() throws {
+        let conditional = try document(source: """
+            struct Api {
+                func load() { _ = URLRequest(url: URL(string: "https://api.example.com/real")!) }
+            }
+            #if STAGING
+            struct Beta {
+                func load() { _ = URLRequest(url: URL(string: "https://api.example.com/preview")!) }
+            }
+            #endif
+            """, Self.shared([("load()", 2, 10)]))
+        #expect(Self.usrs(conditional) == ["/real": "s:App-2", "/preview": nil])
+        #expect(conditional.facts.compactMap(\.symbol?.qualifiedName).sorted() == ["Api.load", "Beta.load"])
+        #expect(conditional.limitations == [
+            "missing-route-usrs: 1 route-call fact(s) lack indexed identities; 1 matched no indexed declaration",
+            "route-usrs-multi-module: 1 route-call fact(s) are inside declarations that several modules compile from the "
+                + "same source, so each carries only the first of their USRs; modules: [\"App\",\"AppDev\"]",
+        ])
+
+        let local = try document(source: """
+            struct Api {
+                func send(id: String) {}
+                func load() {
+                    func send() { _ = URLRequest(url: URL(string: "https://api.example.com/local")!) }
+                    send()
+                }
+            }
+            """, Self.shared([("send(id:)", 2, 10), ("load()", 3, 10)]))
+        #expect(Self.usrs(local) == ["/local": nil])
+        #expect(local.limitations == [
+            "missing-route-usrs: 1 route-call fact(s) lack indexed identities; 1 matched no indexed declaration",
+        ])
+    }
+
+    @Test("속성과 수식어가 앞줄에 있거나 이름을 백틱으로 감싸도 이름 토큰의 위치로 같은 선언을 찾는다")
+    func nameTokenPositionSkipsAttributesAndModifiers() throws {
+        let result = try document(source: """
+            struct Api {
+                @available(macOS 15, *)
+                @discardableResult
+                public static
+                func load() -> Bool { URLRequest(url: URL(string: "https://api.example.com/attributed")!) != nil }
+                private
+                func `repeat`() { _ = URLRequest(url: URL(string: "https://api.example.com/quoted")!) }
+                @MainActor
+                init?(id: String) { _ = URLRequest(url: URL(string: "https://api.example.com/created")!) }
+            }
+            """, Self.shared([("load()", 5, 10), ("repeat()", 7, 10), ("init(id:)", 9, 5)]))
+        #expect(Self.usrs(result) == ["/attributed": "s:App-5", "/quoted": "s:App-7", "/created": "s:App-9"])
+        #expect(result.limitations.count == 1)
+        #expect(result.limitations.first?.hasPrefix("route-usrs-multi-module: 3 ") == true)
     }
 
     @Test("레이블이 다른 후보만 있으면 기본 이름으로 물러나되 같은 선언의 모듈 중복만 푼다")
     func baseNameFallbackAcceptsModuleDuplicates() throws {
         let duplicated = try document { builder in
-            builder.symbol("s:b", name: "load(id:)", kind: .method, module: "Beta", line: 2)
-            builder.symbol("s:a", name: "load(id:)", kind: .method, module: "Alpha", line: 2)
+            builder.symbol("s:b", name: "load(id:)", kind: .method, module: "Beta", line: 2, column: 10)
+            builder.symbol("s:a", name: "load(id:)", kind: .method, module: "Alpha", line: 2, column: 10)
         }
         #expect(try symbol(duplicated)?.usr == "s:a")
         let overloads = try document { builder in
-            builder.symbol("s:b", name: "load(id:)", kind: .method, module: "Beta", line: 2)
-            builder.symbol("s:a", name: "load(name:)", kind: .method, module: "Alpha", line: 2)
+            builder.symbol("s:b", name: "load(id:)", kind: .method, module: "Beta", line: 2, column: 10)
+            builder.symbol("s:a", name: "load(name:)", kind: .method, module: "Alpha", line: 2, column: 10)
         }
         #expect(try symbol(overloads)?.usr == nil)
     }
@@ -107,7 +188,9 @@ struct RouteSymbolMatchTests {
         builder.symbol("s:App", name: "install()", kind: .method, module: "App", line: 2)
         builder.symbol("s:AppDev", name: "install()", kind: .method, module: "AppDev", line: 2)
         let location = SourceLocation(path: Self.path, line: 2, column: 1)
-        let declaration = EnclosingDeclaration(name: "install", indexName: "install()", qualifiedName: "P.install", line: 2)
+        let declaration = EnclosingDeclaration(
+            name: "install", indexName: "install()", qualifiedName: "P.install", line: 2, nameLocation: location
+        )
         let resolver = BridgeSymbolResolver(snapshot: builder.build(), freshPaths: [Self.path])
         let fact = BridgeFact(kind: .methodHandle, target: .flutter, channel: "c", method: "m", location: location)
         #expect(resolver.resolve([ScannedBridgeFact(fact: fact, declaration: declaration)]).first?.symbol?.usr == nil)
