@@ -1654,10 +1654,11 @@ proves its String-backed enum type, including safe project type aliases. Missing
 initializer surfaces, inherited/memberwise possibilities, initializers the call cannot reach
 (`private` ones called from outside the type, those of another file's `private` type), a called name
 that does not resolve to one type where the call is (only that type's initializers count, not those of
-a same-named `Other.Endpoint`; a name hidden by a local `typealias`, type, value or parameter, or a
-nested type declared inside `#if` beside an outer type of the same name, does not resolve), a
-`.init(…)` whose type the context does not write (it is read from a function's result type or a
-binding's annotation only), a type's own initializers that are all conditional, marked with an
+a same-named `Other.Endpoint`; a name hidden where the call is by a local `typealias`, type, value,
+parameter or function, or a nested type declared inside `#if` beside an outer type of the same name,
+does not resolve), a `.init(…)` whose type the context does not write (it is read from a function's
+result type or a binding's annotation only, and not from an optional one such as `Other.Endpoint?`),
+a type's own initializers that are all conditional, marked with an
 attribute such as `@available`, `async` or generically constrained beside one a protocol extension adds
 or a supertype that cannot be read, and generic/local shadows stay dynamic.
 
