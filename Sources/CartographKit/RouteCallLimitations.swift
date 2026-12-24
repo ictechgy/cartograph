@@ -1,0 +1,126 @@
+import CartographCore
+import CartographSyntax
+import Foundation
+
+/// `routes` 문서의 `limitations` 문구를 만든다.
+///
+/// 호출 측 접두사는 계약의 닫힌 목록에서만 고른다 — 모르는 접두사는 소비자가 공백으로 읽지 않아, 알린 것이
+/// 아무 효과도 없게 된다. 판정을 바꾸지 않아야 하는 정보성 문구만 일부러 목록 밖 접두사를 쓴다.
+struct RouteCallLimitations {
+    let facts: [RouteCallFact]
+    let counts: RouteCallScanCounts
+    let callsByWrapper: [Int: Int]
+    let scanner: HTTPRouteCallScanner
+    let unreadable: Int
+    let hasIndex: Bool
+    let projectPath: String
+
+    func messages() -> [String] {
+        coverageMessages() + suffixMessages() + libraryMessages() + wrapperMessages() + identityMessages()
+    }
+
+    private func coverageMessages() -> [String] {
+        var result: [String] = []
+        if unreadable > 0 {
+            result.append("route-call-coverage: \(unreadable) Swift source(s) could not be read; their HTTP calls are absent")
+        }
+        if !counts.unreadableSinkSites.isEmpty {
+            result.append("route-call-coverage: \(counts.unreadableSinks) direct request sink(s) build a URL that could not "
+                + "be read statically, so they were not emitted" + sites(counts.unreadableSinkSites))
+        }
+        if counts.unmodelledRouters > 0 {
+            result.append("route-call-coverage: \(counts.unmodelledRouters) router type(s) (Moya TargetType or Alamofire "
+                + "URLRequestConvertible) have no readable path member or request builder, so their cases were not emitted")
+        }
+        let unmodelled = counts.unmodelledClientImports
+        if !unmodelled.isEmpty {
+            result.append("route-call-coverage: \(unmodelled.values.reduce(0, +)) import(s) of HTTP client libraries that "
+                + "routes does not model (\(unmodelled.keys.sorted().joined(separator: ", "))); requests made through them are absent")
+        }
+        if !counts.unprovenReceiverSites.isEmpty {
+            result.append("route-call-coverage: \(counts.unprovenReceiverCalls) call(s) match a declared wrapper function's "
+                + "name and labels but their receiver type could not be proven, so they were not emitted"
+                + sites(counts.unprovenReceiverSites))
+        }
+        return result
+    }
+
+    private func suffixMessages() -> [String] {
+        var result: [String] = []
+        if !counts.wrapperSuffixUnresolvedSites.isEmpty {
+            result.append("http-wrapper-unresolved: \(counts.wrapperSuffixUnresolved) call(s) had unresolved configured "
+                + "suffix segments" + details(counts.wrapperSuffixUnresolvedSites))
+        }
+        return result
+    }
+
+    private func libraryMessages() -> [String] {
+        var result: [String] = []
+        if counts.urlRewriters > 0 {
+            result.append("url-rewrite-interceptors: \(counts.urlRewriters) custom Moya endpoint mapping(s) or Alamofire "
+                + "request adapter(s) rewrite request URLs, so the emitted paths may differ from the paths sent")
+        }
+        if counts.generatedClientImports > 0 {
+            result.append("generated-client-unscanned: \(counts.generatedClientImports) Swift source(s) import an OpenAPI "
+                + "generated-client runtime; requests made through generated clients are not emitted")
+        }
+        let ambiguous = facts.count { $0.limitation == HTTPRouteComposer.ambiguousBaseJoin }
+        if ambiguous > 0 {
+            result.append("ambiguous-base-join: \(ambiguous) route call(s) append a relative path to a base URL that could "
+                + "not be resolved statically")
+        }
+        return result
+    }
+
+    private func wrapperMessages() -> [String] {
+        var result: [String] = []
+        if !counts.undeclaredWrapperSites.isEmpty {
+            result.append("http-wrapper-undeclared: \(counts.undeclaredWrapperSinks) request sink(s) pass a function "
+                + "parameter through as the path; declare the enclosing function in http-wrappers to resolve its callers"
+                + sites(counts.undeclaredWrapperSites))
+        }
+        let unresolved = scanner.wrappers.enumerated().filter { index, wrapper in
+            !scanner.surface.declares(wrapper) || (callsByWrapper[index] ?? 0) == 0
+        }.map { $0.element.displayName }
+        if !unresolved.isEmpty {
+            result.append("http-wrapper-unresolved: \(unresolved.count) declared wrapper(s) matched no declaration or no "
+                + "call in the scanned sources: \(unresolved.joined(separator: ", "))")
+        }
+        return result
+    }
+
+    private func identityMessages() -> [String] {
+        let missing = facts.count { $0.symbol?.usr == nil }
+        guard missing > 0 else { return [] }
+        return ["missing-route-usrs: \(missing) route-call fact(s) lack indexed identities"
+            + (hasIndex ? "" : "; no index store was found, so only qualified names are available")]
+    }
+
+    // MARK: 자리 목록
+
+    /// 문제가 된 이름들과 자리 목록.
+    private func details(_ sites: [RouteCallSite], names: String = "arguments") -> String {
+        DiagnosticPathList.suffix(names, sites.flatMap(\.names)) + self.sites(sites)
+    }
+
+    /// `; sites: ["Sources/App/Client.swift:42 Client.send(path:)", …]`. 경로·줄 순이다.
+    ///
+    /// 프로젝트 상대 경로와 선언 이름만 싣는다. 값 흐름 재스캔은 같은 파일을 실제 경로로 적으므로 기준 경로의
+    /// 여러 표기를 모두 대조한다. 프로젝트 밖으로 풀리는 자리는 경로 없이 선언 이름만 남긴다.
+    private func sites(_ sites: [RouteCallSite]) -> String {
+        var resolver = AnalysisLimitationCollector.PathResolver(canonicalize: { $0 }, projectPath: projectPath)
+        var seen: Set<String> = []
+        let texts = sites.map { site in
+            (path: site.location.path.isEmpty ? "" : resolver.relativeDiagnosticPath(site.location.path) ?? "", site: site)
+        }.sorted { lhs, rhs in
+            if lhs.path != rhs.path { return lhs.path < rhs.path }
+            if lhs.site.location.line != rhs.site.location.line { return lhs.site.location.line < rhs.site.location.line }
+            return (lhs.site.declaration ?? "") < (rhs.site.declaration ?? "")
+        }.compactMap { path, site -> String? in
+            let place = path.isEmpty ? nil : "\(path):\(site.location.line)"
+            let text = [place, site.declaration].compactMap(\.self).joined(separator: " ")
+            return text.isEmpty || !seen.insert(text).inserted ? nil : text
+        }
+        return DiagnosticPathList.suffix("sites", ordered: texts)
+    }
+}

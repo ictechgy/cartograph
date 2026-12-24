@@ -15,42 +15,6 @@ public struct ScannedRouteCall: Hashable, Sendable {
     }
 }
 
-/// 사실로 만들지 못해 세기만 한 것. 문서의 호출 측 한계가 된다.
-public struct RouteCallScanCounts: Hashable, Sendable {
-    /// 함수 매개변수를 경로로 그대로 흘려보내는 싱크(선언되지 않은 래퍼로 보이는 것).
-    public var undeclaredWrapperSinks = 0
-    /// 요청 URL 식을 읽지 못한 직접 싱크.
-    public var unreadableSinks = 0
-    /// 선언된 래퍼 함수와 이름·레이블이 맞지만 수신자 타입을 증명하지 못한 호출.
-    public var unprovenReceiverCalls = 0
-    /// 호출은 사실로 냈지만 구성된 v2 suffix segment를 정적으로 적용하지 못한 수.
-    public var wrapperSuffixUnresolved = 0
-    /// 요청 조립을 읽지 못한 Alamofire 라우터(`URLRequestConvertible`)와 경로 멤버가 없는 Moya 타겟 수.
-    public var unmodelledRouters = 0
-    /// 요청 URL 을 바꾸는 Moya `endpointClosure` 매핑과 Alamofire 요청 어댑터 수.
-    public var urlRewriters = 0
-    /// 요청을 읽지 않는 HTTP 클라이언트 모듈 → 그 모듈의 import 문 수(파일마다 하나).
-    public var unmodelledClientImports: [String: Int] = [:]
-    /// OpenAPI 생성 클라이언트 런타임을 import 한 소스 수.
-    public var generatedClientImports = 0
-
-    public init() {}
-
-    /// 파일별 계수를 문서 단위로 합친다.
-    public static func + (lhs: Self, rhs: Self) -> Self {
-        var result = lhs
-        result.undeclaredWrapperSinks += rhs.undeclaredWrapperSinks
-        result.unreadableSinks += rhs.unreadableSinks
-        result.unprovenReceiverCalls += rhs.unprovenReceiverCalls
-        result.wrapperSuffixUnresolved += rhs.wrapperSuffixUnresolved
-        result.unmodelledRouters += rhs.unmodelledRouters
-        result.urlRewriters += rhs.urlRewriters
-        result.unmodelledClientImports.merge(rhs.unmodelledClientImports, uniquingKeysWith: +)
-        result.generatedClientImports += rhs.generatedClientImports
-        return result
-    }
-}
-
 /// 파일 하나를 훑은 결과.
 public struct RouteCallScanResult: Hashable, Sendable {
     public let calls: [ScannedRouteCall]

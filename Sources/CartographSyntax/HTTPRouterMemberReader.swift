@@ -188,11 +188,6 @@ extension HTTPRouteCallCollector {
         }
         return false
     }
-
-    private func location(of node: some SyntaxProtocol) -> CartographCore.SourceLocation {
-        let resolved = converter.location(for: node.positionAfterSkippingLeadingTrivia)
-        return CartographCore.SourceLocation(path: path, line: resolved.line, column: resolved.column)
-    }
 }
 
 /// 라우터 멤버 본문의 모양 판정. 상태가 없다.

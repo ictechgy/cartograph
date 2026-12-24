@@ -67,6 +67,11 @@ public struct EnclosingDeclaration: Hashable, Sendable {
         self.start = start
         self.end = end
     }
+
+    /// 소유 타입과 인자 레이블을 모두 적은 표기(`Client.send(path:)`).
+    var labelledName: String {
+        qualifiedName.hasSuffix(name) ? String(qualifiedName.dropLast(name.count)) + indexName : qualifiedName
+    }
 }
 
 /// 파일 하나를 훑은 결과. 사실과, 사실로 만들지 못해 세기만 한 것.

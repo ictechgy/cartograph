@@ -394,7 +394,8 @@ struct RouteCallsTests {
             .routeCalls(wrappersPath: "/w/model.json")
         #expect(document.facts.count == 1)
         #expect(try #require(document.facts.first).dynamic)
-        #expect(document.limitations.contains("http-wrapper-unresolved: 1 call(s) had unresolved configured suffix segments"))
+        #expect(document.limitations.contains("http-wrapper-unresolved: 1 call(s) had unresolved configured suffix segments"
+            + "; sites: [\"Sources/Client.swift:3 Client.load()\"]"))
     }
 
     @Test("적용하지 못한 v2 suffix 호출은 dynamic 사실과 기존 unresolved 한계를 함께 남긴다")
@@ -423,6 +424,7 @@ struct RouteCallsTests {
         #expect(fact.channelPrefix == "/v1/items")
         #expect(result.limitations.contains(
             "http-wrapper-unresolved: 1 call(s) had unresolved configured suffix segments"
+                + "; sites: [\"Sources/Client.swift:4 Client.load(segments:)\"]"
         ))
     }
 

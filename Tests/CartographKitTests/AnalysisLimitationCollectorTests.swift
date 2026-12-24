@@ -90,7 +90,7 @@ struct AnalysisLimitationCollectorTests {
                 symbolGraph: nil, emptyIndexCounts: nil)
             let warning = try #require(result.first { $0.hasPrefix("unindexed-sources: 2 of 2") })
             #expect(warning.hasSuffix("; paths: [\"A.swift\"]; omitted-paths: 1"))
-            #expect(warning.utf8.count < AnalysisLimitationCollector.maximumDiagnosticPathBytes)
+            #expect(warning.utf8.count < DiagnosticPathList.maximumBytes)
             #expect(!warning.contains("\u{202E}"))
         }
     }

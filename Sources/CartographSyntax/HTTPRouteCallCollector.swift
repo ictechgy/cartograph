@@ -225,7 +225,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
             }
         }
         if let defaultPathMatch { return defaultPathMatch }
-        if isUnproven { counts.unprovenReceiverCalls += 1 }
+        if isUnproven { counts.unprovenReceiverSites.append(site(of: node)) }
         return nil
     }
 
@@ -346,7 +346,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
             HTTPWrapperCallArgument(label: $0.label, value: argumentValue($0.expression, context: context))
         })
         guard let pathIndex = HTTPWrapperBinding.argumentIndex(for: declaration.pathArg, labels: arguments.map(\.label)) else {
-            if !declaration.pathSuffix.isEmpty { counts.wrapperSuffixUnresolved += 1 }
+            if !declaration.pathSuffix.isEmpty { counts.wrapperSuffixUnresolvedSites.append(site(of: node)) }
             emit(.init(template: nil, pathAnchor: declaration.pathAnchor), method: method, source: nil,
                  service: declaration.service, node: node)
             callsByWrapper[index, default: 0] += 1
@@ -368,7 +368,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         let resolution = HTTPWrapperSuffixComposer.append(suffix, to: baseResolution)
         if suffix == .dynamic
             || (!declaration.pathSuffix.isEmpty && resolution.isDynamic) {
-            counts.wrapperSuffixUnresolved += 1
+            counts.wrapperSuffixUnresolvedSites.append(site(of: node))
         }
         emit(resolution, method: method, source: pathExpression, service: declaration.service, node: node)
         callsByWrapper[index, default: 0] += 1
@@ -542,7 +542,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         guard recordPassThrough(url.parts, node: node) == .none else { return }
         guard url.parts.contains(where: \.isMeaningfulLiteral),
               let resolution = HTTPRouteURLResolver.resolve(url.parts.map(\.part), join: url.join) else {
-            counts.unreadableSinks += 1
+            counts.unreadableSinkSites.append(site(of: node))
             return
         }
         emit(resolution, method: method, source: source, service: nil, node: node)
@@ -876,7 +876,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         }.first
         if let nextLiteral, !nextLiteral.hasPrefix("?"), !nextLiteral.hasPrefix("#") { return .none }
         let outcome = passThrough(expression, node: node)
-        if outcome == .undeclared { counts.undeclaredWrapperSinks += 1 }
+        if outcome == .undeclared { counts.undeclaredWrapperSites.append(site(of: node)) }
         return outcome
     }
 
@@ -887,8 +887,8 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     func recordOpaque(_ expression: ExprSyntax, node: FunctionCallExprSyntax) {
         switch passThrough(expression, node: node) {
         case .none where takesDeclaredDescriptor(node): break
-        case .none: counts.unreadableSinks += 1
-        case .undeclared: counts.undeclaredWrapperSinks += 1
+        case .none: counts.unreadableSinkSites.append(site(of: node))
+        case .undeclared: counts.undeclaredWrapperSites.append(site(of: node))
         case .covered: break
         }
     }
@@ -908,13 +908,21 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
 
     // MARK: 내보내기
 
-    func emit(_ resolution: HTTPRouteResolution, method: String?, source: ExprSyntax?, service: String?, node: FunctionCallExprSyntax) {
+    /// 한계로 셀 자리. 이름은 래퍼로 선언할 때 필요한 소유 타입과 레이블까지 적는다.
+    func site(of node: some SyntaxProtocol, names: [String] = []) -> RouteCallSite {
+        RouteCallSite(location: location(of: node), declaration: declarations.last?.labelledName, names: names)
+    }
+
+    func location(of node: some SyntaxProtocol) -> CartographCore.SourceLocation {
         let start = converter.location(for: node.positionAfterSkippingLeadingTrivia)
+        return CartographCore.SourceLocation(path: path, line: start.line, column: start.column)
+    }
+
+    func emit(_ resolution: HTTPRouteResolution, method: String?, source: ExprSyntax?, service: String?, node: FunctionCallExprSyntax) {
         let fact = RouteCallFact(
             resolution: resolution, method: method,
             dynamicText: resolution.isDynamic ? source.flatMap(HTTPSyntax.sanitizedText) : nil,
-            service: service, isTestSource: isTestSource,
-            location: CartographCore.SourceLocation(path: path, line: start.line, column: start.column)
+            service: service, isTestSource: isTestSource, location: location(of: node)
         )
         calls.append(ScannedRouteCall(fact: fact, declaration: declarations.last))
     }

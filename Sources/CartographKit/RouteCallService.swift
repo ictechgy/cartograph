@@ -45,9 +45,10 @@ extension CartographService {
         }
         // 따라가지 않은 루트 밖 링크는 닫힌 목록 밖 접두사로 일부러 싣는다. 분석 대상 저장소가 심은 링크로
         // `route-decl-without-call` 의 심각도를 낮추게 두지 않고, 읽지 않은 소스가 있다는 사실만 전한다.
-        let limitations = routeLimitations(
-            facts: facts, pass: pass, scanner: scanner, unreadable: unreadable, hasIndex: snapshot != nil
-        ) + externalDirectoryLinkLimitations(inventory)
+        let limitations = RouteCallLimitations(
+            facts: facts, counts: pass.counts, callsByWrapper: pass.callsByWrapper, scanner: scanner,
+            unreadable: unreadable, hasIndex: snapshot != nil, projectPath: projectPath
+        ).messages() + externalDirectoryLinkLimitations(inventory)
         return RouteCallsDocument(
             tool: .init(name: Cartograph.toolName, version: Cartograph.version),
             generatedAt: Self.bridgeTimestamp(generatedAt), project: project, facts: facts,
@@ -188,71 +189,5 @@ extension CartographService {
             pathFilter: configuration.pathFilter).load(snapshot: snapshot, sourceSnapshot: sourceCache)
         let resolved = ValueFlowBridgeConstants().resolve(in: ValueFlowAnalyzer().analyze(loaded.program))
         return resolved.isEmpty ? nil : resolved
-    }
-
-    // MARK: - 한계
-
-    /// 이 문서가 보지 못한 것. 호출 측 접두사는 계약의 닫힌 목록에서만 쓴다 — 모르는 접두사는
-    /// 소비자가 공백으로 읽지 않아, 알린 것이 아무 효과도 없게 된다.
-    private func routeLimitations(
-        facts: [RouteCallFact], pass: RoutePass, scanner: HTTPRouteCallScanner, unreadable: Int, hasIndex: Bool
-    ) -> [String] {
-        var result: [String] = []
-        let counts = pass.counts
-        if unreadable > 0 {
-            result.append("route-call-coverage: \(unreadable) Swift source(s) could not be read; their HTTP calls are absent")
-        }
-        if counts.unreadableSinks > 0 {
-            result.append("route-call-coverage: \(counts.unreadableSinks) direct request sink(s) build a URL that could not "
-                + "be read statically, so they were not emitted")
-        }
-        if counts.unmodelledRouters > 0 {
-            result.append("route-call-coverage: \(counts.unmodelledRouters) router type(s) (Moya TargetType or Alamofire "
-                + "URLRequestConvertible) have no readable path member or request builder, so their cases were not emitted")
-        }
-        let unmodelled = counts.unmodelledClientImports
-        if !unmodelled.isEmpty {
-            result.append("route-call-coverage: \(unmodelled.values.reduce(0, +)) import(s) of HTTP client libraries that "
-                + "routes does not model (\(unmodelled.keys.sorted().joined(separator: ", "))); requests made through them are absent")
-        }
-        if counts.unprovenReceiverCalls > 0 {
-            result.append("route-call-coverage: \(counts.unprovenReceiverCalls) call(s) match a declared wrapper function's "
-                + "name and labels but their receiver type could not be proven, so they were not emitted")
-        }
-        if counts.wrapperSuffixUnresolved > 0 {
-            result.append(
-                "http-wrapper-unresolved: \(counts.wrapperSuffixUnresolved) call(s) had unresolved configured suffix segments"
-            )
-        }
-        if counts.urlRewriters > 0 {
-            result.append("url-rewrite-interceptors: \(counts.urlRewriters) custom Moya endpoint mapping(s) or Alamofire "
-                + "request adapter(s) rewrite request URLs, so the emitted paths may differ from the paths sent")
-        }
-        if counts.generatedClientImports > 0 {
-            result.append("generated-client-unscanned: \(counts.generatedClientImports) Swift source(s) import an OpenAPI "
-                + "generated-client runtime; requests made through generated clients are not emitted")
-        }
-        let ambiguous = facts.count { $0.limitation == HTTPRouteComposer.ambiguousBaseJoin }
-        if ambiguous > 0 {
-            result.append("ambiguous-base-join: \(ambiguous) route call(s) append a relative path to a base URL that could "
-                + "not be resolved statically")
-        }
-        if counts.undeclaredWrapperSinks > 0 {
-            result.append("http-wrapper-undeclared: \(counts.undeclaredWrapperSinks) request sink(s) pass a function "
-                + "parameter through as the path; declare the enclosing function in http-wrappers to resolve its callers")
-        }
-        let unresolved = scanner.wrappers.enumerated().filter { index, wrapper in
-            !scanner.surface.declares(wrapper) || (pass.callsByWrapper[index] ?? 0) == 0
-        }.map { $0.element.displayName }
-        if !unresolved.isEmpty {
-            result.append("http-wrapper-unresolved: \(unresolved.count) declared wrapper(s) matched no declaration or no "
-                + "call in the scanned sources: \(unresolved.joined(separator: ", "))")
-        }
-        let missing = facts.count { $0.symbol?.usr == nil }
-        if missing > 0 {
-            result.append("missing-route-usrs: \(missing) route-call fact(s) lack indexed identities"
-                + (hasIndex ? "" : "; no index store was found, so only qualified names are available"))
-        }
-        return result
     }
 }

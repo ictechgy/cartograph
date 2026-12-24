@@ -3,7 +3,7 @@ import CartographCore
 /// 문서 단위로 모은 라우터 표에서 case 별 route-call 을 만든 결과.
 public struct RouterRouteCalls: Hashable, Sendable {
     public let calls: [ScannedRouteCall]
-    /// 사실로 만들지 못한 라우터(`unmodelledRouters`)와 기술자 타입(`undeclaredWrapperSinks`).
+    /// 사실로 만들지 못한 라우터(`unmodelledRouters`)와 기술자 타입(`undeclaredWrapperSites`).
     public let counts: RouteCallScanCounts
 }
 
@@ -34,7 +34,10 @@ extension HTTPRouteCallScanner {
                 continue
             }
             if pathTable.isStoredWithoutValue {
-                counts.undeclaredWrapperSinks += 1
+                // 래퍼로 선언할 것은 경로를 저장 속성으로 받는 이 타입의 생성자다. 자리는 그 속성이다.
+                counts.undeclaredWrapperSites += pathTable.arms.prefix(1).map {
+                    RouteCallSite(location: $0.location, declaration: chain)
+                }
                 continue
             }
             let recipe = kind == .alamofire ? index.recipe(of: chain) : nil
