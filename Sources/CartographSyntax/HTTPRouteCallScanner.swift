@@ -1013,6 +1013,12 @@ enum HTTPSyntax {
         return prefix + [SyntaxIdentifiers.unescaped(member.declName.baseName.text)]
     }
 
+    /// 대입의 왼쪽에 적은 대상들. `(_, (send, id)) = …` 처럼 겹친 튜플도 푼다.
+    static func assignmentTargets(of expression: ExprSyntax) -> [ExprSyntax] {
+        guard let tuple = expression.as(TupleExprSyntax.self) else { return [expression] }
+        return tuple.elements.flatMap { assignmentTargets(of: $0.expression) }
+    }
+
     static func isSelfReference(_ expression: ExprSyntax) -> Bool {
         let text = expression.as(DeclReferenceExprSyntax.self)?.baseName.text
         return text == "self" || text == "Self"

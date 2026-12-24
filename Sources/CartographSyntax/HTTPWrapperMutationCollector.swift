@@ -125,11 +125,7 @@ final class HTTPWrapperMutationCollector: SyntaxVisitor {
         let compound = node.operator.as(BinaryOperatorExprSyntax.self)?.operator.text
         if node.operator.is(AssignmentExprSyntax.self)
             || compound.map({ $0.hasSuffix("=") && !Self.comparisonOperators.contains($0) }) == true {
-            if let tuple = node.leftOperand.as(TupleExprSyntax.self) {
-                for element in tuple.elements { record(element.expression, at: Syntax(node)) }
-            } else {
-                record(node.leftOperand, at: Syntax(node))
-            }
+            for target in HTTPSyntax.assignmentTargets(of: node.leftOperand) { record(target, at: Syntax(node)) }
         }
         return .visitChildren
     }
@@ -223,18 +219,22 @@ private enum HTTPNameScope {
         let start: AbsolutePosition
         /// 적어 둔 타입이나 초기식이 만든 타입. 구문만으로 모르면 nil 이다.
         var type: [String]?
+        /// 초기식의 `Endpoint()` 에서 타입을 적은 이름. 같은 이름의 지역 함수나 변수일 수도 있다.
+        var constructor: DeclReferenceExprSyntax?
     }
 
     /// 지역 변수에 다른 값을 넣는 자리.
     struct Assignment {
         let values: [Value]
+        /// 어느 선언의 변수에 넣는지. `guard let` 은 같은 블록에서 이름을 다시 선언하므로 그 선언이 보이기 시작하는 자리로 가른다.
+        let target: AbsolutePosition
         let position: AbsolutePosition
         let end: AbsolutePosition
         /// 조건 없이 실행하는 문장이면 그 문장이 든 블록.
         let block: SyntaxIdentifier?
         /// 클로저나 지역 함수 안처럼 언제 실행할지 모르는 자리인지.
         let isDeferred: Bool
-        /// 이 뒤로는 실행했을 수 있다. 지역 함수는 선언하기 전에도 부르므로 블록의 처음이다.
+        /// 이 뒤로는 실행했을 수 있다. 지역 함수와 지역 계산 속성은 선언하기 전에도 실행하므로 블록의 처음이다.
         let earliest: AbsolutePosition
         /// 감싸는 `#if` 가지들. 그 밖에서는 대입 하나하나가 아니라 가지를 고른 결과를 `#if` 자리의 대입으로 본다.
         let branches: [ClosedRange<AbsolutePosition>]
@@ -285,10 +285,11 @@ private enum HTTPNameScope {
     private static func declarations(of name: String, in statement: CodeBlockItemSyntax) -> [Declaration] {
         if let variable = statement.item.as(VariableDeclSyntax.self) {
             return variable.bindings.filter { binds(name, in: $0.pattern) }.map {
+                let (type, constructor) = type(of: $0)
                 // `didSet` 같은 자기 접근자에서는 이미 보인다.
-                Declaration(
+                return Declaration(
                     values: values(of: $0.initializer?.value, as: name), start: $0.accessorBlock?.position ?? $0.endPosition,
-                    type: type(of: $0)
+                    type: type, constructor: constructor
                 )
             }
         }
@@ -296,11 +297,13 @@ private enum HTTPNameScope {
         return declarations(of: name, in: conditions).reversed().map { Declaration(values: $0.values, start: statement.endPosition) }
     }
 
-    private static func type(of binding: PatternBindingSyntax) -> [String]? {
-        if let annotation = binding.typeAnnotation { return HTTPSyntax.typeComponents(annotation.type) }
+    private static func type(of binding: PatternBindingSyntax) -> (name: [String]?, constructor: DeclReferenceExprSyntax?) {
+        if let annotation = binding.typeAnnotation { return (HTTPSyntax.typeComponents(annotation.type), nil) }
         guard let call = binding.initializer.map({ HTTPSyntax.unwrapped($0.value) })?.as(FunctionCallExprSyntax.self),
-              let name = HTTPSyntax.dottedName(call.calledExpression) else { return nil }
-        return name.last == "init" ? name.dropLast() : name
+              let name = HTTPSyntax.dottedName(call.calledExpression) else { return (nil, nil) }
+        var root = call.calledExpression
+        while let base = root.as(MemberAccessExprSyntax.self)?.base { root = base }
+        return (name.last == "init" ? name.dropLast() : name, root.as(DeclReferenceExprSyntax.self))
     }
 
     /// 매개변수·캡처·조건 바인딩·반복 변수·`case let` 으로 이름을 새로 들이는 구문이 묶은 것.
@@ -411,29 +414,34 @@ private enum HTTPNameScope {
         return [.other]
     }
 
-    /// `scope` 가 묶은 이름에 다른 값을 넣는 자리들. 끝난 순서다.
-    static func assignments(of name: String, in scope: Syntax) -> [Assignment] {
+    /// `scope` 가 묶은 이름에 다른 값을 넣는 자리들. 끝난 순서다. `declared` 는 `scope` 가 블록일 때 거기서 묶은 자리들이다.
+    static func assignments(of name: String, in scope: Syntax, declared: [Declaration]) -> [Assignment] {
         let collector = LocalAssignmentCollector(name: name)
         collector.walk(scope)
         var conditionals: Set<CodeBlockItemSyntax> = []
         let direct = collector.assignments.compactMap { node, value in
-            assignment(of: values(of: value, as: name), to: name, at: node, in: scope, conditionals: &conditionals)
+            assignment(of: values(of: value, as: name), to: name, at: node, in: scope, declared: declared, conditionals: &conditionals)
         }
         // 바깥 `#if` 는 안쪽 것을 만들 때 이미 모았다.
         let selected = conditionals.compactMap { statement in
             statement.item.as(IfConfigDeclSyntax.self).flatMap {
-                assignment(of: values(after: $0, statement), to: name, at: Syntax(statement), in: scope, conditionals: &conditionals)
+                assignment(
+                    of: values(after: $0, statement), to: name, at: Syntax(statement), in: scope, declared: declared,
+                    conditionals: &conditionals
+                )
             }
         }
         return (direct + selected).sorted { $0.end < $1.end }
     }
 
-    /// 안쪽에서 다시 선언한 같은 이름에 넣는 것이면 nil 이다.
+    /// `scope` 가 아니라 더 안쪽이나 바깥에서 묶은 같은 이름에 넣는 것이면 nil 이다.
     private static func assignment(
-        of values: [Value], to name: String, at node: Syntax, in scope: Syntax, conditionals: inout Set<CodeBlockItemSyntax>
+        of values: [Value], to name: String, at node: Syntax, in scope: Syntax, declared: [Declaration],
+        conditionals: inout Set<CodeBlockItemSyntax>
     ) -> Assignment? {
         var current = node
         var isDeferred = false
+        var isHoisted = false
         var earliest = node.endPosition
         var branches: [ClosedRange<AbsolutePosition>] = []
         var enclosing: [CodeBlockItemSyntax] = []
@@ -441,7 +449,8 @@ private enum HTTPNameScope {
             let isRedeclared = !declarations(of: name, in: parent, reachedFrom: current, at: node.position).isEmpty
             if isRedeclared || HTTPSyntax.typeName(of: parent) != nil { return nil }
             isDeferred = isDeferred || defers(parent, reachedFrom: current)
-            if parent.is(FunctionDeclSyntax.self) { earliest = scope.position }
+            isHoisted = isHoisted || hoists(parent)
+            if hoists(parent) { earliest = scope.position }
             if parent.is(CodeBlockItemListSyntax.self), let clause = parent.parent?.as(IfConfigClauseSyntax.self),
                let statement = clause.parent?.parent?.parent?.as(CodeBlockItemSyntax.self) {
                 branches.append(parent.position...parent.endPosition)
@@ -449,9 +458,13 @@ private enum HTTPNameScope {
             }
             current = parent
         }
+        let target = scope.is(CodeBlockItemListSyntax.self)
+            ? visible(declared, at: node.position).first ?? (isHoisted ? declared.first : nil)
+            : introducedDeclarations(of: name, in: scope, reachedFrom: current).first
+        guard let target else { return nil }
         conditionals.formUnion(enclosing)
         return Assignment(
-            values: values, position: node.position, end: node.endPosition,
+            values: values, target: target.start, position: node.position, end: node.endPosition,
             block: (node.as(CodeBlockItemSyntax.self) ?? node.parent?.as(CodeBlockItemSyntax.self))?.parent?.id,
             isDeferred: isDeferred, earliest: earliest, branches: branches
         )
@@ -463,6 +476,10 @@ private enum HTTPNameScope {
             || syntax.as(ClosureExprSyntax.self)?.statements.id == child.id
             || syntax.as(VariableDeclSyntax.self)?.modifiers.contains { $0.name.tokenKind == .keyword(.lazy) } == true
     }
+
+    /// 선언한 자리보다 먼저 실행할 수 있고 바깥 블록이 뒤에 선언한 변수까지 보는 구문인지. 지역 함수와, 지역 함수를 거쳐
+    /// 읽는 지역 계산 속성이 그렇다.
+    static func hoists(_ syntax: Syntax) -> Bool { syntax.is(FunctionDeclSyntax.self) || syntax.is(AccessorBlockSyntax.self) }
 
     private static func binds(_ name: String, in syntax: some SyntaxProtocol) -> Bool {
         let finder = PatternNameFinder(name: name)
@@ -482,7 +499,8 @@ struct HTTPFunctionNameScope {
     private struct Lookup {
         let declaration: HTTPNameScope.Declaration
         let scope: Syntax
-        /// 지나온 블록들. `horizon` 은 거기까지 올라왔을 때, 쓰기 전에 실행했을 수 있는 문장의 끝이다.
+        /// 앞선 문장을 반드시 실행하고 온 블록들. 지역 함수와 지역 계산 속성은 선언하기 전에도 실행하므로 그 바깥 블록은 들지 않는다.
+        /// `horizon` 은 거기까지 올라왔을 때, 쓰기 전에 실행했을 수 있는 문장의 끝이다.
         let blocks: [(id: SyntaxIdentifier, horizon: AbsolutePosition)]
         let horizon: AbsolutePosition
     }
@@ -534,8 +552,7 @@ struct HTTPFunctionNameScope {
         of name: String, _ lookup: Lookup, at position: AbsolutePosition
     ) -> [[HTTPNameScope.Value]] {
         let assignments = assignments(of: name, in: lookup.scope).filter { assignment in
-            (assignment.isDeferred || assignment.position >= lookup.declaration.start)
-                && assignment.branches.allSatisfy { $0.contains(position) }
+            assignment.target == lookup.declaration.start && assignment.branches.allSatisfy { $0.contains(position) }
         }
         // 쓰기 전에 반드시 지나온 대입은 그 앞의 값을 지운다.
         for block in lookup.blocks {
@@ -550,11 +567,23 @@ struct HTTPFunctionNameScope {
         var current = reference.node
         var horizon = reference.position
         var blocks: [(id: SyntaxIdentifier, horizon: AbsolutePosition)] = []
+        var isHoisted = false
+        var later: Lookup?
         while let parent = current.parent, HTTPSyntax.typeName(of: parent) == nil {
-            if parent.is(CodeBlockItemListSyntax.self) { blocks.append((parent.id, horizon)) }
-            if let declaration = declarations(of: name, in: parent, reachedFrom: current, at: reference.position).first {
+            let list = parent.as(CodeBlockItemListSyntax.self)
+            if list != nil, !isHoisted { blocks.append((parent.id, horizon)) }
+            let declared = list.map { declarations(of: name, in: $0) } ?? []
+            let visible = list == nil
+                ? HTTPNameScope.declarations(of: name, in: parent, reachedFrom: current, at: reference.position)
+                : HTTPNameScope.visible(declared, at: reference.position)
+            if let declaration = visible.first {
                 return Lookup(declaration: declaration, scope: parent, blocks: blocks, horizon: horizon)
             }
+            // 앞에서 선언한 이름이 어디에도 없을 때만 뒤에 선언한 것을 가리킨다.
+            if isHoisted, later == nil, let declaration = declared.first {
+                later = Lookup(declaration: declaration, scope: parent, blocks: blocks, horizon: horizon)
+            }
+            isHoisted = isHoisted || HTTPNameScope.hoists(parent)
             if HTTPNameScope.defers(parent, reachedFrom: current) {
                 horizon = AbsolutePosition(utf8Offset: .max)
             } else if parent.is(ForStmtSyntax.self) || parent.is(WhileStmtSyntax.self) || parent.is(RepeatStmtSyntax.self) {
@@ -562,7 +591,7 @@ struct HTTPFunctionNameScope {
             }
             current = parent
         }
-        return nil
+        return later
     }
 
     /// 묶은 멤버의 수신자가 어느 타입인지. 지역 값이면 멤버를 읽은 자리에서 가장 가까운 선언이 알리는 타입만 믿는다.
@@ -571,31 +600,31 @@ struct HTTPFunctionNameScope {
             return HTTPSyntax.dottedName(base)
         }
         let name = SyntaxIdentifiers.unescaped(reference.baseName.text)
-        guard let lookup = nearestDeclaration(of: name, from: HTTPNameScope.Reference(base)) else { return [name] }
-        return lookup.declaration.type
+        guard let declaration = nearestDeclaration(of: name, from: HTTPNameScope.Reference(base))?.declaration else { return [name] }
+        if let constructor = declaration.constructor {
+            let callee = SyntaxIdentifiers.unescaped(constructor.baseName.text)
+            if nearestDeclaration(of: callee, from: HTTPNameScope.Reference(constructor)) != nil { return nil }
+        }
+        return declaration.type
     }
 
-    private mutating func declarations(
-        of name: String, in syntax: Syntax, reachedFrom child: Syntax, at position: AbsolutePosition
-    ) -> [HTTPNameScope.Declaration] {
-        guard let list = syntax.as(CodeBlockItemListSyntax.self) else {
-            return HTTPNameScope.declarations(of: name, in: syntax, reachedFrom: child, at: position)
-        }
+    private mutating func declarations(of name: String, in list: CodeBlockItemListSyntax) -> [HTTPNameScope.Declaration] {
         // 파일 최상위의 선언은 지역 이름이 아니라 모듈 함수 자신일 수 있다.
         guard DeclarationCollector.isInsideBody(list) else { return [] }
         let key = Key(scope: list.id, name: name)
-        if let known = knownDeclarations[key] { return HTTPNameScope.visible(known, at: position) }
+        if let known = knownDeclarations[key] { return known }
         scannedBlocks += 1
         let declarations = HTTPNameScope.callableDeclarations(of: name, in: list)
         knownDeclarations[key] = declarations
-        return HTTPNameScope.visible(declarations, at: position)
+        return declarations
     }
 
     private mutating func assignments(of name: String, in scope: Syntax) -> [HTTPNameScope.Assignment] {
         let key = Key(scope: scope.id, name: name)
         if let known = knownAssignments[key] { return known }
         scannedBlocks += 1
-        let assignments = HTTPNameScope.assignments(of: name, in: scope)
+        let declared = scope.as(CodeBlockItemListSyntax.self).map { declarations(of: name, in: $0) } ?? []
+        let assignments = HTTPNameScope.assignments(of: name, in: scope, declared: declared)
         knownAssignments[key] = assignments
         return assignments
     }
@@ -613,11 +642,8 @@ private final class LocalAssignmentCollector: SyntaxVisitor {
 
     override func visit(_ node: InfixOperatorExprSyntax) -> SyntaxVisitorContinueKind {
         if node.operator.is(AssignmentExprSyntax.self) {
-            if refers(node.leftOperand) {
-                assignments.append((Syntax(node), node.rightOperand))
-            } else if let tuple = node.leftOperand.as(TupleExprSyntax.self), tuple.elements.contains(where: { refers($0.expression) }) {
-                assignments.append((Syntax(node), nil))
-            }
+            let targets = HTTPSyntax.assignmentTargets(of: node.leftOperand)
+            if targets.contains(where: refers) { assignments.append((Syntax(node), targets.count == 1 ? node.rightOperand : nil)) }
         }
         return .visitChildren
     }

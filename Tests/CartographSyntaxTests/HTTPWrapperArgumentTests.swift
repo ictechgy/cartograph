@@ -379,6 +379,7 @@ struct HTTPWrapperArgumentTests {
             "if let e = Endpoint(pathKind: .items) { e.suffixes = [id] }",
             "guard let e = Endpoint(pathKind: .items) else { return }\ne.suffixes = [id]",
             "while let e = Endpoint(pathKind: .items) { e.suffixes = [id] }",
+            "let e = Endpoint(pathKind: .items)\n(_, (e.suffixes, _)) = (1, ([id], 2))",
             // 캡처 초기식과 기본 인자에서는 매개변수가 아직 보이지 않는다.
             "let e = Endpoint(pathKind: .items)\nrun { [done = { e.suffixes = [id] }()] (e: Item) in send(e) }",
             "let e = Endpoint(pathKind: .items)\nfunc change(e: Item = { e.suffixes = [id]; return e }()) {}",
