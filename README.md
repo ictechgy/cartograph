@@ -1657,7 +1657,8 @@ that does not resolve to one type where the call is (only that type's initialize
 a same-named `Other.Endpoint`; a name hidden where the call is by a local `typealias`, type, value,
 parameter or function, or a nested type declared inside `#if` beside an outer type of the same name,
 does not resolve), a `.init(…)` whose type the context does not write (it is read from a function's
-result type or a binding's annotation only, and not from an optional one such as `Other.Endpoint?`),
+result type or a binding's annotation only, and not from an optional one such as `Other.Endpoint?` or
+`Other?.Endpoint`),
 a type's own initializers that are all conditional, marked with an
 attribute such as `@available`, `async` or generically constrained beside one a protocol extension adds
 or a supertype that cannot be read, and generic/local shadows stay dynamic.

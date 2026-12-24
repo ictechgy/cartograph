@@ -284,13 +284,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   name the call writes is resolved where the call is, only that type's initializers decide, and the path stays
   `dynamic` when the name cannot be resolved to one type. That includes a name hidden where the call is by a
   local `typealias Endpoint = Other.Endpoint`, a local `struct Endpoint`, or a local value, parameter or
-  function called `Endpoint`, with or without backticks; a declaration in a block that has ended
-  (`do { let Endpoint = … }`, `if let`, `for`, `case let`) or a value declared after the call hides nothing. A
-  `.init(path: .users)` without a type is read from the type its context writes, the result type of the
-  function that returns it or the annotation of the binding it initializes, and no longer as the enclosing
-  type's own initializer; as an argument or inside a closure it stays `dynamic`, and so it does under
-  `Other.Endpoint?` or `Other.Endpoint!`, where the initializer may be one of `Optional` itself. Where
-  the call can reach it, the type's own
+  function called `Endpoint`, or a generic parameter of that name, with or without backticks; a declaration in
+  a block that has ended (`do { let Endpoint = … }`, `if let`, `for`, `case let`) or a value declared after the
+  call hides nothing, while a local function hides the name anywhere in its block, also when it is declared
+  inside `#if` below the call. A `.init(path: .users)` without a type is read from the type its context writes,
+  the result type of the function that returns it or the annotation of the binding it initializes, and no
+  longer as the enclosing type's own initializer; as an argument or inside a closure it stays `dynamic`, and so
+  it does under `Other.Endpoint?`, `Other.Endpoint!` or `Other?.Endpoint`, where the initializer may be one of
+  `Optional` itself. The name that context writes is looked up as a type, so a local function or value of the
+  same name in the body (`func Other() {}`) does not hide it. Where the call can reach it, the type's own
   initializer comes before a protocol extension's, unless every such initializer is inside `#if`, carries an
   attribute such as `@available`, is `async` or has a generic constraint (`where T == Int`,
   `extension Endpoint<Int>`): the call may not be able to use those, so the path stays `dynamic`. The same
