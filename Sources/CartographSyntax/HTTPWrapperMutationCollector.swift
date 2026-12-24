@@ -494,6 +494,14 @@ private enum HTTPNameScope {
     }
 }
 
+/// 타입 문맥에서 프로퍼티 이름이 가리키는 것.
+enum HTTPMemberReceiver: Equatable {
+    /// 감싸는 어느 타입도 그 이름을 선언하지 않았다.
+    case undeclared
+    /// 이름을 선언한 가장 안쪽 타입이 말하는 타입. 선언이 타입을 말하지 않거나 선언마다 다르면 nil 이다.
+    case declared(String?)
+}
+
 /// 값 이름을 쓴 자리에서 그 이름이 무엇으로 보이는지.
 enum HTTPLocalType: Equatable {
     /// 지역 선언이 없다. 감싸는 타입의 멤버이거나 모듈 값이다.

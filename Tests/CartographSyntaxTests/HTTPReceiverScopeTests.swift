@@ -31,6 +31,15 @@ struct HTTPReceiverScopeTests {
         return HTTPRouteCallScanner(wrappers: wrappers, surface: surface).scan(source: source, path: "/p/App.swift")
     }
 
+    /// 여러 파일의 표면을 합친 뒤 파일마다 훑은 사실의 채널. `routes` 가 프로젝트를 읽는 순서와 같다.
+    private static func channels(files: [String], wrappers: [HTTPWrapperDeclaration] = [wrapper]) -> [String] {
+        let paths = files.indices.map { "/p/File\($0).swift" }
+        var surface = HTTPDeclarationSurface()
+        for (source, path) in zip(files, paths) { surface.merge(HTTPRouteCallScanner.declarations(source: source, path: path)) }
+        let scanner = HTTPRouteCallScanner(wrappers: wrappers, surface: surface)
+        return zip(files, paths).flatMap { channels(scanner.scan(source: $0, path: $1)) }
+    }
+
     private static func channels(_ result: RouteCallScanResult) -> [String] {
         result.calls.map(\.fact).map { $0.channel ?? "dynamic" }
     }
@@ -188,5 +197,151 @@ struct HTTPReceiverScopeTests {
             }
             """, wrappers: [])
         #expect(Self.channels(result) == ["/typed", "/constructed"])
+    }
+
+    // MARK: 멤버와 모듈 값의 순서
+
+    @Test("다른 파일에 선언한 프로퍼티가 이 파일의 같은 이름 모듈 값보다 먼저다")
+    func memberDeclaredInAnotherFileComesBeforeTheModuleValue() {
+        let declarations = """
+            struct APIClient { func send(_ path: String) {} }
+            struct LocalBus { func send(_ topic: String) {} }
+            struct Screen { let client: LocalBus }
+            struct Good { let bus: APIClient }
+            """
+        let calls = """
+            let client = APIClient()
+            let bus = LocalBus()
+            extension Screen {
+                func load() {
+                    client.send("/bare")
+                    self.client.send("/explicit")
+                }
+            }
+            extension Good {
+                func load() {
+                    bus.send("/ok-bare")
+                    self.bus.send("/ok-explicit")
+                }
+            }
+            func free() {
+                client.send("/module-value")
+                bus.send("/module-bus")
+            }
+            struct Plain {
+                func load() {
+                    client.send("/inside-plain")
+                    self.client.send("/self-is-not-a-module-value")
+                }
+            }
+            """
+        // 어느 파일을 먼저 읽어도 같다.
+        #expect(Self.channels(files: [declarations, calls]) == ["/ok-bare", "/ok-explicit", "/module-value", "/inside-plain"])
+        #expect(Self.channels(files: [calls, declarations]) == ["/ok-bare", "/ok-explicit", "/module-value", "/inside-plain"])
+    }
+
+    @Test("적어 둔 타입이 초기식의 하위 클래스 생성자보다 먼저다")
+    func annotationWinsOverTheSubclassConstructor() {
+        let result = HTTPRouteCallScanner(wrappers: [Self.wrapper]).scan(source: """
+            class APIClient { func send(_ path: String) {} }
+            final class MyClient: APIClient {}
+            let client: APIClient = MyClient()
+            let narrowed = MyClient()
+            struct Screen {
+                let client: APIClient = MyClient()
+                func load() {
+                    client.send("/member")
+                    self.client.send("/self")
+                }
+            }
+            func free() { client.send("/module-value") }
+            func local() {
+                let client: APIClient = MyClient()
+                client.send("/local")
+            }
+            func subclass() { narrowed.send("/subclass") }
+            """, path: "/p/App.swift")
+        // 표기 없이 하위 클래스로 만든 값은 지금처럼 래퍼 소유 타입이라고 증명하지 못한다.
+        #expect(Self.channels(result) == ["/member", "/self", "/module-value", "/local"])
+    }
+
+    @Test("프로토콜의 요구사항은 모듈 값의 타입 표기가 아니다")
+    func protocolRequirementIsNotAModuleValue() {
+        let result = Self.scan("""
+            protocol HasClient { var client: APIClient { get } }
+            let client = makeBus()
+            func free() { client.send("/bus") }
+            struct Uses {
+                func load() { client.send("/bus-inside-type") }
+            }
+            struct Conformer: HasClient {
+                let client: APIClient
+                func load() { client.send("/conformer") }
+            }
+            extension HasClient {
+                func load() { client.send("/requirement") }
+            }
+            """)
+        #expect(Self.channels(result) == ["/conformer", "/requirement"])
+    }
+
+    @Test("안쪽 타입이 선언한 이름은 타입을 몰라도 바깥 타입의 같은 이름으로 넘어가지 않는다")
+    func innerDeclarationStopsTheOutwardLookup() {
+        let result = Self.scan("""
+            let shared: APIClient = .make()
+            struct Outer {
+                let client: APIClient
+                let shared = makeBus()
+                func load() {
+                    client.send("/outer")
+                    shared.send("/member-hides-module-value")
+                }
+                struct Inner {
+                    let client = makeBus()
+                    func load() {
+                        client.send("/inner-bare")
+                        self.client.send("/inner")
+                    }
+                }
+                struct Typed {
+                    let client = APIClient()
+                    func load() { self.client.send("/inner-constructed") }
+                }
+            }
+            """)
+        #expect(Self.channels(result) == ["/outer", "/inner-constructed"])
+    }
+
+    @Test("Alamofire Session 판정도 다른 파일의 프로퍼티를 모듈 값보다 먼저 본다")
+    func alamofireSessionPrefersTheMemberDeclaredElsewhere() {
+        let declarations = """
+            import Alamofire
+            struct Cache { func request(_ key: String) {} }
+            struct Screen { let session: Cache }
+            struct Good { let session: Session }
+            protocol HasSession { var store: Session { get } }
+            """
+        let calls = """
+            import Alamofire
+            let session = Session()
+            let store = Cache()
+            extension Screen {
+                func load() {
+                    session.request("https://api.example.com/bare")
+                    self.session.request("https://api.example.com/explicit")
+                }
+            }
+            extension Good {
+                func load() {
+                    session.request("https://api.example.com/ok-bare")
+                    self.session.request("https://api.example.com/ok-explicit")
+                }
+            }
+            func free() {
+                session.request("https://api.example.com/module-value")
+                store.request("https://api.example.com/requirement-is-not-a-value")
+            }
+            """
+        #expect(Self.channels(files: [declarations, calls], wrappers: []) == ["/ok-bare", "/ok-explicit", "/module-value"])
     }
 }
