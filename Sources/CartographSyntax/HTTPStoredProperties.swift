@@ -41,6 +41,8 @@ extension HTTPDeclarationSurface {
         let signature = candidate.signature
         let storage = signature.storage[parameter]
         var result = HTTPStoredProperties(proven: storage.properties)
+        // 지역 변수에 옮겨 담은 값은 끝까지 따라갔다고 말하지 못한다. 증명한 속성이 있어도 이름을 버리지 않는다.
+        if storage.hasLocalCopy { result.guessed.insert(signature.names[parameter]) }
         let visited = visited + [candidate]
         for delegation in storage.delegations {
             let names = Set([delegation.label, signature.names[parameter]].compactMap(\.self))

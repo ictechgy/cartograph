@@ -158,6 +158,19 @@ struct HTTPStoredPropertyTests {
                 + "init(value: Kind) { let copy = value; self.kind = copy }",
             // 본문이 증명하는 직접 대입.
             "init(_ kind: Kind) { self.init(value: kind) }\ninit(value: Kind) { self.kind = value }",
+            // 따라갈 수 없는 식으로 담는다. 남는 것은 넘긴 쪽의 이름뿐이다.
+            "init(_ kind: Kind) { self.init(value: kind) }\ninit(value: Kind) { self.kind = Kind(rawValue: value.rawValue)! }",
+            // 지역 상수의 선언과 초기화를 나눈다. `copy` 는 속성이 아니다.
+            "init(_ kind: Kind) { self.init(value: kind) }\ninit(value: Kind) { let copy: Kind; copy = value; self.kind = copy }",
+            // 넘긴 레이블도 매개변수 이름도 속성 이름이 아니다. 지역 상수를 따라가야 `kind` 를 안다.
+            "init(_ raw: Kind) { self.init(value: raw) }\ninit(value: Kind) { let copy = value; self.kind = copy }",
+            "init(_ raw: Kind) { self.init(value: raw) }\ninit(value: Kind) { let copy: Kind; copy = value; self.kind = copy }",
+            // 한 속성은 증명되고 다른 속성은 지역 상수를 거친다.
+            "init(_ kind: Kind) { self.init(value: kind) }\n"
+                + "init(value: Kind) { let copy = value; self.previous = value; self.kind = copy }",
+            // 증명된 속성이 있어도, 지역 상수에서 따라가지 못한 값이 있으면 넘긴 쪽의 이름을 버리지 않는다.
+            "init(_ kind: Kind) { self.init(value: kind) }\n"
+                + "init(value: Kind) { let copy = value; self.previous = value; self.kind = Kind(rawValue: copy.rawValue)! }",
         ]
     )
     func unprovenDelegationTargetKeepsTheCallersNames(members: String) {
@@ -174,6 +187,7 @@ struct HTTPStoredPropertyTests {
                 }
                 struct Endpoint {
                     var kind: Kind
+                    var previous = Kind.items
                     var retries = 0
                     \(members)
                 }
@@ -192,6 +206,44 @@ struct HTTPStoredPropertyTests {
             #expect(Self.routes(kept) == ["GET /items"], "\(body)")
             #expect(kept.calls.first?.fact.authority == "api.example.com", "\(body)")
             #expect(Self.mutatedNames(kept).isEmpty, "\(body)")
+        }
+    }
+
+    @Test("지역 변수는 저장 속성이 아니고, 거기에 옮겨 담은 값은 그 이름으로 따라간다")
+    func localVariablesAreNotStoredProperties() {
+        let surface = HTTPRouteCallScanner.declarations(source: """
+            struct Endpoint {
+                var kind: Kind
+                var route: Kind
+                var backup: Kind
+                init(split value: Kind) { let copy: Kind; copy = value; kind = copy; route = .items; backup = .items }
+                init(both value: Kind) { let copy = value; backup = value; kind = copy; route = .items }
+                init(shadowed value: Kind) {
+                    do { let route = value; kind = route }
+                    route = .items
+                    backup = .items
+                }
+                init(closure value: Kind) {
+                    kind = .items; route = .items; backup = .items
+                    run { copy in copy = value }
+                }
+            }
+            """)
+        let wrapper = HTTPWrapperDeclaration(
+            language: "swift", kind: .constructor, owner: "Endpoint", name: "init", methodArg: nil,
+            pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root
+        )
+        let stored = { (label: String) in
+            surface.candidates(of: wrapper).viable([label], trailingClosures: 0).map { surface.storedProperties(of: $0, at: 0) }
+        }
+        #expect(stored("split").map(\.proven) == [["kind"]])
+        #expect(stored("both").map(\.proven) == [["backup", "kind"]])
+        // 안쪽 블록의 지역 `route` 는 그 블록 안에서만 속성을 가린다. 바깥의 `route = .items` 는 값을 담지 않는다.
+        #expect(stored("shadowed").map(\.proven) == [["kind"]])
+        #expect(stored("closure").map(\.proven) == [[]])
+        // 지역 변수를 거친 값은 끝까지 따라갔다고 말하지 못하므로 매개변수 이름도 남긴다.
+        for label in ["split", "both", "shadowed", "closure"] {
+            #expect(stored(label).map(\.guessed) == [["value"]], "\(label)")
         }
     }
 
