@@ -500,14 +500,21 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         case .implicit: names = Self.contextualTypeNames(of: call)
         case nil: names = nil
         }
-        let context = HTTPSyntax.context(of: call)
-        guard let names, staticLookupIsUnbound(names, expression: ExprSyntax(call), context: context)
-        else { return nil }
+        guard let names, let root = names.first else { return nil }
+        guard !["self", "Self"].contains(root) else { return names }
+        // 값이 가렸는지는 호출한 자리에서 보이는 선언으로 가린다. 끝난 블록(`do { let Endpoint = … }`)이나 호출보다
+        // 뒤에 선언한 지역 값은 이 호출의 이름이 아니다. 감싸는 타입의 멤버와 모듈 값은 자리와 무관하게 가린다.
+        let members = BindingCollector.Context(scopes: [], enclosingTypes: HTTPSyntax.context(of: call).enclosingTypes)
+        guard !functionNames.declaresLocally(root, at: call), !bindings.hasBinding(named: root, in: members),
+              !isLexicalTypeShadow(named: root, expression: ExprSyntax(call)) else { return nil }
         return names
     }
 
     /// `.init(…)` 이 만드는 타입을 적은 이름들. 함수가 결과로 바로 돌려주거나 타입을 적은 변수의 초기식일 때만 안다.
     /// 인자나 클로저의 결과로 쓴 것은 구문만으로 문맥 타입을 모른다.
+    ///
+    /// 문맥이 이름만 적은 타입일 때만 읽는다. `Other.Endpoint?` 와 `Other.Endpoint!` 의 `.init(…)` 은 `Optional` 의
+    /// 이니셜라이저일 수 있어(`extension Optional where Wrapped == Other.Endpoint { init(path:) }`) 벗겨 읽지 않는다.
     private static func contextualTypeNames(of call: FunctionCallExprSyntax) -> [String]? {
         guard let parent = call.parent else { return nil }
         var type: TypeSyntax?
@@ -532,7 +539,8 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
             // 식 하나뿐인 본문은 그 식을 돌려준다.
             type = function.signature.returnClause?.type
         }
-        guard let names = type.flatMap(HTTPSyntax.typeComponents), !names.isEmpty else { return nil }
+        guard let type, type.is(IdentifierTypeSyntax.self) || type.is(MemberTypeSyntax.self),
+              let names = HTTPSyntax.typeComponents(type), !names.isEmpty else { return nil }
         return names
     }
 
@@ -860,11 +868,11 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         guard depth < 64 else { return true }
         for item in list {
             let declaration = item.item
-            if declaration.as(TypeAliasDeclSyntax.self)?.name.text == name
-                || declaration.as(ClassDeclSyntax.self)?.name.text == name
-                || declaration.as(StructDeclSyntax.self)?.name.text == name
-                || declaration.as(EnumDeclSyntax.self)?.name.text == name
-                || declaration.as(ActorDeclSyntax.self)?.name.text == name { return true }
+            // 백틱으로 적은 이름(``typealias `Endpoint` ``)도 같은 이름이다.
+            let declared = declaration.as(TypeAliasDeclSyntax.self)?.name ?? declaration.as(ClassDeclSyntax.self)?.name
+                ?? declaration.as(StructDeclSyntax.self)?.name ?? declaration.as(EnumDeclSyntax.self)?.name
+                ?? declaration.as(ActorDeclSyntax.self)?.name
+            if declared.map({ SyntaxIdentifiers.unescaped($0.text) }) == name { return true }
             if let conditional = declaration.as(IfConfigDeclSyntax.self) {
                 for clause in conditional.clauses {
                     if let items = clause.elements?.as(CodeBlockItemListSyntax.self),

@@ -675,6 +675,13 @@ struct HTTPFunctionNameScope {
         return later
     }
 
+    /// 이름을 쓴 자리에서 그 이름을 묶은 지역 선언(지역 변수·매개변수·조건 바인딩·지역 함수)이 보이는지.
+    ///
+    /// 끝난 블록의 선언과, 같은 블록에서 쓴 자리보다 뒤에 선언한 변수는 보이지 않는다.
+    mutating func declaresLocally(_ name: String, at node: some SyntaxProtocol) -> Bool {
+        nearestDeclaration(of: name, from: HTTPNameScope.Reference(node)) != nil
+    }
+
     /// 값 이름을 쓴 자리에서 가장 가까운 지역 선언이 알리는 타입.
     ///
     /// 파일의 다른 함수가 같은 이름에 붙인 타입 표기는 보지 않는다. 가장 가까운 선언이 타입을 말하지 않으면

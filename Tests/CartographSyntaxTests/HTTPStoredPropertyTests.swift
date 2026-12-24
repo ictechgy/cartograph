@@ -1988,6 +1988,12 @@ struct HTTPStoredPropertyTests {
             ),
             (parameters: "", body: "let Endpoint = Other.Endpoint.self\n    _ = Endpoint.init(.users)", hosts: [nil]),
             (parameters: "Endpoint: Other.Endpoint.Type", body: "_ = Endpoint.init(.users)", hosts: [nil]),
+            (parameters: "", body: "typealias `Endpoint` = Other.Endpoint\n    _ = Endpoint(.users)", hosts: [nil]),
+            (
+                parameters: "",
+                body: "struct `Endpoint` {\n        init(_ value: Live) {}\n    }\n    _ = Endpoint(.users)",
+                hosts: [nil]
+            ),
             (
                 parameters: "",
                 body: "do {\n        typealias Endpoint = Other.Endpoint\n        _ = Endpoint(.users)\n    }\n"
@@ -2006,6 +2012,98 @@ struct HTTPStoredPropertyTests {
         let types = Self.namesakes(label: "_")
         for files in [[types + use], [types, use], [use, types]] {
             #expect(Self.authorities(Self.scan(files: files)) == variant.hosts)
+        }
+    }
+
+    @Test(
+        "생성자 이름을 가리는 지역 값은 호출한 자리에서 보이는 것뿐이다",
+        arguments: [
+            (
+                parameters: "",
+                body: "do { let Endpoint = Other.Endpoint.self; _ = Endpoint }\n    _ = Endpoint(.users)",
+                hosts: ["api.example.com"]
+            ),
+            (
+                parameters: "maybe: Other.Endpoint.Type?",
+                body: "if let Endpoint = maybe { _ = Endpoint }\n    _ = Endpoint(.users)", hosts: ["api.example.com"]
+            ),
+            (
+                parameters: "",
+                body: "for Endpoint in [Other.Endpoint.self] { _ = Endpoint }\n    _ = Endpoint(.users)",
+                hosts: ["api.example.com"]
+            ),
+            (
+                parameters: "maybe: Other.Endpoint.Type?",
+                body: "switch maybe {\n    case let Endpoint?: _ = Endpoint\n    case nil: break\n    }\n"
+                    + "    _ = Endpoint(.users)",
+                hosts: ["api.example.com"]
+            ),
+            (
+                parameters: "",
+                body: "do { _ = Endpoint(.users) }\n    let Endpoint = Other.Endpoint.self\n    _ = Endpoint",
+                hosts: ["api.example.com"]
+            ),
+            (
+                parameters: "",
+                body: "do {\n        let Endpoint = Other.Endpoint.self\n        _ = Endpoint.init(.users)\n    }\n"
+                    + "    _ = Endpoint.init(.users)",
+                hosts: [nil, "api.example.com"]
+            ),
+            (
+                parameters: "maybe: Other.Endpoint.Type?",
+                body: "if let Endpoint = maybe { _ = Endpoint.init(.users) }\n    _ = Endpoint.init(.users)",
+                hosts: [nil, "api.example.com"]
+            ),
+            (
+                parameters: "",
+                body: "let Endpoint = Other.Endpoint.self\n    do { _ = Endpoint.init(.users) }\n"
+                    + "    _ = { Endpoint.init(.users) }",
+                hosts: [nil, nil]
+            ),
+            (
+                parameters: "",
+                body: "func Endpoint(_ value: Live) -> String { value.rawValue }\n    _ = Endpoint(.users)",
+                hosts: [nil]
+            ),
+        ] as [(parameters: String, body: String, hosts: [String?])]
+    )
+    func constructorNameHiddenOnlyWhereTheLocalValueIsVisible(
+        variant: (parameters: String, body: String, hosts: [String?])
+    ) {
+        // `do`·`if let`·`for`·`case let` 이 묶은 `Endpoint` 는 그 블록이 끝나면 없다. 뒤에 선언한 값도 앞의 호출에서는
+        // 보이지 않는다. 함수 어디든 같은 이름의 값이 있다고 가리면 최상위 `Endpoint` 를 만드는 평범한 호출이 경로를
+        // 잃는다. 값이 보이는 자리(블록 안, 안쪽 블록과 클로저)와 지역 함수가 가린 호출은 계속 정하지 않는다.
+        let use = "func load(\(variant.parameters)) {\n    \(variant.body)\n}\n"
+        let types = Self.namesakes(label: "_")
+        for files in [[types + use], [types, use], [use, types]] {
+            #expect(Self.authorities(Self.scan(files: files)) == variant.hosts)
+        }
+    }
+
+    @Test(
+        "`.init(…)` 은 옵셔널 문맥에서 감싼 타입의 이니셜라이저로 읽지 않는다",
+        arguments: [
+            "static func build() -> Other.Endpoint? { .init(path: .users) }",
+            "static func build() -> Other.Endpoint? { return .init(path: .users) }",
+            "static func build() -> Other.Endpoint! { .init(path: .users) }",
+            "static func build() -> Other.Endpoint? {\n"
+                + "        let result: Other.Endpoint? = .init(path: .users)\n        return result\n    }",
+        ]
+    )
+    func implicitInitializerInAnOptionalContext(build: String) {
+        // `Other.Endpoint?` 의 `.init(path:)` 는 `Optional` 의 이니셜라이저다. `?` 를 벗겨 `Other.Endpoint` 의
+        // `init(path: Live)` 로 읽으면 `Old.users` 를 받은 호출에 `Live.users` 의 URL 을 확정한다.
+        let source = Self.namesakes(label: "path") + """
+            extension Optional where Wrapped == Other.Endpoint {
+                init(path: Old) { self = nil }
+            }
+            extension Endpoint {
+                \(build)
+            }
+
+            """
+        for files in [[source], [source, "let unrelated = 0\n"]] {
+            #expect(Self.authorities(Self.scan(files: files, pathArg: .init(label: "path"))) == [nil])
         }
     }
 
