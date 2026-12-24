@@ -387,8 +387,9 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         }
         // 프로퍼티가 다른 파일(주 선언)에 있고 호출은 익스텐션에 있는 흔한 모양도 표면이 안다. 이 파일의 모듈 값을
         // 먼저 보면 `let client = APIClient()` 가 다른 파일에 `client: LocalBus` 를 둔 타입의 호출까지 증명한다.
-        if case let .declared(type) = surface.memberReceiver(named: name, in: HTTPSyntax.surfaceTypes(of: base)) { return type }
-        return isBareName ? locals.globalType(named: name) : nil
+        let member = surface.memberReceiver(named: name, in: HTTPSyntax.surfaceTypes(of: base), ofSelf: !isBareName)
+        if case let .declared(type) = member { return type }
+        return isBareName ? surface.typeName(of: locals.globalReceivers(named: name), declaredIn: []) : nil
     }
 
     /// 선언된 래퍼 호출 하나를 사실로 낸다.

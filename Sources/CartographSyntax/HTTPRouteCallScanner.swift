@@ -89,11 +89,11 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     public private(set) var memberTypes: [String: Set<String>] = [:]
     /// `타입 사슬.프로퍼티` → 경로 조각을 담을 수 있는 타입인지. 생성 뒤 바꾸는 속성을 가르는 데 쓴다.
     private var memberKinds: [String: Set<HTTPParameterKind>] = [:]
-    /// `타입 사슬.프로퍼티` → 선언마다 하나씩, 그 선언이 말하는 값의 타입 이름. 말하지 않는 선언은 빈 문자열이다.
+    /// `타입 사슬.프로퍼티` → 선언마다 하나씩, 그 선언이 말하는 값의 타입.
     ///
-    /// 키가 있으면 그 타입이 이름을 선언한 것이고, 값이 빈 문자열 아닌 하나일 때만 타입을 안다. `memberTypes` 는
+    /// 키가 있으면 그 타입이 이름을 선언한 것이고, 값이 타입을 말하는 하나일 때만 타입을 안다. `memberTypes` 는
     /// 타입 표기만 모아서, 표기 없는 선언(`let client = makeBus()`)이 있는지와 그 선언의 생성자를 말하지 못한다.
-    private var memberReceivers: [String: Set<String>] = [:]
+    private var memberReceivers: [String: Set<HTTPDeclaredReceiver>] = [:]
     var staticStringMembers: [String: [HTTPStaticStringMember]] = [:]
     var typeAliases: [String: [HTTPTypeAliasDeclaration]] = [:]
     /// 별칭 이름들. 상속 절의 이름이 별칭이면 무엇을 상속하는지 이름으로 알 수 없다.
@@ -172,23 +172,67 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         memberKinds[key, default: []].insert(kind)
     }
 
-    mutating func addMemberReceiver(_ key: String, type: String?) {
-        memberReceivers[key, default: []].insert(type ?? "")
+    mutating func addMemberReceiver(_ key: String, _ receiver: HTTPDeclaredReceiver) {
+        memberReceivers[key, default: []].insert(receiver)
     }
 
     /// 타입 문맥 안에서 프로퍼티 이름이 가리키는 선언과 그 타입. 안쪽 타입부터 찾는다.
     ///
-    /// 이름을 선언한 가장 안쪽 타입에서 멈춘다. 그 선언이 타입을 말하지 않거나(`let client = makeBus()`) 선언마다
-    /// 다르면 모른다고 하고, 바깥 타입의 같은 이름으로 넘어가지 않는다. 안쪽 선언이 바깥 것을 가리기 때문이다.
-    /// 호출과 다른 파일에 있는 주 선언도 표면에 있으므로 여기서 본다.
-    func memberReceiver(named name: String, in enclosingTypes: [String]) -> HTTPMemberReceiver {
+    /// 타입마다 직접 선언한 이름, 물려받은 이름 순으로 보고 이름을 선언한 가장 안쪽 타입에서 멈춘다. 그 선언이
+    /// 타입을 말하지 않거나(`let client = makeBus()`) 선언마다 다르면 모른다고 하고, 바깥 타입의 같은 이름으로
+    /// 넘어가지 않는다. 안쪽 선언이 바깥 것을 가리기 때문이다. `final class Screen: Base` 가 `Base` 에서 물려받은
+    /// `client` 도 바깥 `Outer` 의 `client` 를 가린다. 상위 타입을 다 보지 못했으면 물려받은 이름이 있는지 모르므로
+    /// 거기서 모른다고 한다. 호출과 다른 파일에 있는 주 선언도 표면에 있으므로 여기서 본다.
+    ///
+    /// - Parameter ofSelf: `self.client` 처럼 지금 인스턴스의 멤버만 가리키는지. 그렇다면 가장 안쪽 타입과 그
+    ///   상위 타입만 본다. 바깥 타입의 프로퍼티는 다른 인스턴스의 것이다.
+    func memberReceiver(named name: String, in enclosingTypes: [String], ofSelf: Bool) -> HTTPMemberReceiver {
         let types = enclosingTypes.flatMap { $0.split(separator: ".").map(String.init) }
         for depth in stride(from: types.count, through: 1, by: -1) {
-            guard let found = memberReceivers[(types.prefix(depth) + [name]).joined(separator: ".")] else { continue }
-            let type = found.count == 1 ? found.first : nil
-            return .declared(type?.isEmpty == false ? type : nil)
+            let chain = Array(types.prefix(depth))
+            let owner = chain.joined(separator: ".")
+            if let found = memberReceivers[owner + "." + name] { return .declared(typeName(of: found, declaredIn: chain)) }
+            let supertypes = supertypes(of: owner)
+            let inherited = supertypes.chains.compactMap { inherited in
+                memberReceivers[inherited + "." + name].map { (chain: inherited, receivers: $0) }
+            }
+            if !inherited.isEmpty {
+                // 같은 이름의 타입이 여럿이면 어느 쪽을 물려받았는지 모른다.
+                let types = Set(inherited.map { typeName(of: $0.receivers, declaredIn: $0.chain.split(separator: ".").map(String.init)) })
+                return .declared(types.count == 1 && !supertypes.hasAmbiguousName ? types.first ?? nil : nil)
+            }
+            guard supertypes.isComplete else { return .declared(nil) }
+            if ofSelf { break }
         }
         return .undeclared
+    }
+
+    /// 같은 이름의 선언들이 한목소리로 말하는 타입 이름. 선언이 여럿이거나 타입을 말하지 않으면 nil 이다.
+    ///
+    /// 초기식의 호출에서 읽은 이름은 그 호출이 소스에 선언된 함수를 부르는 것이 아닐 때만 타입이다.
+    ///
+    /// - Parameter chain: 선언을 감싸는 타입 사슬. 파일 최상위면 비어 있다.
+    func typeName(of receivers: Set<HTTPDeclaredReceiver>, declaredIn chain: [String]) -> String? {
+        guard receivers.count == 1, let receiver = receivers.first, let type = receiver.type,
+              !callsFunction(receiver.callee, from: chain) else { return nil }
+        return type
+    }
+
+    /// 대문자로 시작하는 이름의 호출이 소스에 선언된 함수를 부르는 것인지.
+    ///
+    /// `struct Factory { static func APIClient() -> LocalBus }` 가 있으면 `Factory.APIClient()` 는 `APIClient` 를
+    /// 만들지 않는다. 한정 없는 `APIClient()` 는 모듈 함수나 감싸는 타입의 메서드일 수 있다.
+    private func callsFunction(_ callee: [String], from chain: [String]) -> Bool {
+        guard let name = callee.last else { return false }
+        let qualifier = callee.dropLast()
+        guard let last = qualifier.last else {
+            return (0...chain.count).contains { functions[chain.prefix($0).joined(separator: ".") + "\0" + name] != nil }
+        }
+        if qualifier == ["Self"] { return functions[chain.joined(separator: ".") + "\0" + name] != nil }
+        let suffix = qualifier.joined(separator: ".")
+        return typeChainsByLastName[last, default: []].contains { owner in
+            (owner == suffix || owner.hasSuffix("." + suffix)) && functions[owner + "\0" + name] != nil
+        }
     }
 
     /// 래퍼 소유 타입이 선언한 속성의 종류. 선언을 못 찾았거나 소유 타입마다 다르면 모른다.
@@ -666,7 +710,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             }
             surface.addMemberKind(key, node.typeAnnotation.map { HTTPParameterKind($0.type) }
                 ?? node.initializer.map { HTTPParameterKind(literal: $0.value) } ?? .unknown)
-            surface.addMemberReceiver(key, type: HTTPSyntax.declaredTypeName(of: node))
+            surface.addMemberReceiver(key, HTTPSyntax.declaredReceiver(of: node))
         }
         if !typeNames.isEmpty, !DeclarationCollector.isInsideBody(node),
            let name = node.pattern.as(IdentifierPatternSyntax.self)?.identifier.text,
@@ -763,12 +807,12 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
 final class HTTPLocalCollector: SyntaxVisitor {
     /// `스코프 키#이름` → 초기식. 같은 키에 두 번 묶이면 nil 로 지워 모른다고 한다.
     private(set) var urlBindings: [String: ExprSyntax?] = [:]
-    /// 파일 최상위에 선언한 값의 이름 → 선언마다 하나씩, 그 선언이 말하는 타입 이름(표기, 없으면 생성자). 말하지
-    /// 않는 선언은 빈 문자열이다. 둘 이상이거나 빈 문자열이면 증명하지 못한다.
+    /// 파일 최상위에 선언한 값의 이름 → 선언마다 하나씩, 그 선언이 말하는 타입(표기, 없으면 생성자). 둘 이상이거나
+    /// 타입을 말하지 않으면 증명하지 못한다.
     ///
     /// 함수의 매개변수와 지역 변수, 타입의 프로퍼티는 담지 않는다. 그 이름들은 선언한 스코프 안에서만 보이므로
     /// 쓰는 자리에서 따로 찾는다(`HTTPRouteCallCollector.receiverType`).
-    private var globalTypes: [String: Set<String>] = [:]
+    private var globalTypes: [String: Set<HTTPDeclaredReceiver>] = [:]
     /// `스코프 키#이름` → `URLComponents(…)` 초기식과 그 선언. 같은 키에 두 번 묶이면 nil.
     private var componentsBindings: [String: (value: ExprSyntax, node: Syntax)?] = [:]
     /// `타입 사슬.이름` → 멤버 URL 상수의 식(`static let base = URL(string: …)`, 단일 식 계산 프로퍼티).
@@ -779,7 +823,7 @@ final class HTTPLocalCollector: SyntaxVisitor {
     override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
         guard let name = node.pattern.as(IdentifierPatternSyntax.self)?.identifier.text else { return .visitChildren }
         if Self.isFileScope(node) {
-            globalTypes[SyntaxIdentifiers.unescaped(name), default: []].insert(HTTPSyntax.declaredTypeName(of: node) ?? "")
+            globalTypes[SyntaxIdentifiers.unescaped(name), default: []].insert(HTTPSyntax.declaredReceiver(of: node))
         }
         if DeclarationCollector.isInsideBody(node) {
             if let value = node.initializer?.value {
@@ -868,11 +912,8 @@ final class HTTPLocalCollector: SyntaxVisitor {
         return true
     }
 
-    /// 이 파일의 최상위에 선언한 모듈 값의 타입 이름. 모든 선언이 같은 타입을 말할 때만 안다.
-    func globalType(named name: String) -> String? {
-        guard let types = globalTypes[name], types.count == 1, let type = types.first, !type.isEmpty else { return nil }
-        return type
-    }
+    /// 이 파일의 최상위에 선언한 모듈 값이 말하는 타입들. 그 이름의 모듈 값이 없으면 비어 있다.
+    func globalReceivers(named name: String) -> Set<HTTPDeclaredReceiver> { globalTypes[name, default: []] }
 
     private func bindURL(_ name: String, _ value: ExprSyntax, at node: some SyntaxProtocol) {
         guard HTTPSyntax.isURLConstruction(value) else { return }
@@ -997,16 +1038,20 @@ enum HTTPSyntax {
         return nil
     }
 
-    /// 멤버나 파일 최상위의 선언 하나가 말하는 값의 타입 이름.
+    /// 멤버나 파일 최상위의 선언 하나가 말하는 값의 타입.
     ///
     /// 적어 둔 타입이 먼저다(`let client: APIClient = MyClient()` 는 `APIClient` 다). 표기가 없으면 초기식이 대문자로
-    /// 시작하는 이름을 부른 생성자 호출일 때 그 이름이다. 그 밖의 초기식(`makeBus()`, `.shared`)은 타입을 말하지 않는다.
-    static func declaredTypeName(of binding: PatternBindingSyntax) -> String? {
-        if let annotation = binding.typeAnnotation { return typeBaseName(annotation.type) }
+    /// 시작하는 이름을 부른 호출일 때 그 이름이고, 부른 이름을 함께 남긴다. 같은 이름의 함수가 소스에 있는지는 표면을
+    /// 아는 쪽이 가린다. 그 밖의 초기식(`makeBus()`, `.shared`)은 타입을 말하지 않는다.
+    static func declaredReceiver(of binding: PatternBindingSyntax) -> HTTPDeclaredReceiver {
+        if let annotation = binding.typeAnnotation { return HTTPDeclaredReceiver(type: typeBaseName(annotation.type)) }
         guard let call = binding.initializer.map({ unwrapped($0.value) })?.as(FunctionCallExprSyntax.self),
-              var name = dottedName(call.calledExpression) else { return nil }
-        if name.last == "init" { name.removeLast() }
-        return name.last.flatMap { $0.first?.isUppercase == true ? $0 : nil }
+              var name = dottedName(call.calledExpression) else { return HTTPDeclaredReceiver(type: nil) }
+        // `APIClient.init()` 은 함수 호출일 수 없다.
+        let isExplicit = name.last == "init"
+        if isExplicit { name.removeLast() }
+        guard let type = name.last, type.first?.isUppercase == true else { return HTTPDeclaredReceiver(type: nil) }
+        return HTTPDeclaredReceiver(type: type, callee: isExplicit ? [] : name)
     }
 
     /// 타입 표기를 보존한 구성 요소(`Outer.Inner` → `["Outer", "Inner"]`).

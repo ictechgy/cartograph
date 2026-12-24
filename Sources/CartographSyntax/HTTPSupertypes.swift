@@ -6,6 +6,8 @@ struct HTTPSupertypes {
     var chains: [String] = []
     /// 상위 타입을 모두 봤는지. 소스 밖의 타입이 있으면 거기서 온 메서드를 모른다.
     var isComplete = true
+    /// 상위 타입 이름 하나가 프로젝트의 타입 사슬 여럿을 가리키는지. 그렇다면 `chains` 의 일부는 상위 타입이 아니다.
+    var hasAmbiguousName = false
 }
 
 extension HTTPDeclarationSurface {
@@ -60,6 +62,7 @@ extension HTTPDeclarationSurface {
                 if typeAliasNames.contains(name) || (!isKnown && !Self.inertSupertypes.contains(name)) {
                     result.isComplete = false
                 }
+                if declared.count > 1 { result.hasAmbiguousName = true }
                 for inherited in declared where visited.insert(inherited).inserted {
                     result.chains.append(inherited)
                     pending.append(inherited)

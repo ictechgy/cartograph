@@ -344,4 +344,139 @@ struct HTTPReceiverScopeTests {
             """
         #expect(Self.channels(files: [declarations, calls], wrappers: []) == ["/ok-bare", "/ok-explicit", "/module-value"])
     }
+
+    // MARK: 물려받은 멤버
+
+    /// `APIClient` 와 `LocalBus` 는 같은 이름의 `send` 를 가진다. 래퍼는 `APIClient.send` 뿐이다.
+    private static let clients = """
+        struct APIClient { func send(_ path: String) {} }
+        struct LocalBus { func send(_ topic: String) {} }
+
+        """
+
+    @Test("중첩 타입이 물려받은 프로퍼티가 바깥 타입의 같은 이름보다 먼저다", arguments: [true, false])
+    func inheritedMemberComesBeforeTheOuterTypeProperty(inherits: Bool) {
+        // `Screen` 의 `client` 는 `LocalBus`, `bus` 는 `APIClient` 다. 물려받았든 본문에 적었든 같다.
+        let members = "let client = LocalBus()\n    let bus = APIClient()"
+        let declarations = Self.clients + """
+            class Base {
+                \(inherits ? members : "")
+            }
+            struct Outer {
+                let client = APIClient()
+                let bus = LocalBus()
+                final class Screen: Base {
+                    \(inherits ? "" : members)
+                }
+            }
+            """
+        let calls = """
+            extension Outer.Screen {
+                func load() {
+                    client.send("/bus")
+                    self.client.send("/bus-self")
+                    bus.send("/http")
+                    self.bus.send("/http-self")
+                }
+            }
+            """
+        #expect(Self.channels(files: [declarations, calls]) == ["/http", "/http-self"])
+        #expect(Self.channels(files: [calls, declarations]) == ["/http", "/http-self"])
+    }
+
+    @Test("self 로 한정한 수신자는 바깥 타입의 프로퍼티로 읽지 않는다")
+    func selfQualifiedReceiverNeverReadsTheOuterType() {
+        let result = Self.scan("""
+            struct Outer {
+                static let client = APIClient()
+                final class Screen {
+                    func load() {
+                        client.send("/outer-static")
+                        self.client.send("/self-is-this-instance")
+                    }
+                }
+            }
+            """)
+        #expect(Self.channels(result) == ["/outer-static"])
+    }
+
+    @Test("상위 타입을 다 보지 못했거나 어느 것인지 모르면 바깥 타입과 모듈 값으로 넘어가지 않는다")
+    func unknownSupertypesStopTheLookup() {
+        let result = Self.scan("""
+            let bus = APIClient()
+            enum First { class Shared { let client = LocalBus() } }
+            enum Second { class Shared { let client = APIClient() } }
+            struct Outer {
+                static let client = APIClient()
+                final class Plain {
+                    func load() {
+                        client.send("/outer-static")
+                        bus.send("/module-value")
+                    }
+                }
+                // `RemoteBase` 는 소스에 없다. 거기서 `client` 나 `bus` 를 물려받았을 수 있다.
+                final class Remote: RemoteBase {
+                    func load() {
+                        client.send("/maybe-inherited")
+                        self.client.send("/maybe-inherited-self")
+                        bus.send("/maybe-inherited-bus")
+                    }
+                }
+                // `Shared` 라는 이름의 타입이 둘이다.
+                final class Ambiguous: Shared {
+                    func load() {
+                        client.send("/ambiguous")
+                        self.client.send("/ambiguous-self")
+                    }
+                }
+            }
+            """)
+        #expect(Self.channels(result) == ["/outer-static", "/module-value"])
+    }
+
+    // MARK: 생성자처럼 보이는 함수
+
+    @Test("대문자로 시작하는 팩터리 함수의 이름은 프로퍼티의 타입이 아니다")
+    func uppercaseFactoryFunctionIsNotAConstructor() {
+        let declarations = Self.clients + """
+            struct Factory {
+                static func APIClient() -> LocalBus { LocalBus() }
+                static func make() -> Factory { Factory() }
+            }
+            struct Screen { let client = Factory.APIClient() }
+            struct Constructed { let client = APIClient() }
+            struct Explicit { let client = APIClient.init() }
+            struct Mixed {
+                static func APIClient() -> LocalBus { LocalBus() }
+                static let own = APIClient()
+                static let qualified = Self.APIClient()
+            }
+            let shared = Factory.APIClient()
+            """
+        let calls = """
+            extension Screen {
+                func load() {
+                    client.send("/bus")
+                    self.client.send("/bus-self")
+                }
+            }
+            extension Constructed {
+                func load() { client.send("/constructed") }
+            }
+            extension Explicit {
+                func load() { self.client.send("/explicit-init") }
+            }
+            extension Mixed {
+                func load() {
+                    own.send("/own-function-bare")
+                    qualified.send("/self-function")
+                }
+            }
+            """
+        #expect(Self.channels(files: [declarations, calls]) == ["/constructed", "/explicit-init"])
+        #expect(Self.channels(files: [calls, declarations]) == ["/constructed", "/explicit-init"])
+        // 모듈 값도 같다. 모듈 값은 선언한 파일 안에서만 읽는다.
+        let global = declarations + "\nfunc free() { shared.send(\"/global-factory\") }"
+        #expect(Self.channels(files: [global]).isEmpty)
+    }
 }

@@ -494,6 +494,14 @@ private enum HTTPNameScope {
     }
 }
 
+/// 멤버나 파일 최상위의 선언 하나가 말하는 값의 타입.
+struct HTTPDeclaredReceiver: Hashable, Sendable {
+    /// 타입 이름. 선언이 말하지 않으면 nil 이다.
+    let type: String?
+    /// 타입을 초기식의 호출에서 읽었으면 부른 이름(`Factory.APIClient`). 표기나 `.init` 에서 읽었으면 비어 있다.
+    var callee: [String] = []
+}
+
 /// 타입 문맥에서 프로퍼티 이름이 가리키는 것.
 enum HTTPMemberReceiver: Equatable {
     /// 감싸는 어느 타입도 그 이름을 선언하지 않았다.
