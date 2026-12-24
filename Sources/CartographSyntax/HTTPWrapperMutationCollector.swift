@@ -385,13 +385,14 @@ private enum HTTPNameScope {
 
     private static func declarations(of name: String, in conditions: some Sequence<ConditionElementSyntax>) -> [Declaration] {
         conditions.filter { binds(name, in: $0) }.reversed().map { element in
-            let values: [Value] = switch element.condition {
+            // 이름이 `values` 면 Swift 6.3 이 가지 안의 `values(of:as:)` 를 이 상수로 읽는다.
+            let bound: [Value] = switch element.condition {
             case let .optionalBinding(condition):
                 condition.initializer.map { values(of: $0.value, as: name) } ?? [.outer(Reference(element))]
             case let .matchingPattern(condition): values(of: condition.initializer.value, as: name)
             default: [.other]
             }
-            return Declaration(values: values, start: element.position)
+            return Declaration(values: bound, start: element.position)
         }
     }
 
