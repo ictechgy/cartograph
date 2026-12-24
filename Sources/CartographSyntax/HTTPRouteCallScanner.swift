@@ -60,7 +60,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     /// class 주 선언에 적힌 전체 상속 타입 사슬. 첫 타입이 superclass인지 확인한다.
     private var classInheritanceClauses: [String: Set<ClassInheritanceClause>] = [:]
     /// 주 타입 본문이 직접 initializer를 선언한 소유자.
-    private var primaryInitializerOwners: Set<String> = []
+    private(set) var primaryInitializerOwners: Set<String> = []
     /// 타입 사슬 → 소유 타입과 바깥 타입이 선언한 제네릭 매개변수 이름.
     private var genericParametersByType: [String: Set<String>] = [:]
     /// 타입 사슬의 마지막 구성 요소들. "프로젝트가 이 이름의 타입을 선언했는가"를 사슬 전체를 훑지 않고 답한다.
@@ -631,7 +631,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
                 surface.addMemberType(key, type: type)
             }
             surface.addMemberKind(key, node.typeAnnotation.map { HTTPParameterKind($0.type) }
-                ?? node.initializer.map { HTTPParameterKind(initializer: $0.value) } ?? .unknown)
+                ?? node.initializer.map { HTTPParameterKind(literal: $0.value) } ?? .unknown)
         }
         if !typeNames.isEmpty, !DeclarationCollector.isInsideBody(node),
            let name = node.pattern.as(IdentifierPatternSyntax.self)?.identifier.text,

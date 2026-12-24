@@ -38,10 +38,16 @@ enum HTTPParameterKind: Hashable, Sendable {
         self = parameter.ellipsis == nil ? kind : kind.arrayKind
     }
 
-    /// 타입 표기 없이 초기식만 있는 저장 속성의 종류. 문자열과 문자열 배열만 알아본다.
-    init(initializer value: ExprSyntax) {
+    /// 타입 표기가 없을 때 저장 속성의 초기식이나 호출 인자의 모양으로 읽는 종류.
+    ///
+    /// 정수는 경로 조각으로 쓰일 수 있어 모른다고 한다.
+    init(literal expression: ExprSyntax) {
+        let value = BindingCollector.unparenthesized(expression)
         if value.is(StringLiteralExprSyntax.self) {
             self = .string
+        } else if value.is(BooleanLiteralExprSyntax.self) || value.is(FloatLiteralExprSyntax.self)
+            || value.is(DictionaryExprSyntax.self) || value.is(ClosureExprSyntax.self) || value.is(KeyPathExprSyntax.self) {
+            self = .other
         } else if let array = value.as(ArrayExprSyntax.self), let first = array.elements.first,
                   first.expression.is(StringLiteralExprSyntax.self) {
             self = .stringArray
@@ -197,6 +203,18 @@ extension HTTPDeclarationSurface {
                 functionSignatures[owner + "\0" + declaration.name, default: []].map { (owner, $0) }
             }
         }
+    }
+
+    /// 알려진 이니셜라이저만으로는 이 레이블의 생성자 호출이 성립하지 않는지. 그렇다면 이름만 같은 다른 타입이다.
+    ///
+    /// 멤버와이즈나 상속·표면 밖 이니셜라이저가 받을 수 있으면 아니라고 한다.
+    func cannotConstruct(_ declaration: HTTPWrapperDeclaration, labels: [String?], trailingClosures: Int) -> Bool {
+        let owners = chains(matching: declaration)
+        return !owners.isEmpty
+            && owners.allSatisfy {
+                primaryInitializerOwners.contains($0) && initializerSetIsComplete(owner: $0, suppliedLabels: labels)
+            }
+            && viableSignatures(of: declaration, labels: labels, trailingClosures: trailingClosures).isEmpty
     }
 
     /// 호출이 생략한 suffix 인자를 시그니처로 판정한다.

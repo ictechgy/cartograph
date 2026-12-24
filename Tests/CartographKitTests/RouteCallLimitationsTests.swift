@@ -96,6 +96,32 @@ struct RouteCallLimitationsTests {
             "http-wrapper-unresolved: 1 call(s) omit a pathSuffix argument that no scanned signature of the wrapper has, "
                 + "so their paths were not finalized; check its label in the wrapper declaration" + tail,
         ])
+        #expect(messages { $0.undeclaredPathArgumentSites = [place] } == [
+            "http-wrapper-unresolved: 1 call(s) pass path segment arguments that the wrapper declaration does not mention, "
+                + "so their paths were not finalized; declare them with pathSuffix" + tail,
+        ])
+        #expect(messages { $0.mutatedWrapperSites = [place] } == [
+            "http-wrapper-unresolved: 1 constructed wrapper value(s) have a path property changed after construction, "
+                + "so their paths were not finalized" + tail.replacingOccurrences(of: "arguments", with: "properties"),
+        ])
+        #expect(messages { $0.unmatchedConstructorSites = [place] } == [
+            "http-wrapper-unresolved: 1 constructor call(s) of a declared owner match no declared path argument, "
+                + "so they were not emitted" + tail,
+        ])
+    }
+
+    @Test("경로를 유지한 호출의 모르는 문자열 인자는 isthmus 가 공백으로 세지 않는 접두사로 알린다")
+    func unmodelledArgumentsUseAnInformationalPrefix() {
+        let result = messages {
+            $0.unmodelledArgumentSites = [
+                site("/p/B.swift", 1, "b()", names: ["token", "body"]), site("/p/A.swift", 1, "a()", names: ["body"]),
+            ]
+        }
+        #expect(result == [
+            "http-wrapper-arguments-unmodelled: 2 call(s) pass String or [String] arguments that the wrapper declaration "
+                + "does not mention; the emitted paths assume these arguments add no path segment"
+                + "; arguments: [\"body\",\"token\"]; sites: [\"A.swift:1 a()\",\"B.swift:1 b()\"]",
+        ])
     }
 
     // MARK: 소스에서 끝까지

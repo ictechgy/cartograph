@@ -30,6 +30,14 @@ public struct RouteCallScanCounts: Hashable, Sendable {
     public var wrapperSuffixUnresolvedSites: [RouteCallSite] = []
     /// 구성된 suffix 인자가 호출에 없고 알려진 어느 시그니처에도 없는 자리. 선언 파일의 레이블을 봐야 한다.
     public var undeclaredSuffixSites: [RouteCallSite] = []
+    /// 이름이 경로 조각이라고 말하는데 선언에 없는 인자를 넘긴 래퍼 호출. 경로를 확정하지 않았다.
+    public var undeclaredPathArgumentSites: [RouteCallSite] = []
+    /// 생성한 래퍼 값의 경로 속성을 뒤에 바꾸는 자리. 경로를 확정하지 않았다.
+    public var mutatedWrapperSites: [RouteCallSite] = []
+    /// 선언된 소유 타입의 생성자 호출이지만 어느 선언의 경로 인자와도 맞지 않아 사실로 내지 못한 자리.
+    public var unmatchedConstructorSites: [RouteCallSite] = []
+    /// 경로는 확정했지만 선언에 없는 문자열 인자나 속성 변경이 있는 래퍼 호출.
+    public var unmodelledArgumentSites: [RouteCallSite] = []
     /// 요청 조립을 읽지 못한 Alamofire 라우터(`URLRequestConvertible`)와 경로 멤버가 없는 Moya 타겟 수.
     public var unmodelledRouters = 0
     /// 요청 URL 을 바꾸는 Moya `endpointClosure` 매핑과 Alamofire 요청 어댑터 수.
@@ -54,6 +62,10 @@ public struct RouteCallScanCounts: Hashable, Sendable {
         result.unprovenReceiverSites += rhs.unprovenReceiverSites
         result.wrapperSuffixUnresolvedSites += rhs.wrapperSuffixUnresolvedSites
         result.undeclaredSuffixSites += rhs.undeclaredSuffixSites
+        result.undeclaredPathArgumentSites += rhs.undeclaredPathArgumentSites
+        result.mutatedWrapperSites += rhs.mutatedWrapperSites
+        result.unmatchedConstructorSites += rhs.unmatchedConstructorSites
+        result.unmodelledArgumentSites += rhs.unmodelledArgumentSites
         result.unmodelledRouters += rhs.unmodelledRouters
         result.urlRewriters += rhs.urlRewriters
         result.unmodelledClientImports.merge(rhs.unmodelledClientImports, uniquingKeysWith: +)

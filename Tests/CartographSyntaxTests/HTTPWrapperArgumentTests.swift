@@ -190,4 +190,297 @@ struct HTTPWrapperArgumentTests {
         #expect(Self.routes(result) == ["GET /v1/items", "GET /v1/items/x", "GET ?/v1/items"])
         #expect(result.counts.wrapperSuffixUnresolvedSites.map(\.location.line) == [6])
     }
+
+    // MARK: 선언에 없는 인자
+
+    /// 문자열 경로를 받는 v1 생성자 선언으로 호출 하나를 스캔한다.
+    private static func undeclared(
+        _ parameters: String, _ arguments: String, wrappers: [HTTPWrapperDeclaration] = [wrapper(path: "path")]
+    ) -> RouteCallScanResult {
+        scan("func load(id: String, list: [String]) { _ = Endpoint(path: \"/a/b\", \(arguments)) }", wrappers: wrappers,
+             types: "final class Endpoint { init(path: String, \(parameters)) {} }\n")
+    }
+
+    @Test("v1 선언이 모르는 suffix 인자를 넘기면 앞부분을 확정 경로로 내지 않고 그 인자를 적는다")
+    func undeclaredSuffixArgumentsBlockTheStaticPath() {
+        let body = """
+            func load(id: String) {
+                _ = Endpoint(pathKind: .items, method: .get)
+                _ = Endpoint(pathKind: .items, method: .post, suffix: id)
+                _ = Endpoint(pathKind: .items, method: .get, suffixes: [id, "x"])
+            }
+            """
+        let result = Self.scan(body, wrappers: [Self.wrapper()])
+        #expect(Self.routes(result) == ["GET /a/b", "POST ?/a/b", "GET ?/a/b"])
+        #expect(result.counts.undeclaredPathArgumentSites.map(\.names) == [["suffix"], ["suffixes"]])
+        #expect(result.counts.undeclaredPathArgumentSites.map(\.location.line) == [10, 11])
+        #expect(result.counts.unmodelledArgumentSites.isEmpty)
+        #expect(result.callsByWrapper == [0: 3])
+    }
+
+    @Test("이름이 경로 조각을 뜻하는 인자만 의심하고, 헤더·시간·불리언·디코딩 경로는 그대로 둔다")
+    func onlyPathSegmentNamesAreSuspected() {
+        for (parameters, arguments) in [
+            ("suffix: String", "suffix: id"), ("subPath: String?", "subPath: id"), ("pathComponents: [String]", "pathComponents: list"),
+            ("path_segments: [String]", "path_segments: list"), ("segment: ItemID", "segment: .first"), ("suffix: Int", "suffix: 3"),
+            ("with suffix: String", "with: id"), ("_ suffix: String", "id"), ("extraURLPaths: String...", "extraURLPaths: id"),
+        ] {
+            let result = Self.undeclared(parameters, arguments)
+            #expect(Self.routes(result) == ["GET ?/a/b"], "\(parameters)")
+            #expect(result.counts.undeclaredPathArgumentSites.count == 1, "\(parameters)")
+        }
+        for (parameters, arguments) in [
+            ("headers: [String: String]", "headers: [:]"), ("timeout: TimeInterval", "timeout: 3"), ("auth: Bool", "auth: true"),
+            ("showsPath: Bool", "showsPath: flag"), ("path parameters: [String: String]", "path: [:]"), ("onSuffix: @escaping () -> Void", "onSuffix: run"),
+            ("indexPath: IndexPath", "indexPath: selected"), ("retry: RetryPolicy", "retry: .never"),
+        ] {
+            let result = Self.undeclared(parameters, arguments)
+            #expect(Self.routes(result) == ["GET /a/b"], "\(parameters)")
+            #expect(result.counts == RouteCallScanCounts(), "\(parameters)")
+        }
+    }
+
+    @Test("경로에 쓰이는지 모르는 문자열 인자는 경로를 유지하고 정보성 한계로만 알린다")
+    func otherStringArgumentsAreInformational() {
+        for (parameters, arguments, names) in [
+            ("body: String", "body: id", ["body"]), ("tags: [String]?", "tags: list", ["tags"]),
+            ("keyPath: String", "keyPath: \"data.items\"", ["keyPath"]), ("_ token: String", "id", ["token"]),
+            ("body: String, accept: Substring", "body: id, accept: \"x\"", ["body", "accept"]),
+        ] {
+            let result = Self.undeclared(parameters, arguments)
+            #expect(Self.routes(result) == ["GET /a/b"], "\(parameters)")
+            #expect(result.counts.unmodelledArgumentSites.map(\.names) == [names], "\(parameters)")
+            #expect(result.counts.undeclaredPathArgumentSites.isEmpty, "\(parameters)")
+        }
+    }
+
+    @Test("앞에 붙는 조각이면 읽은 부분을 접두사로도 남기지 않는다")
+    func leadingSegmentsDropThePrefix() {
+        #expect(Self.routes(Self.undeclared("basePath: String", "basePath: id")) == ["GET ?"])
+        #expect(Self.routes(Self.undeclared("pathPrefix: String", "pathPrefix: id")) == ["GET ?"])
+    }
+
+    @Test("같은 소유자의 다른 선언이 suffix 로 설정한 인자는 이름과 무관하게 경로 조각이다")
+    func siblingDeclarationsNameTheSuffix() {
+        let tail = Self.wrapper([.argument(.init(label: "tail"), shape: .scalar)], path: "route")
+        let result = Self.undeclared("tail: Slug", "tail: .first", wrappers: [Self.wrapper(path: "path"), tail])
+        #expect(Self.routes(result) == ["GET ?/a/b"])
+        #expect(result.counts.undeclaredPathArgumentSites.map(\.names) == [["tail"]])
+    }
+
+    @Test("시그니처를 모르면 같은 이름의 저장 속성과 인자의 리터럴로 종류를 읽는다")
+    func kindsFallBackToMembersAndLiterals() {
+        let memberwise = Self.scan("func load(id: String) { _ = Endpoint(path: \"/a/b\", showsPath: flag, body: id) }", wrappers: [
+            Self.wrapper(path: "path"),
+        ], types: "struct Endpoint { let path: String; let showsPath: Bool; let body: String }\n")
+        #expect(Self.routes(memberwise) == ["GET /a/b"])
+        #expect(memberwise.counts.unmodelledArgumentSites.map(\.names) == [["body"]])
+        let outside = Self.scan("""
+            func load() {
+                _ = Endpoint(path: "/a/b", hidesPath: true, body: "x")
+                _ = Endpoint(path: "/a/b", tailPath: value)
+            }
+            """, wrappers: [Self.wrapper(path: "path")], types: "")
+        #expect(Self.routes(outside) == ["GET /a/b", "GET ?/a/b"])
+        #expect(outside.counts.unmodelledArgumentSites.map(\.names) == [["body"]])
+    }
+
+    @Test("함수 래퍼도 선언에 없는 인자를 같은 규칙으로 본다")
+    func functionWrappersReportUndeclaredArguments() {
+        let send = HTTPWrapperDeclaration(
+            language: "swift", kind: .function, owner: "Client", name: "send", methodArg: nil,
+            pathArg: .init(label: "path"), defaultMethod: "GET", pathAnchor: .root
+        )
+        let result = Self.scan("""
+            final class Client {
+                func send(path: String, suffix: String? = nil, body: String = "", completion: () -> Void) {}
+                func load(id: String) {
+                    send(path: "/a/b", suffix: id) {}
+                    send(path: "/a/b", body: id) {}
+                }
+            }
+            """, wrappers: [send], types: "")
+        #expect(Self.routes(result) == ["GET ?/a/b", "GET /a/b"])
+        #expect(result.counts.undeclaredPathArgumentSites.map(\.names) == [["suffix"]])
+        #expect(result.counts.unmodelledArgumentSites.map(\.names) == [["body"]])
+    }
+
+    @Test("경로를 어차피 읽지 못한 호출은 선언에 없는 인자를 다시 세지 않는다")
+    func dynamicPathsAreNotCountedTwice() {
+        let result = Self.scan("func load(id: String) { _ = Endpoint(path: make(), suffix: id, body: id) }", wrappers: [
+            Self.wrapper(path: "path"),
+        ], types: "final class Endpoint { init(path: String, suffix: String, body: String) {} }\n")
+        #expect(result.calls.map(\.fact.isDynamic) == [true])
+        #expect(result.counts == RouteCallScanCounts())
+    }
+
+    // MARK: 생성 뒤 속성 변경
+
+    private static func mutated(_ body: String, wrappers: [HTTPWrapperDeclaration] = [wrapper()]) -> RouteCallScanResult {
+        scan(body, wrappers: wrappers, types: """
+            enum Verb { case get }
+            enum PathKind: String { case items = "/a/b", users = "/users" }
+            final class Endpoint {
+                var pathKind: PathKind
+                var suffixes: [String] = []
+                var note = ""
+                var showsPath = false
+                var headers: [String: String] = [:]
+                var timeout: TimeInterval = 3
+                init(pathKind: PathKind, method: Verb = .get) { self.pathKind = pathKind }
+                init(pathKind: PathKind, suffixes: [String]) { self.pathKind = pathKind }
+            }
+
+            """)
+    }
+
+    @Test("생성 뒤에 경로 조각 속성을 바꾸면 대입·추가·조건문을 가리지 않고 dynamic 으로 낸다")
+    func mutatedSuffixPropertiesBlockTheStaticPath() {
+        for mutation in [
+            "e.suffixes = [id]", "e.suffixes += [id]", "e.suffixes.append(id)", "e.suffixes.insert(id, at: 0)",
+            "e.suffixes[0] = id", "if flag { e.suffixes = [id] }", "for x in list { e.suffixes.append(x) }",
+            "run { e.suffixes = [id] }", "run { [weak e] in e?.suffixes = [id] }", "fill(&e.suffixes)", "(e.suffixes, other) = ([id], 1)",
+        ] {
+            let result = Self.mutated("func load(id: String) {\nlet e = Endpoint(pathKind: .items)\n\(mutation)\nsend(e)\n}")
+            #expect(Self.routes(result) == ["GET ?/a/b"], "\(mutation)")
+            #expect(result.counts.mutatedWrapperSites.map(\.names) == [["suffixes"]], "\(mutation)")
+            #expect(result.counts.mutatedWrapperSites.map(\.location.line) == [15], "\(mutation)")
+        }
+    }
+
+    @Test("여러 번 바꿔도 호출마다 한 번만 세고, suffix 를 선언한 호출의 뒤늦은 변경도 잡는다")
+    func mutationsAreCountedOncePerCall() {
+        let array = Self.wrapper([.argument(.init(label: "suffixes"), shape: .array)])
+        let result = Self.mutated("""
+            func load(id: String) {
+                let e = Endpoint(pathKind: .items, suffixes: ["x"])
+                e.suffixes.append(id)
+                e.suffixes.append("y")
+            }
+            """, wrappers: [array])
+        #expect(Self.routes(result) == ["GET ?/a/b"])
+        #expect(result.counts.mutatedWrapperSites.count == 1)
+        #expect(result.counts.wrapperSuffixUnresolved == 0)
+    }
+
+    @Test("경로 속성 자체를 바꾸면 앞부분도 접두사로 남기지 않는다")
+    func mutatedPathDropsThePrefix() {
+        let result = Self.mutated("func load() { let e = Endpoint(pathKind: .items); e.pathKind = .users }")
+        #expect(Self.routes(result) == ["GET ?"])
+        #expect(result.counts.mutatedWrapperSites.map(\.names) == [["pathKind"]])
+    }
+
+    @Test("값이 묶이는 모양이 달라도 뒤의 변경을 찾는다")
+    func bindingShapes() {
+        for body in [
+            "var e = try await (Endpoint(pathKind: .items))\ne.suffixes = [id]",
+            "let e = flag ? Endpoint(pathKind: .items) : other\ne.suffixes = [id]",
+            "let e: Endpoint\ne = Endpoint(pathKind: .items)\ne.suffixes = [id]",
+            "if let e = Endpoint(pathKind: .items) { e.suffixes = [id] }",
+            "guard let e = Endpoint(pathKind: .items) else { return }\ne.suffixes = [id]",
+            "while let e = Endpoint(pathKind: .items) { e.suffixes = [id] }",
+        ] {
+            #expect(Self.routes(Self.mutated("func load(id: String) {\n\(body)\n}")) == ["GET ?/a/b"], "\(body)")
+        }
+        // 스크립트의 최상위 변수.
+        #expect(Self.routes(Self.mutated("let e = Endpoint(pathKind: .items)\ne.suffixes = [\"x\"]")) == ["GET ?/a/b"])
+    }
+
+    @Test("경로와 무관한 속성, 읽기와 비교, 앞선 변경, 같은 이름의 다른 변수는 경로를 바꾸지 않는다")
+    func unrelatedMutationsKeepTheStaticPath() {
+        for body in [
+            "let e = Endpoint(pathKind: .items)\ne.headers = [:]\ne.timeout = 5\ne.showsPath = true",
+            "let e = Endpoint(pathKind: .items)\nif e.suffixes == [id] || e.suffixes.contains(id) { log(e.suffixes) }",
+            "let e = Endpoint(pathKind: .items)\nother.suffixes = [id]\nself.e.suffixes = [id]\nsuffixes = [id]",
+            "var e = other\ne.suffixes = [id]\ne = Endpoint(pathKind: .items)",
+            "run { let e = Endpoint(pathKind: .items); send(e) }\nvar e = other\ne.suffixes = [id]",
+            "let e = Endpoint(pathKind: .items)\nlist.forEach { e in e.suffixes = [id] }",
+            "let e = Endpoint(pathKind: .items)\nrun { (e: Item) in e.suffixes = [id] }",
+            "let e = Endpoint(pathKind: .items)\nrun { [e = other] in e.suffixes = [id] }",
+            "let e = Endpoint(pathKind: .items)\nfunc change(e: Item) { e.suffixes = [id] }",
+            "let e = Endpoint(pathKind: .items)\nfor e in items { e.suffixes = [id] }",
+            "let e = Endpoint(pathKind: .items)\nif let e = other { e.suffixes = [id] }",
+            "let e = Endpoint(pathKind: .items)\nif flag { let e = other; e.suffixes = [id] }",
+            "let e = Endpoint(pathKind: .items)\nif flag { guard let e = other else { return }; e.suffixes = [id] }",
+            "let e = Endpoint(pathKind: .items)\nswitch other { case let .some(e): e.suffixes = [id]; default: break }",
+            "let e = Endpoint(pathKind: .items)\nstruct Local { var e: Item; mutating func f() { e.suffixes = [] } }",
+            "_ = Endpoint(pathKind: .items)\ne.suffixes = [id]",
+        ] {
+            let result = Self.mutated("func load(id: String) {\n\(body)\n}")
+            #expect(Self.routes(result) == ["GET /a/b"], "\(body)")
+            #expect(result.counts == RouteCallScanCounts(), "\(body)")
+        }
+    }
+
+    @Test("if let 의 else 가지는 바깥 변수를 가리지 않는다")
+    func elseBranchKeepsTheOuterVariable() {
+        let result = Self.mutated("""
+            func load(id: String) {
+                let e = Endpoint(pathKind: .items)
+                if let e = other { send(e) } else { e.suffixes = [id] }
+            }
+            """)
+        #expect(Self.routes(result) == ["GET ?/a/b"])
+    }
+
+    @Test("경로에 쓰이는지 모르는 문자열 속성의 변경은 정보성 한계로만 알린다")
+    func otherStringPropertiesAreInformational() {
+        let result = Self.mutated("func load(id: String) { let e = Endpoint(pathKind: .items); e.note = id }")
+        #expect(Self.routes(result) == ["GET /a/b"])
+        #expect(result.counts.unmodelledArgumentSites.map(\.names) == [["note"]])
+        #expect(result.counts.mutatedWrapperSites.isEmpty)
+    }
+
+    // MARK: 맞지 않는 생성자 호출
+
+    @Test("소유 타입의 생성자를 부르지만 선언된 경로 인자가 없으면 레이블과 함께 센다")
+    func unmatchedConstructorCallsAreCounted() {
+        let types = """
+            enum PathKind: String { case items = "/a/b" }
+            enum Screen { case wrapped(PathKind) }
+            final class Endpoint {
+                init(pathKind: PathKind) {}
+                convenience init(kind: Screen, retry: Bool) { self.init(pathKind: .items) }
+                static func make() -> Endpoint { Endpoint(kind: .wrapped(.items), retry: false) }
+                static func implicit() -> Endpoint { .init(kind: .wrapped(.items), retry: false) }
+            }
+
+            """
+        let result = Self.scan("""
+            func load() {
+                _ = Endpoint(pathKind: .items)
+                _ = Endpoint(kind: .wrapped(.items), retry: true)
+                _ = Endpoint.init(kind: .wrapped(.items), retry: true)
+            }
+            """, wrappers: [Self.wrapper()], types: types)
+        #expect(Self.routes(result) == ["GET /a/b"])
+        #expect(result.counts.unmatchedConstructorSites.map(\.location.line) == [6, 11, 12])
+        #expect(result.counts.unmatchedConstructorSites.map(\.names) == Array(repeating: ["kind", "retry"], count: 3))
+    }
+
+    @Test("다른 선언이 받은 호출과, 알려진 이니셜라이저로는 만들 수 없는 동명 타입은 세지 않는다")
+    func matchedOrForeignConstructorsAreNotCounted() {
+        let types = "final class Endpoint { init(pathKind: String) {}\n init(kind: String) {} }\n"
+        let covered = Self.scan("func load() { _ = Endpoint(kind: \"/x\") }", wrappers: [
+            Self.wrapper(), Self.wrapper(path: "kind"),
+        ], types: types)
+        #expect(Self.routes(covered) == ["GET /x"])
+        #expect(covered.counts.unmatchedConstructorSites.isEmpty)
+        let foreign = Self.scan("func load() { _ = Endpoint(url: base, port: 1) }", wrappers: [Self.wrapper()], types: types)
+        #expect(foreign.calls.isEmpty)
+        #expect(foreign.counts.unmatchedConstructorSites.isEmpty)
+        // 멤버와이즈 이니셜라이저일 수 있으면 센다.
+        let memberwise = Self.scan("func load() { _ = Endpoint(kind: \"/x\") }", wrappers: [Self.wrapper()],
+                                   types: "struct Endpoint { let kind: String }\n")
+        #expect(memberwise.counts.unmatchedConstructorSites.map(\.names) == [["kind"]])
+    }
+
+    @Test("이름을 소문자 단어로 나눠 경로 조각을 가른다")
+    func segmentWords() {
+        #expect(HTTPPathSegmentNames.words(of: "extraURLPaths") == ["extra", "url", "paths"])
+        #expect(HTTPPathSegmentNames.words(of: "path_segments2x") == ["path", "segments", "x"])
+        #expect(HTTPPathSegmentNames("pathSuffixes").isSegment && HTTPPathSegmentNames("pathSuffixes").isTrailing)
+        #expect(HTTPPathSegmentNames("basePathComponent").isLeading && !HTTPPathSegmentNames("basePathComponent").isTrailing)
+        #expect(["filePath", "keyPath", "database", "sympathy", ""].allSatisfy { !HTTPPathSegmentNames($0).isSegment })
+    }
 }

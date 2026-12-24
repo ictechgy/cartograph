@@ -54,6 +54,8 @@ private enum HTTPWrapperMatch {
     case defaultPath
     /// 이름·레이블은 맞지만 수신자 타입을 증명하지 못했다. 사실로 내지 않고 센다.
     case unproven
+    /// 소유 타입의 생성자인 것은 맞지만 구성된 경로 인자가 없다. 사실로 내지 못하므로 센다.
+    case unmatchedOwner
     case none
 }
 
@@ -106,7 +108,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     /// 테스트가 어댑터 후보에서만 계산하는지 센다.
     var conformanceQueries = 0
 
-    private let wrappers: [HTTPWrapperDeclaration]
+    let wrappers: [HTTPWrapperDeclaration]
     let surface: HTTPDeclarationSurface
     let converter: SourceLocationConverter
     let bindings: BindingCollector
@@ -241,6 +243,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         guard !wrappers.isEmpty, let callee = HTTPCallee(node.calledExpression) else { return nil }
         let labels = HTTPSyntax.labels(node.arguments)
         var isUnproven = false
+        var isUnmatchedOwner = false
         var explicit: HTTPWrapperCandidate?
         var omitted: HTTPWrapperCandidate?
         for (index, declaration) in wrappers.enumerated() {
@@ -255,11 +258,17 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
                 let candidate = HTTPWrapperCandidate(index: index, declaration: declaration, labels: labels)
                 if candidate.isMoreSpecific(than: omitted) { omitted = candidate }
             case .unproven: isUnproven = true
+            case .unmatchedOwner: isUnmatchedOwner = true
             case .none: continue
             }
         }
         if let best = explicit ?? omitted { return (best.index, best.declaration) }
         if isUnproven { counts.unprovenReceiverSites.append(site(of: node)) }
+        // 래퍼 본문 안의 위임(`self.init(…)`)은 호출 지점이 아니다.
+        if isUnmatchedOwner, !isInsideDeclaredWrapper(node) {
+            let names = labels.enumerated().map { $0.element ?? "argument \($0.offset)" }
+            counts.unmatchedConstructorSites.append(site(of: node, names: names))
+        }
         return nil
     }
 
@@ -291,9 +300,20 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         guard isOwner else { return .none }
         let labels = HTTPSyntax.labels(node.arguments)
         if HTTPWrapperBinding.argumentIndex(for: declaration.pathArg, labels: labels) != nil {
-            return labelsCompatible(node, declaration) ? .match : .none
+            return labelsCompatible(node, declaration) ? .match : unmatched(declaration, callee: callee, node: node)
         }
-        return surface.acceptsOmittedPath(of: declaration, labels: labels) ? .defaultPath : .none
+        return surface.acceptsOmittedPath(of: declaration, labels: labels)
+            ? .defaultPath : unmatched(declaration, callee: callee, node: node)
+    }
+
+    /// 소유 타입은 맞고 경로 인자가 맞지 않는 생성자 호출. 문맥 타입을 모르는 암시적 `.init(` 은 세지 않는다.
+    private func unmatched(
+        _ declaration: HTTPWrapperDeclaration, callee: HTTPCallee, node: FunctionCallExprSyntax
+    ) -> HTTPWrapperMatch {
+        if case .implicit = callee { return .none }
+        return surface.cannotConstruct(
+            declaration, labels: HTTPSyntax.labels(node.arguments), trailingClosures: HTTPSyntax.trailingClosureCount(node)
+        ) ? .none : .unmatchedOwner
     }
 
     /// `name(` 은 소유 타입 안(또는 모듈 함수), `self.name(`·`Owner.name(` 은 증명된 소유자,
@@ -401,12 +421,16 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         let suffix = readWrapperSuffix(
             declaration, arguments: arguments, trailingClosures: HTTPSyntax.trailingClosureCount(node), context: context
         )
-        let resolution = HTTPWrapperSuffixComposer.append(suffix.expansion, to: baseResolution)
+        let composed = HTTPWrapperSuffixComposer.append(suffix.expansion, to: baseResolution)
         if !suffix.undeclared.isEmpty {
             counts.undeclaredSuffixSites.append(site(of: node, names: suffix.undeclared))
-        } else if suffix.expansion == .dynamic || (!declaration.pathSuffix.isEmpty && resolution.isDynamic) {
+        } else if suffix.expansion == .dynamic || (!declaration.pathSuffix.isEmpty && composed.isDynamic) {
             counts.wrapperSuffixUnresolvedSites.append(site(of: node, names: suffix.unresolved))
         }
+        let gaps = wrapperPathGaps(declaration, node: node, arguments: arguments)
+        if !composed.isDynamic { countPathGaps(gaps, node: node) }
+        let resolution = gaps.blocksPath
+            ? HTTPWrapperSuffixComposer.withholding(baseResolution, keepsPrefix: gaps.keepsPrefix) : composed
         emit(resolution, method: method, source: pathExpression, service: declaration.service, node: node)
         callsByWrapper[index, default: 0] += 1
     }

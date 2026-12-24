@@ -58,6 +58,21 @@ struct RouteCallLimitations {
                 + "that no scanned signature of the wrapper has, so their paths were not finalized; check its label in the "
                 + "wrapper declaration" + details(counts.undeclaredSuffixSites))
         }
+        if !counts.undeclaredPathArgumentSites.isEmpty {
+            result.append("http-wrapper-unresolved: \(counts.undeclaredPathArgumentSites.count) call(s) pass path segment "
+                + "arguments that the wrapper declaration does not mention, so their paths were not finalized; declare them "
+                + "with pathSuffix" + details(counts.undeclaredPathArgumentSites))
+        }
+        if !counts.mutatedWrapperSites.isEmpty {
+            result.append("http-wrapper-unresolved: \(counts.mutatedWrapperSites.count) constructed wrapper value(s) have a "
+                + "path property changed after construction, so their paths were not finalized"
+                + details(counts.mutatedWrapperSites, names: "properties"))
+        }
+        if !counts.unmodelledArgumentSites.isEmpty {
+            result.append("http-wrapper-arguments-unmodelled: \(counts.unmodelledArgumentSites.count) call(s) pass String or "
+                + "[String] arguments that the wrapper declaration does not mention; the emitted paths assume these "
+                + "arguments add no path segment" + details(counts.unmodelledArgumentSites))
+        }
         return result
     }
 
@@ -92,6 +107,11 @@ struct RouteCallLimitations {
         if !unresolved.isEmpty {
             result.append("http-wrapper-unresolved: \(unresolved.count) declared wrapper(s) matched no declaration or no "
                 + "call in the scanned sources: \(unresolved.joined(separator: ", "))")
+        }
+        if !counts.unmatchedConstructorSites.isEmpty {
+            result.append("http-wrapper-unresolved: \(counts.unmatchedConstructorSites.count) constructor call(s) of a "
+                + "declared owner match no declared path argument, so they were not emitted"
+                + details(counts.unmatchedConstructorSites))
         }
         return result
     }

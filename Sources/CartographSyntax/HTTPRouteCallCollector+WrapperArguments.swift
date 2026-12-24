@@ -13,6 +13,21 @@ struct HTTPWrapperSuffixReading {
     var undeclared: [String] = []
 }
 
+/// 선언이 말하지 않아 읽은 경로를 믿을 수 없게 하는 것들.
+struct HTTPWrapperPathGaps {
+    /// 이름이 경로 조각이라고 말하는데 선언에 없는 인자.
+    var pathArguments: [String] = []
+    /// 생성 뒤에 바뀐 경로 속성과 처음 바꾼 자리.
+    var mutatedProperties: [String] = []
+    var mutationSite: Syntax?
+    /// 경로에 쓰이는지 모르는 문자열 인자와 속성. 경로는 그대로 두고 알리기만 한다.
+    var unmodelled: [String] = []
+    /// 읽은 부분이 여전히 경로의 접두사인지.
+    var keepsPrefix = true
+
+    var blocksPath: Bool { !pathArguments.isEmpty || !mutatedProperties.isEmpty }
+}
+
 // MARK: - 구성된 suffix
 
 extension HTTPRouteCallCollector {
@@ -138,6 +153,112 @@ extension HTTPRouteCallCollector {
             || expression.is(DictionaryExprSyntax.self)
             || expression.is(TupleExprSyntax.self)
             || expression.is(ClosureExprSyntax.self)
+    }
+}
+
+// MARK: - 선언에 없는 인자와 생성 뒤 변경
+
+extension HTTPRouteCallCollector {
+    /// 선언이 말하지 않은 인자와 생성 뒤 속성 변경에서 경로를 바꿀 수 있는 것을 찾는다.
+    func wrapperPathGaps(
+        _ declaration: HTTPWrapperDeclaration, node: FunctionCallExprSyntax, arguments: HTTPWrapperArguments
+    ) -> HTTPWrapperPathGaps {
+        var gaps = HTTPWrapperPathGaps()
+        readUndeclaredArguments(declaration, node: node, arguments: arguments, into: &gaps)
+        if declaration.kind == .constructor { readMutations(declaration, node: node, into: &gaps) }
+        return gaps
+    }
+
+    /// 확정했을 경로를 내린 까닭을 센다. 경로를 어차피 읽지 못한 호출은 `dynamic` 사실이 이미 말한다.
+    func countPathGaps(_ gaps: HTTPWrapperPathGaps, node: FunctionCallExprSyntax) {
+        if !gaps.pathArguments.isEmpty {
+            counts.undeclaredPathArgumentSites.append(site(of: node, names: gaps.pathArguments))
+        }
+        if let mutation = gaps.mutationSite {
+            counts.mutatedWrapperSites.append(site(of: mutation, names: gaps.mutatedProperties))
+        }
+        if !gaps.blocksPath, !gaps.unmodelled.isEmpty {
+            counts.unmodelledArgumentSites.append(site(of: node, names: gaps.unmodelled))
+        }
+    }
+
+    private func readUndeclaredArguments(
+        _ declaration: HTTPWrapperDeclaration, node: FunctionCallExprSyntax, arguments: HTTPWrapperArguments,
+        into gaps: inout HTTPWrapperPathGaps
+    ) {
+        let labels = arguments.map(\.label)
+        let declared = Set(([declaration.pathArg, declaration.methodArg].compactMap(\.self) + Self.suffixBindings(declaration))
+            .compactMap { HTTPWrapperBinding.argumentIndex(for: $0, labels: labels) })
+        guard declared.count < arguments.count else { return }
+        let siblingSuffixes = siblings(of: declaration).flatMap(Self.suffixBindings)
+        let siblingIndexes = Set(siblingSuffixes.compactMap { HTTPWrapperBinding.argumentIndex(for: $0, labels: labels) })
+        let signatures = surface.viableSignatures(
+            of: declaration, labels: labels, trailingClosures: HTTPSyntax.trailingClosureCount(node)
+        )
+        for (index, argument) in arguments.enumerated() where !declared.contains(index) {
+            let parameters = Set(signatures.map { $0.signature.names[$0.mapping[index]] })
+            let kinds = Set(signatures.map { $0.signature.kinds[$0.mapping[index]] })
+            let kind = argumentKind(argument, signatureKinds: kinds, declaration: declaration)
+            let name = argument.label ?? (parameters.count == 1 ? parameters.first : nil) ?? "argument \(index)"
+            let words = parameters.union([name]).map(HTTPPathSegmentNames.init)
+            if siblingIndexes.contains(index) || (kind != .other && words.contains(where: \.isSegment)) {
+                gaps.pathArguments.append(name)
+                if words.contains(where: \.isLeading) { gaps.keepsPrefix = false }
+            } else if kind.isStringFamily {
+                gaps.unmodelled.append(name)
+            }
+        }
+    }
+
+    /// 인자가 경로 조각일 수 있는 타입인지. 시그니처, 같은 이름의 속성, 인자의 리터럴 순으로 본다.
+    private func argumentKind(
+        _ argument: (label: String?, expression: ExprSyntax), signatureKinds: Set<HTTPParameterKind>,
+        declaration: HTTPWrapperDeclaration
+    ) -> HTTPParameterKind {
+        if !signatureKinds.isEmpty, signatureKinds.allSatisfy(\.isStringFamily) { return .string }
+        if signatureKinds.count == 1, let kind = signatureKinds.first, kind != .unknown { return kind }
+        // 이니셜라이저를 못 찾았으면 멤버와이즈일 수 있다.
+        if signatureKinds.isEmpty, declaration.kind == .constructor, let label = argument.label {
+            let kind = surface.memberKind(named: label, of: declaration)
+            if kind != .unknown { return kind }
+        }
+        return HTTPParameterKind(literal: argument.expression)
+    }
+
+    private func readMutations(
+        _ declaration: HTTPWrapperDeclaration, node: FunctionCallExprSyntax, into gaps: inout HTTPWrapperPathGaps
+    ) {
+        let suffixLabels = Set((siblings(of: declaration) + [declaration]).flatMap(Self.suffixBindings).compactMap(\.label))
+        for mutation in HTTPWrapperMutationCollector.mutations(after: node) {
+            guard let property = mutation.members.first else { continue }
+            let kind = surface.memberKind(named: property, of: declaration)
+            let isPath = property == declaration.pathArg.label
+            let words = mutation.members.map(HTTPPathSegmentNames.init)
+            if isPath || suffixLabels.contains(property) || (kind != .other && words.contains(where: \.isSegment)) {
+                gaps.mutatedProperties.append(property)
+                gaps.mutationSite = gaps.mutationSite ?? mutation.node
+                // 경로 속성이 바뀌면 앞서 읽은 부분도 버린다. 뒤에 붙는 속성만 접두사를 남긴다.
+                let isTrailing = suffixLabels.contains(property) || words.contains(where: \.isTrailing)
+                if isPath || !isTrailing { gaps.keepsPrefix = false }
+            } else if kind.isStringFamily {
+                gaps.unmodelled.append(property)
+            }
+        }
+    }
+
+    /// 같은 래퍼를 가리키는 다른 선언들. 오버로드마다 선언을 나누면 한 선언의 suffix 가 다른 선언의 빈틈을 말해 준다.
+    private func siblings(of declaration: HTTPWrapperDeclaration) -> [HTTPWrapperDeclaration] {
+        wrappers.filter {
+            $0 != declaration && $0.kind == declaration.kind && $0.name == declaration.name
+                && $0.ownerMatches(declaration.ownerComponents)
+        }
+    }
+
+    private static func suffixBindings(_ declaration: HTTPWrapperDeclaration) -> [HTTPWrapperDeclaration.ArgumentBinding] {
+        declaration.pathSuffix.compactMap {
+            guard case let .argument(binding, _) = $0 else { return nil }
+            return binding
+        }
     }
 }
 
