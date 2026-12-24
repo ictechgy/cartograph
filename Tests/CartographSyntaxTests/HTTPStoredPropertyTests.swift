@@ -2065,6 +2065,24 @@ struct HTTPStoredPropertyTests {
                 body: "func Endpoint(_ value: Live) -> String { value.rawValue }\n    _ = Endpoint(.users)",
                 hosts: [nil]
             ),
+            (
+                parameters: "maybe: Other.Endpoint.Type?",
+                body: "if let Endpoint = maybe { _ = Endpoint }\n    _ = Endpoint(.users)\n    #if os(macOS)\n"
+                    + "    func Endpoint(_ value: Live) -> String { value.rawValue }\n    #endif",
+                hosts: [nil]
+            ),
+            (
+                parameters: "",
+                body: "_ = Endpoint(.users)\n    #if os(macOS)\n    #if !RELEASE\n"
+                    + "    func `Endpoint`(_ value: Live) -> String { value.rawValue }\n    #endif\n    #endif",
+                hosts: [nil]
+            ),
+            (
+                parameters: "",
+                body: "_ = Endpoint(.users)\n    #if os(macOS)\n    let Endpoint = Other.Endpoint.self\n"
+                    + "    _ = Endpoint\n    #endif",
+                hosts: ["api.example.com"]
+            ),
         ] as [(parameters: String, body: String, hosts: [String?])]
     )
     func constructorNameHiddenOnlyWhereTheLocalValueIsVisible(
@@ -2073,6 +2091,8 @@ struct HTTPStoredPropertyTests {
         // `do`·`if let`·`for`·`case let` 이 묶은 `Endpoint` 는 그 블록이 끝나면 없다. 뒤에 선언한 값도 앞의 호출에서는
         // 보이지 않는다. 함수 어디든 같은 이름의 값이 있다고 가리면 최상위 `Endpoint` 를 만드는 평범한 호출이 경로를
         // 잃는다. 값이 보이는 자리(블록 안, 안쪽 블록과 클로저)와 지역 함수가 가린 호출은 계속 정하지 않는다.
+        // 지역 함수는 `#if` 가지 안에 선언했어도 블록 어디서나 보여, 호출보다 아래에 있어도 그 호출이 부르는 이름이다.
+        // `#if` 안의 값은 선언한 뒤에야 보인다.
         let use = "func load(\(variant.parameters)) {\n    \(variant.body)\n}\n"
         let types = Self.namesakes(label: "_")
         for files in [[types + use], [types, use], [use, types]] {
@@ -2108,6 +2128,51 @@ struct HTTPStoredPropertyTests {
     }
 
     @Test(
+        "`.init(…)` 은 한정자에 옵셔널이 낀 문맥 타입에서도 감싼 타입의 이니셜라이저로 읽지 않는다",
+        arguments: [("Other?.Endpoint", nil), ("Other.Endpoint", "accounts.example.org")] as [(String, String?)],
+        [
+            "static func build() -> TYPE { .init(path: .users) }",
+            "static func build() -> String { let e: TYPE = .init(path: .users); return e.route }",
+        ]
+    )
+    func implicitInitializerUnderAnOptionalQualifier(type: (name: String, host: String?), build: String) {
+        // `Other?.Endpoint` 는 `Optional` 의 익스텐션이 선언한 타입이다. 안쪽 `?` 를 벗겨 `Other.Endpoint` 로 읽으면
+        // `Old.users` 를 받은 호출에 `Live.users` 의 URL 을 확정한다.
+        let source = Self.namesakes(label: "path") + """
+            extension Optional where Wrapped == Other {
+                struct Endpoint {
+                    let route: String
+                    init(path: Old) { route = path.rawValue }
+                }
+            }
+            extension Endpoint {
+                \(build.replacingOccurrences(of: "TYPE", with: type.name))
+            }
+
+            """
+        #expect(Self.authorities(Self.scan(files: [source], pathArg: .init(label: "path"))) == [type.host])
+    }
+
+    @Test(
+        "백틱으로 적은 제네릭 매개변수도 같은 이름의 타입을 가린다",
+        arguments: [
+            (use: "func make<`Endpoint`: Maker>(_ type: Endpoint.Type) { _ = Endpoint(.users) }", host: nil),
+            (use: "func make<Endpoint: Maker>(_ type: Endpoint.Type) { _ = Endpoint(.users) }", host: nil),
+            (use: "struct Box<`Endpoint`: Maker> {\n    func run() { _ = Endpoint(.users) }\n}", host: nil),
+            (use: "func make<T: Maker>(_ type: T.Type) { _ = Endpoint(.users) }", host: "api.example.com"),
+        ] as [(use: String, host: String?)]
+    )
+    func constructorNameHiddenByAnEscapedGenericParameter(variant: (use: String, host: String?)) {
+        // ``<`Endpoint`: Maker>`` 의 `Endpoint(.users)` 는 `Maker.init(_: Live)` 를 부른다. 선언 이름의 백틱을 벗기지
+        // 않고 비교하면 최상위 `Endpoint` 의 `init(_: Old)` 로 읽어 엉뚱한 URL 을 확정한다.
+        let types = Self.namesakes(label: "_")
+            + "protocol Maker { init(_ value: Live) }\nextension Other.Endpoint: Maker {}\n"
+        for files in [[types + variant.use + "\n"], [types, variant.use + "\n"]] {
+            #expect(Self.authorities(Self.scan(files: files)) == [variant.host])
+        }
+    }
+
+    @Test(
         "`.init(…)` 은 문맥이 타입을 적었을 때만 그 타입을 만든다고 읽는다",
         arguments: [
             (build: "static func build() -> Other.Endpoint { .init(path: .users) }", host: "accounts.example.org"),
@@ -2126,6 +2191,31 @@ struct HTTPStoredPropertyTests {
             (build: "static func build() -> Self { .init(path: .users) }", host: "api.example.com"),
             (build: "static func build() -> Endpoint { .init(path: .users) }", host: "api.example.com"),
             (build: "static func build() -> Endpoint { Self.init(path: .users) }", host: "api.example.com"),
+            (
+                build: "static func build() -> Other.Endpoint {\n        func Other() {}\n"
+                    + "        return .init(path: .users)\n    }",
+                host: "accounts.example.org"
+            ),
+            (
+                build: "static func build() -> String {\n        func Other() {}\n"
+                    + "        let value: Other.Endpoint = .init(path: .users)\n        return value.route\n    }",
+                host: "accounts.example.org"
+            ),
+            (
+                build: "static func build() -> Endpoint {\n        func Endpoint() {}\n"
+                    + "        return .init(path: .users)\n    }",
+                host: "api.example.com"
+            ),
+            (
+                build: "static func build() -> Other.Endpoint {\n        typealias Other = Int\n"
+                    + "        _ = Other.self\n        return .init(path: .users)\n    }",
+                host: "accounts.example.org"
+            ),
+            (
+                build: "static func build() -> String {\n        typealias Endpoint = Other.Endpoint\n"
+                    + "        let value: Endpoint = .init(path: .users)\n        return value.route\n    }",
+                host: nil
+            ),
             (build: "static func build() -> String { take(.init(path: .users)) }", host: nil),
             (
                 build: "static func build() -> String {\n"
@@ -2139,6 +2229,8 @@ struct HTTPStoredPropertyTests {
         // `Endpoint` 의 익스텐션 안에 적은 `.init(path:)` 도 결과 타입이 `Other.Endpoint` 인 함수가 돌려주면 그 타입을
         // 만든다. 감싸는 타입이라고 단정하면 `init(path: Old)` 로 엉뚱한 URL 을 확정한다. 인자나 클로저의 결과로 쓴
         // 것은 문맥 타입을 읽지 못해 정하지 않는다.
+        // 타입 표기의 이름은 타입만 찾는다. 본문의 `func Other() {}` 나 본문 안의 별칭은 결과 타입을 가리지 않는다.
+        // 표기를 적은 블록의 `typealias Endpoint = Other.Endpoint` 는 그 표기를 가린다.
         let source = Self.namesakes(label: "path") + """
             func take(_ e: Other.Endpoint) -> String { e.route }
             extension Endpoint {

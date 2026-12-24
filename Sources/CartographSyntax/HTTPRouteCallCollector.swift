@@ -476,7 +476,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         )
         guard let type = types.first else { return [.value(value)] }
         guard let raw = surface.rawValue(ofCase: SyntaxIdentifiers.unescaped(member.declName.baseName.text), inTypeNamed: type),
-              !isLexicalTypeShadow(named: type.first ?? "", expression: value) else { return [.value(value)] }
+              !isLexicalTypeShadow(named: type.first ?? "", at: value) else { return [.value(value)] }
         return [.literal(raw)]
     }
 
@@ -489,6 +489,8 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     /// `Other.Endpoint` 인 함수가 돌려주면 그 타입을 만든다.
     func constructedTypeNames(_ call: FunctionCallExprSyntax) -> [String]? {
         let names: [String]?
+        // 이름을 타입 표기로 적은 자리. 식에 적었으면 nil 이다.
+        var annotation: TypeSyntax?
         switch HTTPCallee(call.calledExpression) {
         case let .plain(name): names = [name]
         case let .member(base, name):
@@ -497,25 +499,31 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
             } else {
                 names = HTTPSyntax.dottedName(base).map { name == "init" ? $0 : $0 + [name] }
             }
-        case .implicit: names = Self.contextualTypeNames(of: call)
+        case .implicit:
+            annotation = Self.contextualType(of: call)
+            names = annotation.flatMap(HTTPSyntax.typeComponents)
         case nil: names = nil
         }
         guard let names, let root = names.first else { return nil }
         guard !["self", "Self"].contains(root) else { return names }
+        // 타입 표기의 이름은 타입만 찾는다. 본문의 `func Other() {}` 나 지역 값은 결과 타입 `Other.Endpoint` 를 가리지
+        // 않으므로 표기를 적은 자리에서 별칭·지역 타입·제네릭 매개변수만 본다.
+        if let annotation { return isLexicalTypeShadow(named: root, at: annotation) ? nil : names }
         // 값이 가렸는지는 호출한 자리에서 보이는 선언으로 가린다. 끝난 블록(`do { let Endpoint = … }`)이나 호출보다
         // 뒤에 선언한 지역 값은 이 호출의 이름이 아니다. 감싸는 타입의 멤버와 모듈 값은 자리와 무관하게 가린다.
         let members = BindingCollector.Context(scopes: [], enclosingTypes: HTTPSyntax.context(of: call).enclosingTypes)
         guard !functionNames.declaresLocally(root, at: call), !bindings.hasBinding(named: root, in: members),
-              !isLexicalTypeShadow(named: root, expression: ExprSyntax(call)) else { return nil }
+              !isLexicalTypeShadow(named: root, at: call) else { return nil }
         return names
     }
 
-    /// `.init(…)` 이 만드는 타입을 적은 이름들. 함수가 결과로 바로 돌려주거나 타입을 적은 변수의 초기식일 때만 안다.
+    /// `.init(…)` 이 만드는 타입을 적은 표기. 함수가 결과로 바로 돌려주거나 타입을 적은 변수의 초기식일 때만 안다.
     /// 인자나 클로저의 결과로 쓴 것은 구문만으로 문맥 타입을 모른다.
     ///
     /// 문맥이 이름만 적은 타입일 때만 읽는다. `Other.Endpoint?` 와 `Other.Endpoint!` 의 `.init(…)` 은 `Optional` 의
     /// 이니셜라이저일 수 있어(`extension Optional where Wrapped == Other.Endpoint { init(path:) }`) 벗겨 읽지 않는다.
-    private static func contextualTypeNames(of call: FunctionCallExprSyntax) -> [String]? {
+    /// 한정자에 옵셔널이 낀 `Other?.Endpoint` 도 `Optional` 의 익스텐션이 선언한 타입이라 읽지 않는다.
+    private static func contextualType(of call: FunctionCallExprSyntax) -> TypeSyntax? {
         guard let parent = call.parent else { return nil }
         var type: TypeSyntax?
         if let binding = parent.as(InitializerClauseSyntax.self)?.parent?.as(PatternBindingSyntax.self) {
@@ -539,9 +547,9 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
             // 식 하나뿐인 본문은 그 식을 돌려준다.
             type = function.signature.returnClause?.type
         }
-        guard let type, type.is(IdentifierTypeSyntax.self) || type.is(MemberTypeSyntax.self),
-              let names = HTTPSyntax.typeComponents(type), !names.isEmpty else { return nil }
-        return names
+        var qualifier = type
+        while let member = qualifier?.as(MemberTypeSyntax.self) { qualifier = member.baseType }
+        return qualifier?.is(IdentifierTypeSyntax.self) == true ? type : nil
     }
 
     /// 호출 인자마다 리터럴의 종류. 리터럴이 아니면 nil 이다.
@@ -776,7 +784,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         if let text = bindings.resolvedValue(of: value) { return [.literal(text)] }
         // 지역 타입 이름은 기존 상수 바인딩의 전역 멤버 치환도 막아야 한다.
         if let root = HTTPSyntax.dottedName(value)?.first,
-           isLexicalTypeShadow(named: root, expression: value) { return [.value(value)] }
+           isLexicalTypeShadow(named: root, at: value) { return [.value(value)] }
         if let raw = enumRawValue(value, context: context) { return [.literal(raw)] }
         if let member = value.as(MemberAccessExprSyntax.self),
            let base = member.base.flatMap(HTTPSyntax.dottedName),
@@ -814,42 +822,21 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     ) -> Bool {
         guard let root = type.first, !["self", "Self"].contains(root) else { return true }
         guard !bindings.hasBinding(named: root, in: context) else { return false }
-        return !isLexicalTypeShadow(named: root, expression: expression)
+        return !isLexicalTypeShadow(named: root, at: expression)
     }
 
     /// 값 바인딩과 별개로 현재 문맥의 타입 이름이 전역 타입을 가리는지 확인한다.
-    private func isLexicalTypeShadow(named name: String, expression: ExprSyntax) -> Bool {
-        if HTTPSyntax.surfaceTypes(of: expression).contains(where: { surface.associatedTypeNames(in: $0).contains(name) }) {
+    ///
+    /// - Parameter node: 이름을 적은 자리. 식이거나, `.init(…)` 의 타입을 정한 타입 표기다.
+    private func isLexicalTypeShadow(named name: String, at node: some SyntaxProtocol) -> Bool {
+        if HTTPSyntax.surfaceTypes(of: node).contains(where: { surface.associatedTypeNames(in: $0).contains(name) }) {
             return true
         }
-        var current = expression.parent
+        var current = node.parent
         while let syntax = current {
-            if let function = syntax.as(FunctionDeclSyntax.self),
-               function.genericParameterClause?.parameters.contains(where: { $0.name.text == name }) == true {
-                return true
-            }
-            if let initializer = syntax.as(InitializerDeclSyntax.self),
-               initializer.genericParameterClause?.parameters.contains(where: { $0.name.text == name }) == true {
-                return true
-            }
-            if let declaration = syntax.as(SubscriptDeclSyntax.self),
-               declaration.genericParameterClause?.parameters.contains(where: { $0.name.text == name }) == true {
-                return true
-            }
-            if let declaration = syntax.as(ClassDeclSyntax.self),
-               declaration.genericParameterClause?.parameters.contains(where: { $0.name.text == name }) == true {
-                return true
-            }
-            if let declaration = syntax.as(StructDeclSyntax.self),
-               declaration.genericParameterClause?.parameters.contains(where: { $0.name.text == name }) == true {
-                return true
-            }
-            if let declaration = syntax.as(EnumDeclSyntax.self),
-               declaration.genericParameterClause?.parameters.contains(where: { $0.name.text == name }) == true {
-                return true
-            }
-            if let declaration = syntax.as(ActorDeclSyntax.self),
-               declaration.genericParameterClause?.parameters.contains(where: { $0.name.text == name }) == true {
+            // 백틱으로 적은 제네릭 매개변수(``func make<`Endpoint`: Maker>``)도 같은 이름이다.
+            let generics = syntax.asProtocol(WithGenericParametersSyntax.self)?.genericParameterClause
+            if generics?.parameters.contains(where: { SyntaxIdentifiers.unescaped($0.name.text) == name }) == true {
                 return true
             }
             if let list = syntax.as(CodeBlockItemListSyntax.self), list.parent?.is(SourceFileSyntax.self) != true,

@@ -260,11 +260,21 @@ private enum HTTPNameScope {
 
     /// 블록에서 함수로 부를 수 있는 이름까지 본 것. 지역 함수는 블록 어디서나 보인다.
     static func callableDeclarations(of name: String, in list: CodeBlockItemListSyntax) -> [Declaration] {
-        let hasFunction = list.contains {
-            $0.item.as(FunctionDeclSyntax.self).map { SyntaxIdentifiers.unescaped($0.name.text) } == name
-        }
-        return (hasFunction ? [Declaration(values: [.other], start: list.position)] : [])
+        (declaresFunction(name, in: list) ? [Declaration(values: [.other], start: list.position)] : [])
             + list.flatMap { declarations(of: name, in: $0) + conditionalDeclarations(of: name, in: $0) }
+    }
+
+    /// 블록이 그 이름의 지역 함수를 선언했는지. `#if` 가지 안의 함수도 그 가지를 고른 빌드에서는 블록 어디서나
+    /// 보이므로, 호출보다 아래의 `#if os(macOS) func Endpoint(…)` 도 앞의 호출이 부르는 이름이다.
+    private static func declaresFunction(_ name: String, in list: CodeBlockItemListSyntax) -> Bool {
+        list.contains { statement in
+            if let function = statement.item.as(FunctionDeclSyntax.self) {
+                return SyntaxIdentifiers.unescaped(function.name.text) == name
+            }
+            return statement.item.as(IfConfigDeclSyntax.self)?.clauses.contains { clause in
+                clause.elements?.as(CodeBlockItemListSyntax.self).map { declaresFunction(name, in: $0) } == true
+            } == true
+        }
     }
 
     private static func conditionalDeclarations(of name: String, in statement: CodeBlockItemSyntax) -> [Declaration] {
