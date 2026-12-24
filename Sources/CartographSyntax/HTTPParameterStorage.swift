@@ -9,6 +9,16 @@ struct HTTPParameterStorage: Hashable, Sendable {
     var properties: Set<String> = []
     /// 다른 이니셜라이저에 이 매개변수를 넘긴 인자 레이블들(`self.init(kind: kind)`).
     var delegatedLabels: Set<String> = []
+}
+
+/// 이니셜라이저 본문의 대입과 위임에서 매개변수가 흘러가는 곳을 모은다.
+///
+/// 값을 그대로 옮기는 식만 따라간다: 이름 그 자체, 그 멤버와 메서드(`kind.rawValue`), 괄호·`try`·`!`·`as`,
+/// `??`·`+`·삼항 식의 가지, 문자열 보간. 조건에만 쓰인 매개변수(`self.timeout = kind == .items ? 3 : 5`)는
+/// 그 속성에 담긴 것이 아니다.
+final class HTTPParameterStorageCollector: SyntaxVisitor {
+    private let names: [String]
+    private var storage: [HTTPParameterStorage]
 
     /// 매개변수마다 하나. 본문이 없으면 모두 비어 있다.
     static func read(names: [String], body: CodeBlockSyntax?) -> [HTTPParameterStorage] {
@@ -17,18 +27,8 @@ struct HTTPParameterStorage: Hashable, Sendable {
         collector.walk(body)
         return collector.storage
     }
-}
 
-/// 이니셜라이저 본문의 대입과 위임에서 매개변수가 흘러가는 곳을 모은다.
-///
-/// 값을 그대로 옮기는 식만 따라간다: 이름 그 자체, 그 멤버와 메서드(`kind.rawValue`), 괄호·`try`·`!`·`as`,
-/// `??`·`+`·삼항 식의 가지, 문자열 보간. 조건에만 쓰인 매개변수(`self.timeout = kind == .items ? 3 : 5`)는
-/// 그 속성에 담긴 것이 아니다.
-private final class HTTPParameterStorageCollector: SyntaxVisitor {
-    private let names: [String]
-    private(set) var storage: [HTTPParameterStorage]
-
-    init(names: [String]) {
+    private init(names: [String]) {
         self.names = names
         storage = names.map { _ in HTTPParameterStorage() }
         super.init(viewMode: .sourceAccurate)

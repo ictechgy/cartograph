@@ -220,7 +220,7 @@ struct HTTPCallableSignature: Hashable, Sendable {
         self.traits = traits
         self.shadowedTypeNames = shadowedTypeNames
         self.isInExtension = isInExtension
-        storage = HTTPParameterStorage.read(names: names, body: body)
+        storage = HTTPParameterStorageCollector.read(names: names, body: body)
     }
 
     /// 그 매개변수의 값을 담는다고 볼 속성 이름들.
