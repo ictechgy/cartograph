@@ -530,8 +530,8 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     /// 타입이 적은 것만 본다. 어느 타입인지 풀지 못하면 타입을 정하지 않는다.
     ///
     /// - Parameters:
-    ///   - callee: 호출이 적은 타입의 이름들(`Other.Endpoint`). 감싸는 타입을 만드는 호출은 `Self` 다. 읽지 못했으면
-    ///     nil 이다.
+    ///   - callee: 호출이 적은 타입의 이름들(`Other.Endpoint`). 감싸는 타입을 만드는 호출은 `Self` 다. 읽지 못했거나
+    ///     호출한 자리의 지역 선언이 그 이름을 가렸으면 nil 이다.
     ///   - chain: 호출을 감싸는 타입 사슬. `path` 파일에 적힌 것이다.
     ///   - path: 호출이 있는 파일.
     func pathTypes(

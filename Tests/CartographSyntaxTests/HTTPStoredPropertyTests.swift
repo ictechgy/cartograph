@@ -574,10 +574,12 @@ struct HTTPStoredPropertyTests {
     }
 
     /// 여러 파일의 표면을 합친 뒤 파일마다 훑은 결과. `Endpoint` 의 첫 인자가 경로다.
-    private static func scan(files: [String]) -> [RouteCallScanResult] {
+    private static func scan(
+        files: [String], pathArg: HTTPWrapperDeclaration.ArgumentBinding = .init(index: 0)
+    ) -> [RouteCallScanResult] {
         let wrapper = HTTPWrapperDeclaration(
             language: "swift", kind: .constructor, owner: "Endpoint", name: "init", methodArg: nil,
-            pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root
+            pathArg: pathArg, defaultMethod: "GET", pathAnchor: .root
         )
         let paths = files.indices.map { "/p/File\($0).swift" }
         var surface = HTTPDeclarationSurface()
@@ -1950,6 +1952,103 @@ struct HTTPStoredPropertyTests {
             let other = Self.scan(files: files(types + uses("e.retries = 3")))
             #expect(other.flatMap(Self.routes) == [superclass == "Base" ? "GET /items" : "GET ?"])
         }
+    }
+
+    /// 사실마다 확정한 호스트. 확정하지 않았으면 nil 이다.
+    private static func authorities(_ results: [RouteCallScanResult]) -> [String?] {
+        results.flatMap(\.calls).map { $0.fact.isDynamic ? nil : $0.fact.authority }
+    }
+
+    /// 최상위 `Endpoint` 는 `Old` 를, `Other.Endpoint` 는 `Live` 를 받는다.
+    private static func namesakes(label: String) -> String {
+        """
+        enum Old: String { case users = "https://api.example.com/items" }
+        enum Live: String { case users = "https://accounts.example.org/users" }
+        enum Other {
+            struct Endpoint {
+                let route: String
+                init(\(label) value: Live) { route = value.rawValue }
+            }
+        }
+        struct Endpoint {
+            let route: String
+            init(\(label) value: Old) { route = value.rawValue }
+        }
+
+        """
+    }
+
+    @Test(
+        "호출한 자리의 지역 선언이 가린 이름으로 만든 타입은 모듈의 같은 이름으로 읽지 않는다",
+        arguments: [
+            (parameters: "", body: "typealias Endpoint = Other.Endpoint\n    _ = Endpoint(.users)", hosts: [nil]),
+            (
+                parameters: "",
+                body: "struct Endpoint {\n        init(_ value: Live) {}\n    }\n    _ = Endpoint(.users)", hosts: [nil]
+            ),
+            (parameters: "", body: "let Endpoint = Other.Endpoint.self\n    _ = Endpoint.init(.users)", hosts: [nil]),
+            (parameters: "Endpoint: Other.Endpoint.Type", body: "_ = Endpoint.init(.users)", hosts: [nil]),
+            (
+                parameters: "",
+                body: "do {\n        typealias Endpoint = Other.Endpoint\n        _ = Endpoint(.users)\n    }\n"
+                    + "    _ = Endpoint(.users)",
+                hosts: [nil, "api.example.com"]
+            ),
+            (parameters: "", body: "_ = Endpoint(.users)", hosts: ["api.example.com"]),
+            (parameters: "", body: "_ = Other.Endpoint(.users)", hosts: ["accounts.example.org"]),
+        ] as [(parameters: String, body: String, hosts: [String?])]
+    )
+    func constructorNameHiddenByALocalDeclaration(variant: (parameters: String, body: String, hosts: [String?])) {
+        // 함수 안의 별칭·타입·값·매개변수는 선언 표면에 없다. `Endpoint(.users)` 의 이름을 감싸는 타입과 모듈에서만
+        // 찾으면 `Other.Endpoint` 를 만드는 호출을 최상위 `Endpoint` 의 `init(_: Old)` 로 읽어 엉뚱한 URL 을 확정한다.
+        // 이미 끝난 `do` 블록의 별칭은 그 뒤의 호출을 가리지 않는다.
+        let use = "func load(\(variant.parameters)) {\n    \(variant.body)\n}\n"
+        let types = Self.namesakes(label: "_")
+        for files in [[types + use], [types, use], [use, types]] {
+            #expect(Self.authorities(Self.scan(files: files)) == variant.hosts)
+        }
+    }
+
+    @Test(
+        "`.init(…)` 은 문맥이 타입을 적었을 때만 그 타입을 만든다고 읽는다",
+        arguments: [
+            (build: "static func build() -> Other.Endpoint { .init(path: .users) }", host: "accounts.example.org"),
+            (
+                build: "static func build() -> Other.Endpoint { return .init(path: .users) }",
+                host: "accounts.example.org"
+            ),
+            (
+                build: "static func build() -> Other.Endpoint { Other.Endpoint.init(path: .users) }",
+                host: "accounts.example.org"
+            ),
+            (
+                build: "static func build() -> String { let e: Other.Endpoint = .init(path: .users); return e.route }",
+                host: "accounts.example.org"
+            ),
+            (build: "static func build() -> Self { .init(path: .users) }", host: "api.example.com"),
+            (build: "static func build() -> Endpoint { .init(path: .users) }", host: "api.example.com"),
+            (build: "static func build() -> Endpoint { Self.init(path: .users) }", host: "api.example.com"),
+            (build: "static func build() -> String { take(.init(path: .users)) }", host: nil),
+            (
+                build: "static func build() -> String {\n"
+                    + "        let make: () -> Other.Endpoint = { .init(path: .users) }\n"
+                    + "        return make().route\n    }",
+                host: nil
+            ),
+        ] as [(build: String, host: String?)]
+    )
+    func implicitInitializerTakesItsTypeFromTheContext(variant: (build: String, host: String?)) {
+        // `Endpoint` 의 익스텐션 안에 적은 `.init(path:)` 도 결과 타입이 `Other.Endpoint` 인 함수가 돌려주면 그 타입을
+        // 만든다. 감싸는 타입이라고 단정하면 `init(path: Old)` 로 엉뚱한 URL 을 확정한다. 인자나 클로저의 결과로 쓴
+        // 것은 문맥 타입을 읽지 못해 정하지 않는다.
+        let source = Self.namesakes(label: "path") + """
+            func take(_ e: Other.Endpoint) -> String { e.route }
+            extension Endpoint {
+                \(variant.build)
+            }
+
+            """
+        #expect(Self.authorities(Self.scan(files: [source], pathArg: .init(label: "path"))) == [variant.host])
     }
 
     @Test("블록이 끝나면 거기서 선언한 지역 변수가 옮겨 받은 값도 끝난다")

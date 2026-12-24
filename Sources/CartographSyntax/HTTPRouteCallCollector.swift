@@ -472,7 +472,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         guard let member = value.as(MemberAccessExprSyntax.self), member.base == nil else { return nil }
         guard HTTPSyntax.trailingClosureCount(call) == 0 else { return [.value(value)] }
         let types = surface.pathTypes(
-            of: declaration, labels: labels, callee: Self.constructedTypeNames(call), from: chain, path: surfacePath
+            of: declaration, labels: labels, callee: constructedTypeNames(call), from: chain, path: surfacePath
         )
         guard let type = types.first else { return [.value(value)] }
         guard let raw = surface.rawValue(ofCase: SyntaxIdentifiers.unescaped(member.declName.baseName.text), inTypeNamed: type),
@@ -480,17 +480,60 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         return [.literal(raw)]
     }
 
-    /// 생성자 호출이 적은 타입의 이름들. `Self(`·`self.init(`·`.init(` 은 감싸는 타입을 만든다고 보고 `Self` 다.
-    private static func constructedTypeNames(_ call: FunctionCallExprSyntax) -> [String]? {
+    /// 생성자 호출이 만드는 타입을 적은 이름들. `Self(`·`self.init(` 은 감싸는 타입이라 `Self` 다. 호출한 자리에서
+    /// 그 이름이 무엇을 가리키는지 증명하지 못하면 nil 이다.
+    ///
+    /// 함수 안의 `typealias Endpoint = Other.Endpoint` 나 `struct Endpoint`, `let Endpoint = Other.Endpoint.self`,
+    /// 매개변수 `Endpoint: Other.Endpoint.Type` 은 선언 표면에 없다. 첫 이름이 그런 지역 선언에 가렸으면 모듈의
+    /// `Endpoint` 로 읽지 않는다. `.init(…)` 은 문맥이 타입을 정한다. 감싸는 타입 안에 적었어도 결과 타입이
+    /// `Other.Endpoint` 인 함수가 돌려주면 그 타입을 만든다.
+    func constructedTypeNames(_ call: FunctionCallExprSyntax) -> [String]? {
+        let names: [String]?
         switch HTTPCallee(call.calledExpression) {
-        case let .plain(name): return [name]
+        case let .plain(name): names = [name]
         case let .member(base, name):
-            if HTTPSyntax.isSelfReference(base) { return name == "init" ? ["Self"] : nil }
-            guard let dotted = HTTPSyntax.dottedName(base) else { return nil }
-            return name == "init" ? dotted : dotted + [name]
-        case .implicit: return ["Self"]
-        case nil: return nil
+            if HTTPSyntax.isSelfReference(base) {
+                names = name == "init" ? ["Self"] : nil
+            } else {
+                names = HTTPSyntax.dottedName(base).map { name == "init" ? $0 : $0 + [name] }
+            }
+        case .implicit: names = Self.contextualTypeNames(of: call)
+        case nil: names = nil
         }
+        let context = HTTPSyntax.context(of: call)
+        guard let names, staticLookupIsUnbound(names, expression: ExprSyntax(call), context: context)
+        else { return nil }
+        return names
+    }
+
+    /// `.init(…)` 이 만드는 타입을 적은 이름들. 함수가 결과로 바로 돌려주거나 타입을 적은 변수의 초기식일 때만 안다.
+    /// 인자나 클로저의 결과로 쓴 것은 구문만으로 문맥 타입을 모른다.
+    private static func contextualTypeNames(of call: FunctionCallExprSyntax) -> [String]? {
+        guard let parent = call.parent else { return nil }
+        var type: TypeSyntax?
+        if let binding = parent.as(InitializerClauseSyntax.self)?.parent?.as(PatternBindingSyntax.self) {
+            type = binding.typeAnnotation?.type
+        } else if parent.is(ReturnStmtSyntax.self) {
+            // `return` 은 가장 가까운 함수나 클로저에서 나간다. 함수일 때만 결과 타입을 적어 둔다.
+            var current = parent.parent
+            while let syntax = current, type == nil {
+                if let function = syntax.as(FunctionDeclSyntax.self) {
+                    type = function.signature.returnClause?.type
+                    break
+                }
+                if syntax.is(ClosureExprSyntax.self) || syntax.is(AccessorDeclSyntax.self)
+                    || syntax.is(VariableDeclSyntax.self) || syntax.is(SubscriptDeclSyntax.self)
+                    || syntax.is(InitializerDeclSyntax.self) || syntax.is(DeinitializerDeclSyntax.self) { break }
+                current = syntax.parent
+            }
+        } else if let list = parent.as(CodeBlockItemSyntax.self)?.parent?.as(CodeBlockItemListSyntax.self),
+                  list.count == 1,
+                  let function = list.parent?.as(CodeBlockSyntax.self)?.parent?.as(FunctionDeclSyntax.self) {
+            // 식 하나뿐인 본문은 그 식을 돌려준다.
+            type = function.signature.returnClause?.type
+        }
+        guard let names = type.flatMap(HTTPSyntax.typeComponents), !names.isEmpty else { return nil }
+        return names
     }
 
     /// 인자 값의 모양. 동사 판정에 필요한 만큼만 가른다.
