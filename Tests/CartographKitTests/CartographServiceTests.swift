@@ -309,6 +309,48 @@ struct CartographServiceTests {
         #expect(identifiers == ["cycle", "unused-symbol", "layer-violation"])
     }
 
+    /// `dead` 의 비집계 경고 세 가지를 하나씩 내는 프로젝트.
+    private func uncountedWarningService(root: String, fileSystem: InMemoryFileSystem) -> CartographService {
+        let ignored = root + "/Sources/Ignored.swift"
+        var builder = SnapshotBuilder(path: root + "/Sources/App.swift")
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Store", kind: .structType, line: 2, accessibility: .publicLevel)
+        builder.symbol("last", kind: .property, line: 3, parent: "Store")
+        builder.symbol("Used", kind: .structType, path: ignored, attributes: [.ignoreComment, .ignoreAllComment])
+        for target in ["Store", "last", "Used"] {
+            builder.reference(from: "App", to: target, kind: .reference)
+        }
+        var snapshot = builder.build()
+        snapshot.propertyAccesses = ["last": PropertyAccessFacts(hasWrite: true)]
+        var configuration = CartographConfiguration.default
+        configuration.projectPath = root
+        configuration.reportFormat = .json
+        return CartographService(configuration: configuration, environment: .init(
+            fileSystem: fileSystem, indexProviderOverride: StaticIndexProvider(snapshot), usesSyntaxCache: false))
+    }
+
+    @Test("dead 가 베이스라인으로 거르는 비집계 경고를 baseline 이 전부 기록하고 다른 체크아웃에서도 맞는다")
+    func baselineRecordsEveryWarningDeadSuppresses() throws {
+        // 기록하지 못하는 경고는 베이스라인을 새로 써도 `dead` 에 계속 남는다.
+        let rules: Set<String> = ["assign-only", "superfluous-ignore", "redundant-public"]
+        let recording = InMemoryFileSystem()
+        let recorder = uncountedWarningService(root: "/p", fileSystem: recording)
+        let before = try recorder.detectUnusedCode()
+        for rule in rules { #expect(before.output.contains(rule)) }
+        let diagnostics = try recorder.collectAllDiagnostics()
+        #expect(rules.isSubset(of: Set(diagnostics.map(\.ruleIdentifier))))
+        _ = try recorder.writeBaseline(diagnostics: diagnostics, to: Cartograph.defaultBaselineFileName)
+        let recorded = try recording.readText(at: "/p/" + Cartograph.defaultBaselineFileName)
+        #expect(!recorded.contains("/p/"))
+
+        for root in ["/p", "/q"] {
+            let checkout = InMemoryFileSystem(files: [root + "/" + Cartograph.defaultBaselineFileName: recorded])
+            let after = try uncountedWarningService(root: root, fileSystem: checkout).detectUnusedCode()
+            #expect(after.suppressedCount == rules.count)
+            for rule in rules { #expect(!after.output.contains(rule)) }
+        }
+    }
+
     @Test("프로젝트 경로가 없으면 현재 디렉터리를 쓴다")
     func fallsBackToCurrentDirectory() {
         let service = CartographService(

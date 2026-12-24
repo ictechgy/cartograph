@@ -417,7 +417,8 @@ cartograph fix --apply --verify-command '["swift","build","--build-tests"]'
 
 Two warning classes are mechanically fixable, and only those two: `unused-import` removes the
 import declaration, and `unused-parameter` drops the parameter's internal name while keeping its
-argument label (`func f(retry:)` becomes `func f(retry _:)` — the label is never dropped).
+argument label (`func f(retry:)` becomes `func f(retry _:)` — the label is never dropped). A lone
+subscript parameter name is not a label, so `subscript(index: Int)` becomes `subscript(_: Int)`.
 Everything else that `dead` reports needs a human decision.
 
 The default is a dry run. Every edit is looked up in the current source rather than applied by
@@ -436,8 +437,9 @@ Sources/Net/Client.swift:42:30: parameter 'retry' of 'Net.fetch(_:retry:)' is ne
 ```
 
 Run it on a fresh build: the plan comes from the same index `dead` reads, and a stale index makes
-edits get skipped rather than misplaced. `--format json` returns the `mechanical-fixes` document
-with each edit's file, position, rule and replacement text.
+edits get skipped rather than misplaced. A file edited after its index unit was written reports no
+`unused-import` until it is rebuilt, because the index cannot see a use added since. `--format json`
+returns the `mechanical-fixes` document with each edit's file, position, rule and replacement text.
 
 `--verify-command` is a JSON argv array executed directly at the physical project root with
 the inherited environment; it is not interpreted as shell text. `--verify-timeout` defaults to
@@ -1764,15 +1766,16 @@ cartograph baseline --write .cartograph-baseline.json
 ```
 
 Records today's findings so only *new* ones fail the build. Fingerprints are USR-based, so moving
-code up and down a file does not resurrect a suppressed finding. The record includes the
-`unused-import` and `unused-parameter` warnings that `fix` acts on, so a `fix --strict` dry run
-fails only on new ones, and `dead` counts those warnings as suppressed. An import has no USR, so it
-is identified by its file and the imported name, with the file written relative to the project
-root: the committed baseline matches in a checkout at another path. A file outside the project
-root keeps its absolute path. A cycle is identified by the nodes of its representative path, so a
-component whose representative changes — after an edit inside it, or when a release picks a
-different representative, which the changelog calls out — is reported as new and its old entry no
-longer matches; review it and rewrite the baseline.
+code up and down a file does not resurrect a suppressed finding. The record includes every warning
+`dead` reports (`unused-import`, `unused-parameter`, `assign-only`, `superfluous-ignore` and
+`redundant-public`), so `dead` counts the accepted ones as suppressed and a `fix --strict` dry run
+fails only on new ones. An import and a file-level `cartograph:ignore:all` comment have no USR, so
+they are identified by their file (an import also by the imported name), with the file written
+relative to the project root: the committed baseline matches in a checkout at another path. A file
+outside the project root keeps its absolute path. A cycle is identified by the nodes of its
+representative path, so a component whose representative changes — after an edit inside it, or when
+a release picks a different representative, which the changelog calls out — is reported as new and
+its old entry no longer matches; review it and rewrite the baseline.
 
 Where the file is written is always an explicit decision: `--write`, or the project root default
 (`.cartograph-baseline.json`) when the configuration sets no `baseline_path`. The `baseline_path`
@@ -1934,15 +1937,15 @@ fill that gap, and every one of them records *why* so `--explain` can answer for
 | `@objc`, `@objcMembers` (cascading to members), Clang `c:` USRs | Objective-C runtime |
 | `@IBOutlet`, `@IBAction`, `@IBInspectable`, `@IBSegueAction` | Interface Builder |
 | Types named by `customClass` in a `.xib` or `.storyboard` | only Interface Builder references them |
-| Cases of raw-value enums | `init(rawValue:)` is dynamic |
+| Cases of raw-value and `CaseIterable` enums | `init(rawValue:)` and `allCases` are dynamic — only once the enum itself is reachable |
 | `CodingKeys` cases | synthesized `Codable` |
-| `wrappedValue`, `projectedValue` on `@propertyWrapper` types | wrapper contract |
+| `wrappedValue`, `projectedValue`, initializers and `static subscript(_enclosingInstance:…)` on `@propertyWrapper` types | wrapper contract |
 | `build*` on `@resultBuilder` types | builder contract |
 | Stored properties of `Codable` types | synthesized coding leaves no reference |
 | Cases of `Codable` enums without raw values (`retain_codable_properties`) | synthesized decoding creates them by name |
 | Stored properties of `Equatable`/`Hashable` (and `Comparable`) types | synthesized `==`/`hash(into:)` leaves no reference |
 | Members that override or satisfy a declaration outside the analyzed code | the framework calls them — the owning type is not kept by this rule |
-| `subscript(dynamicMember:)`, `@_dynamicReplacement`, `dynamic` | dynamic dispatch |
+| `subscript(dynamicMember:)`, `dynamicallyCall` on `@dynamicCallable` types, `@_dynamicReplacement`, `dynamic` | dynamic dispatch |
 | Compiler-synthesized declarations | you cannot delete them — they do not keep their type alive either |
 | `// cartograph:ignore`, `// cartograph:ignore:all` | you said so |
 | `retained_names`, `retained_files` globs | you said so |
@@ -1967,6 +1970,11 @@ leaves no index evidence, so keeping it is the conservative side; turn them off 
 properties reported. These two reasons apply only when the containing type is reachable.
 A nested, never-created `Equatable` or `Hashable` type cannot retain an otherwise unused outer
 type through its stored properties. `Codable` and explicit retention rules remain separate.
+
+**Enum cases do not keep their enum alive.** `init(rawValue:)`, `allCases` and synthesized decoding
+create cases nobody names, but only for code that names the enum, so an enum nothing refers to is
+reported once, as the enum. `CodingKeys` stay unconditional: synthesized coding leaves no reference
+to them, so their owner never looks reachable.
 
 These conformances are read from the compiler index as well as the inheritance clause, so they also
 apply when written as `Swift.Codable`, as a composition (`Codable & Hashable`), through a type alias
@@ -2046,7 +2054,11 @@ override the extension's default access.
   configuration, and never re-read the working tree through a filter. They also never fetch a
   missing object from a partial clone's promisor remote (`GIT_NO_LAZY_FETCH=1`), because that fetch
   runs commands the repository's configuration chooses (`remote.<name>.uploadpack`,
-  `core.sshCommand`, an `ext::` URL). As a result a tracked file that is byte-identical but
+  `core.sshCommand`, an `ext::` URL); an empty `GIT_ALLOW_PROTOCOL` covers git versions that do not
+  know that variable. Every inherited `GIT_*` variable is dropped first: inside a git hook `GIT_DIR`
+  would otherwise answer for another repository. That includes `GIT_CONFIG_*`, so put settings such as
+  `safe.directory` in a git configuration file. A lookup that has not finished after 300 seconds is
+  stopped and fails. As a result a tracked file that is byte-identical but
   stat-changed (for example in a copied working tree, until git refreshes its index) is reported as
   changed; a file a filter normalized, such as Git LFS, looks changed and makes the traversal omit
   its `HEAD` revision; a submodule makes the traversal omit the revision; and a filter driver whose

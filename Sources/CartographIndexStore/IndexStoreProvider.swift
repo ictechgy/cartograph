@@ -293,8 +293,9 @@ public struct IndexStoreProvider: IndexProviding {
                     location: location,
                     module: occurrence.location.moduleName
                 ))
-            } else if occurrenceReferences.isEmpty, occurrence.roles.contains(.reference),
-                      !occurrence.roles.contains(.implicit) {
+            } else if occurrenceReferences.isEmpty, !IndexStoreMapping.hasOwningDeclaration(occurrence),
+                      occurrence.roles.contains(.reference), !occurrence.roles.contains(.implicit) {
+                // 소유자가 자기 자신이라 버린 참조는 소유자를 모르는 참조가 아니다.
                 // 암시적 발생은 매크로가 펼친 코드다. 위치가 사용자가 쓴 자리가 아니라
                 // 속성 줄이라, 위치로 소유자를 찾으면 앞 선언에 붙는다.
                 unattributed.append((

@@ -9,7 +9,8 @@ import CartographCore
 /// 보고 조건은 전부 보존 방향이다. 어느 모듈 소유인지 알 수 없는 참조
 /// (인덱스에 선언이 없는 clang 심볼 등)가 하나라도 있는 파일이나, import 없이
 /// 참조된 모듈이 있는 파일(어떤 import가 재수출로 그 모듈을 공급했을 수 있다)
-/// 에서는 import를 미사용으로 보고하지 않는다.
+/// 에서는 import를 미사용으로 보고하지 않는다. 인덱스보다 새로운 소스도 같다 —
+/// import는 지금 소스에서, 사용 근거는 예전 소스에서 와서 둘을 맞댈 수 없다.
 public enum UnusedImportAnalyzer {
     /// `import` 없이 참조할 수 있는 모듈들.
     ///
@@ -53,6 +54,7 @@ public enum UnusedImportAnalyzer {
             for fact in fileImports {
                 // 파일에 `#if` 가 있으면 다른 구성의 분기가 이 모듈을 쓸 수 있다. 인덱스는 그 분기를 보지 못한다.
                 guard !fact.isConditional, fact.fileHasConditionalCompilation != true,
+                      fact.sourceIsNewerThanIndex != true,
                       !fact.isReexported, !fact.isIgnored, !fact.module.isEmpty,
                       !usage.referencedModules.contains(fact.module)
                 else { continue }

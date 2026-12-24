@@ -316,9 +316,15 @@ public struct RetentionPolicy: Sendable {
         if parent.attributes.contains(.propertyWrapper) {
             // 래퍼를 붙이는 자리에서 컴파일러가 부르는 init(wrappedValue:)는
             // 인덱스에 호출로 남지 않는다.
-            if Self.propertyWrapperMembers.contains(node.baseName) || node.kind == .initializer {
+            if Self.propertyWrapperMembers.contains(node.baseName) || node.kind == .initializer
+                || Self.isEnclosingInstanceSubscript(node) {
                 reasons.append(.propertyWrapperRequirement)
             }
+        }
+        // `callable(1, 2)` 를 컴파일러가 `dynamicallyCall(withArguments:)` 로 바꾸지만 인덱스에는 값의 참조만
+        // 남는다. 미사용으로 보고해 지우면 호출하는 자리가 컴파일되지 않는다.
+        if parent.attributes.contains(.dynamicCallable), node.baseName == Self.dynamicCallMethodName {
+            reasons.append(.dynamicDispatch)
         }
         if parent.attributes.contains(.resultBuilder), node.baseName.hasPrefix("build") {
             reasons.append(.resultBuilderRequirement)
@@ -440,6 +446,9 @@ public struct RetentionPolicy: Sendable {
         // 이때도 합성 `==` 가 저장 프로퍼티를 읽는다.
         "s:SL": .equatable,  // Comparable
         "s:SH": .hashable,  // Hashable
+        // 원시값 케이스는 소유 타입이 도달할 때만 보존한다(`needsReachableOwner`). 합성 코딩은 `CodingKeys` 를
+        // 부르는 참조를 남기지 않으므로, 별칭이나 프로젝트 프로토콜로 준수를 적은 키 열거형도 키로 알아봐야 한다.
+        "s:s9CodingKeyP": .codingKey,  // CodingKey
     ]
 
     /// 선언(타입·익스텐션·프로토콜) USR 마다 인덱스가 증명한 합성 준수 표식. 프로토콜을 거친 준수를 포함한다.
@@ -490,6 +499,16 @@ public struct RetentionPolicy: Sendable {
 
     /// `@propertyWrapper` 규약이 요구하는 멤버 이름.
     static let propertyWrapperMembers: Set<String> = ["wrappedValue", "projectedValue"]
+    /// 래퍼를 가진 클래스 인스턴스를 받는 정적 첨자인지.
+    ///
+    /// 컴파일러는 클래스 프로퍼티에 붙은 래퍼를 `wrappedValue` 대신
+    /// `static subscript(_enclosingInstance:wrapped:storage:)`(투영은 `projected:`)로 읽고 쓴다. 그 호출도
+    /// 인덱스에 남지 않는다. 다른 첨자는 소스가 직접 부르므로 첫 레이블로만 고른다.
+    private static func isEnclosingInstanceSubscript(_ node: GraphNode) -> Bool {
+        node.kind == .subscriptDeclaration && node.name.hasPrefix("subscript(_enclosingInstance:")
+    }
+    /// `@dynamicCallable` 타입이 제공해야 하는 메서드 이름.
+    static let dynamicCallMethodName = "dynamicallyCall"
     /// `@main` 타입이 제공해야 하는 진입 메서드 이름.
     static let entryPointMethodName = "main"
 }

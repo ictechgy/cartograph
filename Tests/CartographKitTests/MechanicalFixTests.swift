@@ -122,6 +122,79 @@ struct MechanicalFixTests {
         #expect(second.skipped.first?.reason == "notFound")
     }
 
+    @Test("인덱스보다 새로운 소스의 import 는 지우지 않고, 인덱스가 따라잡으면 지운다")
+    func leavesImportsOfStaleSourcesAlone() throws {
+        // 인덱스를 만든 뒤 Combine 사용처를 더했다. import 자리는 그대로라 지우면 빌드가 깨진다.
+        let edited = Self.source + "\nlet subject = PassthroughSubject<Int, Never>()\n"
+        for (modified, removes) in [(200.0, false), (50.0, true)] {
+            let fileSystem = fileSystem(edited)
+            fileSystem.setModificationDate(Date(timeIntervalSince1970: modified), for: Self.sourcePath)
+            var snapshot = snapshot()
+            snapshot.indexedFileDates = [Self.sourcePath: Date(timeIntervalSince1970: 100)]
+            let service = service(snapshot: snapshot, fileSystem: fileSystem)
+            let plan = try document(try service.mechanicalFixes(apply: false, format: "json"))
+            #expect(plan.edits.contains { $0.rule == "unused-import" } == removes)
+            #expect(try service.detectUnusedCode().output.contains("import 'Combine' is never used") == removes)
+            _ = try service.mechanicalFixes(apply: true, format: "json")
+            #expect(try contents(fileSystem).contains("import Combine") == !removes)
+        }
+    }
+
+    /// 같은 모듈을 두 줄에서 import 하는 파일.
+    private static let duplicateImports = "import Combine\nimport Foundation\nimport Combine\n\nfunc caller() {}\n"
+
+    private func duplicateImportService(
+        fileSystem: InMemoryFileSystem, reportScope: ReportScope? = nil
+    ) -> CartographService {
+        var builder = SnapshotBuilder(path: Self.sourcePath)
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("caller", name: "caller()", kind: .function, path: Self.sourcePath, line: 5, column: 6)
+        builder.reference(from: "App", to: "caller", kind: .call, path: Self.sourcePath)
+        builder.fileModuleUsage(
+            path: Self.sourcePath, owningModule: "App", referencedModules: ["App", "Foundation"])
+        return service(snapshot: builder.build(), fileSystem: fileSystem, reportScope: reportScope)
+    }
+
+    @Test("같은 import 가 두 줄이면 발견마다 자기 줄을 고친다")
+    func fixesEachDuplicateImportAtItsOwnLine() throws {
+        let fileSystem = fileSystem(Self.duplicateImports)
+        let service = duplicateImportService(fileSystem: fileSystem)
+        let plan = try document(try service.mechanicalFixes(apply: false, format: "json"))
+        #expect(plan.edits.map(\.line) == [1, 3])
+        #expect(plan.skippedCount == 0)
+        _ = try service.mechanicalFixes(apply: true, format: "json")
+        #expect(try contents(fileSystem) == "import Foundation\n\nfunc caller() {}\n")
+    }
+
+    @Test("줄 범위가 둘째 import 만 고르면 첫째 줄은 건드리지 않는다", arguments: [1, 3])
+    func scopedDuplicateImportEditsOnlyTheSelectedLine(line: Int) throws {
+        let fileSystem = fileSystem(Self.duplicateImports)
+        let service = duplicateImportService(fileSystem: fileSystem, reportScope: ReportScope(
+            files: [Self.sourcePath], changedLines: [Self.sourcePath: [line...line]]))
+        let plan = try document(try service.mechanicalFixes(apply: false, format: "json"))
+        #expect(plan.edits.map(\.line) == [line])
+        _ = try service.mechanicalFixes(apply: true, format: "json")
+        let expected = line == 1
+            ? "import Foundation\nimport Combine\n\nfunc caller() {}\n"
+            : "import Combine\nimport Foundation\n\nfunc caller() {}\n"
+        #expect(try contents(fileSystem) == expected)
+    }
+
+    @Test("베이스라인은 줄이 밀려도 두 줄의 같은 import 를 함께 받아들인다")
+    func baselineKeepsDuplicateImportSubjectsStable() throws {
+        // 줄을 주체에 넣으면 위에 한 줄만 더해도 받아들인 발견이 새 발견으로 돌아온다.
+        let recorder = duplicateImportService(fileSystem: fileSystem(Self.duplicateImports))
+        let moved = fileSystem("// moved\n" + Self.duplicateImports)
+        try moved.write(
+            JSONEncoder.cartographDefault().encode(Baseline.capturing(try recorder.collectAllDiagnostics())),
+            to: "/p/.cartograph-baseline.json"
+        )
+        let plan = try document(
+            try duplicateImportService(fileSystem: moved).mechanicalFixes(apply: false, format: "json"))
+        #expect(plan.editCount == 0)
+        #expect(plan.suppressedCount == 2)
+    }
+
     @Test("자리가 어긋난 파라미터는 건너뛰고 이유를 남긴다")
     func skipsMismatchedParameterLocation() throws {
         let fileSystem = fileSystem()

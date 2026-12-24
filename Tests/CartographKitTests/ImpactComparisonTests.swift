@@ -731,6 +731,25 @@ struct ImpactComparisonTests {
         #expect(moved.snapshot.fileModuleUsages["/sdk/Bridging.h"]?.hasUnattributedReferences == true)
     }
 
+    @Test("스냅샷 재기준화는 import 의 위치만 바꾸고 판정 표식을 전부 보존한다")
+    func rebaseKeepsEveryImportFlag() throws {
+        // 필드를 하나씩 옮겨 적으면 빠진 필드가 조용히 기본값이 된다. `ignore:all` 출처를 잃으면 같은 소스를
+        // 다른 경로에 체크아웃했다는 이유로 불필요한 무시 주석 판정이 달라진다.
+        let original = IndexedImport(
+            modulePath: ["Foundation", "Date"], scopedKind: "struct", isConditional: true, isReexported: true,
+            isIgnored: true, isIgnoredOnlyByFileComment: true, fileHasConditionalCompilation: true,
+            sourceIsNewerThanIndex: true, location: .init(path: "/old/Sources/App.swift", line: 3, column: 5)
+        )
+        var snapshot = IndexSnapshot()
+        snapshot.imports = [original]
+        let document = AnalysisSnapshotDocument(projectRoot: "/old", snapshot: snapshot)
+        let moved = try #require(document.rebased(to: "/new").snapshot.imports.first)
+        #expect(moved.isIgnoredOnlyByFileComment)
+        #expect(moved.sourceIsNewerThanIndex == true)
+        #expect(moved.location == .init(path: "/new/Sources/App.swift", line: 3, column: 5))
+        #expect(moved.relocated(to: original.location) == original)
+    }
+
     @Test("스냅샷 캡처는 잘린 파일의 import와 모듈 사용 근거를 담지 않는다")
     func captureDropsImportFactsOfExcludedFiles() throws {
         // 남은 정점이 없는 파일의 import는 판정 재료가 못 된다 — 그대로 담으면

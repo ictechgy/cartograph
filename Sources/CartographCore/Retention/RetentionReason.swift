@@ -98,6 +98,8 @@ public enum RetentionReason: String, Codable, Sendable, CaseIterable {
         switch self {
         // 합성 디코딩이 만드는 Codable 열거형 케이스도 그 열거형을 누군가 디코딩할 때만 필요하다.
         case .externalConformance, .externalOverride, .equatableProperty, .hashableProperty, .codableEnumCase: true
+        // `init(rawValue:)` 와 `allCases` 도 그 열거형을 이름으로 부르는 코드가 있어야 케이스를 만든다.
+        case .rawRepresentableEnumCase, .caseIterableEnumCase: true
         default: false
         }
     }
@@ -116,6 +118,8 @@ public enum RetentionReason: String, Codable, Sendable, CaseIterable {
         switch self {
         case .compilerSynthesized, .compileTimeReference, .externalConformance, .externalOverride,
              .equatableProperty, .hashableProperty, .codableEnumCase: false
+        // 케이스가 열거형을 살리면 아무도 쓰지 않는 `enum Legacy: String` 이 한 번도 보고되지 않는다.
+        case .rawRepresentableEnumCase, .caseIterableEnumCase: false
         default: true
         }
     }

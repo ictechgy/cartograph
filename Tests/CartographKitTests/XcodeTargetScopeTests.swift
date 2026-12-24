@@ -213,6 +213,35 @@ struct XcodeTargetScopeTests {
         #expect(fixture.scope().evidenceStatus == "unknown")
     }
 
+    @Test("test-run 행의 이름이나 번들 경로가 없거나 문자열이 아니면 이유를 담아 거부한다",
+        arguments: ["BlueprintName", "TestBundlePath"], [nil, 7] as [Int?])
+    func refusesMalformedTestRunRows(key: String, value: Int?) throws {
+        // xctestrun 은 도구 밖에서 만든 입력이다. 형식이 어긋나도 프로세스를 중단하지 않고 범위를 모른다고 답한다.
+        var fixture = try fixture()
+        try rewriteTestRun(&fixture) { rows in rows[0][key] = value }
+        let result = fixture.scope()
+        #expect(result.evidenceStatus == "unknown")
+        #expect(result.limitations.contains { $0.contains("disagree with the scheme universe") })
+    }
+
+    @Test("선택 이름이 겹쳐 집합 비교를 통과한 이름 없는 행도 구조화된 오류가 된다")
+    func namelessTestRunRowIsAStructuredError() throws {
+        // 이름은 집합으로 견주므로, 선택 이름이 겹치면 이름 없는 행이 개수와 집합을 모두 만족한다.
+        let root = "/capture/DerivedData/Build/Products"
+        let bundle: [String: Any] = ["TestBundlePath": "__TESTROOT__/Debug/Checks.xctest"]
+        let rows = [bundle, bundle.merging(["BlueprintName": "Checks"]) { $1 }]
+        let data = try PropertyListSerialization.data(
+            fromPropertyList: ["TestConfigurations": [["TestTargets": rows]]], format: .xml, options: 0)
+        #expect {
+            try XcodeTargetScopeStore(fileSystem: InMemoryFileSystem()).validateTestRun(
+                data, selected: ["Checks", "Checks"], settings: [], productRoot: root,
+                closureProducts: [], testHosts: [:])
+        } throws: { error in
+            guard case let .invalidConfiguration(_, reason) = error as? CartographError else { return false }
+            return reason.contains("no blueprint name")
+        }
+    }
+
     @Test("표준 XCTest host macro와 바이트만 허용하고 host 변경을 거부한다")
     func standardHostAndProductDependencies() throws {
         var fixture = try fixture()

@@ -142,6 +142,39 @@ struct BaselineTests {
         #expect(Baseline.capturing([outside]).fingerprints == [outside.fingerprint])
     }
 
+    /// `path` 의 불필요한 무시 주석 진단. 파일 범위면 주체가 경로를, 선언 범위면 USR 을 품는다.
+    private func superfluousIgnore(at path: String, wholeFile: Bool) throws -> Diagnostic {
+        var builder = SnapshotBuilder(path: path)
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Used", kind: .structType, path: path,
+            attributes: wholeFile ? [.ignoreComment, .ignoreAllComment] : [.ignoreComment])
+        builder.reference(from: "App", to: "Used", kind: .reference)
+        let snapshot = builder.build()
+        let graph = GraphBuilder(options: .init(level: .symbol)).build(from: snapshot)
+        let report = ReachabilityAnalyzer().analyze(graph: graph, snapshot: snapshot)
+        return try #require(AnalysisDiagnostics.superfluousIgnoreDiagnostics(for: report).first)
+    }
+
+    @Test("파일 범위 무시 주석 지문도 루트 기준 상대 경로로 기록하고 다른 루트에서 맞는다")
+    func recordsFileIgnoreFingerprintsRelativeToTheRoot() throws {
+        let recorded = Baseline.capturing(
+            [try superfluousIgnore(at: "/private/tmp/p/Sources/A.swift", wholeFile: true)],
+            relativeToBaseVariants: ["/tmp/p", "/private/tmp/p"]
+        )
+        #expect(recorded.fingerprints == ["superfluous-ignore|ignore:file:Sources/A.swift"])
+        let moved = recorded.resolvingRelativePaths(againstBaseVariants: ["/q"])
+        #expect(moved.filtering([try superfluousIgnore(at: "/q/Sources/A.swift", wholeFile: true)]).isEmpty)
+        #expect(moved.filtering([try superfluousIgnore(at: "/q/Sources/B.swift", wholeFile: true)]).count == 1)
+
+        // 선언 하나의 주석은 경로를 품지 않고, 루트 밖 파일은 상대화할 수 없다.
+        let declaration = try superfluousIgnore(at: "/p/Sources/A.swift", wholeFile: false)
+        let outside = try superfluousIgnore(at: "/elsewhere/A.swift", wholeFile: true)
+        let kept = Baseline.capturing([declaration, outside], relativeToBaseVariants: ["/p"])
+        #expect(kept.fingerprints == [declaration.fingerprint, outside.fingerprint].sorted())
+        // 예전처럼 절대 경로로 적힌 지문은 같은 자리에서 계속 맞는다.
+        #expect(kept.resolvingRelativePaths(againstBaseVariants: ["/p"]).filtering([outside]).isEmpty)
+    }
+
     @Test("예전처럼 절대 경로로 적은 import 지문도 같은 루트에서는 계속 거른다")
     func keepsMatchingAbsoluteImportFingerprints() throws {
         let inside = try unusedImport(at: "/p/Sources/A.swift")

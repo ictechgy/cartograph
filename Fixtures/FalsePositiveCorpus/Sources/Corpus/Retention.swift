@@ -42,7 +42,45 @@ struct DeadPreferencesController {
     let gateway: Int
 }
 
+/// 아무도 부르지 않는 원시값 열거형.
+///
+/// 케이스가 `init(rawValue:)` 로 만들어질 수 있다는 근거가 열거형까지 살리던 시절에는 침묵했다.
+/// 그 근거는 열거형을 이름으로 부르는 코드가 있어야 성립한다. 케이스 넷이 아니라 타입 한 건으로 보고한다.
+enum DeadRawStatus: String {
+    case active
+    case archived
+}
+
+/// 아무도 부르지 않는 CaseIterable 열거형. `allCases` 도 타입을 이름으로 불러야 한다.
+enum DeadFilterOption: CaseIterable {
+    case all
+    case recent
+}
+
 // MARK: - 살아야 하는 것
+
+/// 케이스 이름을 소스에서 부르지 않고 원시값으로만 만드는 열거형. 케이스도 보고되면 안 된다.
+enum LiveRawStatus: String {
+    case active
+    case archived
+}
+
+/// 키 열거형의 준수를 별칭과 프로젝트 프로토콜로 적었다. 상속 절에는 `CodingKey` 라는 글자가 없다.
+///
+/// 합성 코딩은 `CodingKeys` 를 참조로 남기지 않는다. 원시값 케이스로만 보면 소유 타입이 도달하지 않아
+/// 살아 있는 Codable 타입의 키가 보고된다.
+typealias CorpusKeyAlias = CodingKey
+protocol CorpusProjectKey: CodingKey {}
+
+struct AliasKeyedPayload: Encodable {
+    let title: String
+    enum CodingKeys: String, CorpusKeyAlias { case title = "t" }
+}
+
+struct ProjectKeyedPayload: Encodable {
+    let title: String
+    enum CodingKeys: String, CorpusProjectKey { case title = "t" }
+}
 
 /// 다른 뷰의 body 안에서만 쓰이는 뷰. 보고되면 안 된다.
 struct LiveBadge: View {
@@ -80,4 +118,8 @@ public func exerciseRetentionShapes() {
     _ = LiveScreen()
     _ = LiveSettings(value: 1)
     _ = LiveEvent.fired(LivePayload(n: 1))
+    _ = LiveRawStatus(rawValue: "archived")
+    _ = try? JSONEncoder().encode(AliasKeyedPayload(title: ""))
+    _ = try? JSONEncoder().encode(ProjectKeyedPayload(title: ""))
+    exerciseCompilerCalledMembers()
 }

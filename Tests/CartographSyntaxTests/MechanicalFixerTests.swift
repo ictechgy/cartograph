@@ -1,5 +1,6 @@
 import CartographCore
 @testable import CartographSyntax
+import Foundation
 import Testing
 
 @Suite("기계적 소스 편집")
@@ -171,8 +172,9 @@ struct MechanicalFixerTests {
             """)
     }
 
-    @Test("서브스크립트 파라미터도 레이블을 남긴다")
+    @Test("서브스크립트의 이름 하나짜리 파라미터는 레이블을 새로 만들지 않고 _ 로 바꾼다")
     func unnamsSubscriptParameter() {
+        // 서브스크립트는 이름이 하나면 호출에 레이블이 없다. `index _` 로 바꾸면 `s[3]` 이 컴파일되지 않는다.
         let source = """
             struct S {
                 subscript(index: Int) -> Int {
@@ -181,14 +183,92 @@ struct MechanicalFixerTests {
             }
             """
         let result = fix([.unnameParameter(name: "index", at: location(2, 15))], in: source)
-        #expect(result.statuses == [MechanicalFixStatus.fixable(replacement: "index _")])
+        #expect(result.statuses == [MechanicalFixStatus.fixable(replacement: "_")])
         #expect(result.source == """
             struct S {
-                subscript(index _: Int) -> Int {
+                subscript(_: Int) -> Int {
                     return 1
                 }
             }
             """)
+    }
+
+    @Test("레이블을 따로 적은 서브스크립트 파라미터는 레이블을 남긴다")
+    func keepsExplicitSubscriptLabel() {
+        let source = """
+            struct S {
+                subscript(at index: Int, _ step: Int) -> Int { 1 }
+            }
+            """
+        let result = fix(
+            [.unnameParameter(name: "index", at: location(2, 18)), .unnameParameter(name: "step", at: location(2, 32))],
+            in: source
+        )
+        #expect(result.statuses == [MechanicalFixStatus.fixable(replacement: "_"), .fixable(replacement: "_")])
+        #expect(result.source == """
+            struct S {
+                subscript(at _: Int, _ _: Int) -> Int { 1 }
+            }
+            """)
+    }
+
+    @Test("이니셜라이저와 서브스크립트 본문 안 지역 함수의 파라미터는 호출 레이블을 남긴다")
+    func keepsLabelsAroundSubscripts() {
+        let source = """
+            struct S {
+                init(seed: Int) {}
+                subscript(index: Int) -> Int {
+                    func local(value: Int) -> Int { 1 }
+                    return local(value: index)
+                }
+            }
+            """
+        let result = fix(
+            [.unnameParameter(name: "seed", at: location(2, 10)), .unnameParameter(name: "value", at: location(4, 20))],
+            in: source
+        )
+        #expect(result.statuses == [
+            MechanicalFixStatus.fixable(replacement: "seed _"), .fixable(replacement: "value _"),
+        ])
+    }
+
+    /// 편집 결과를 문자열로만 보면 "레이블이 남았다"는 착각이 다시 고정된다. 호출부까지 컴파일러로 확인한다.
+    @Test("선언 종류마다 고친 선언과 원래 호출이 함께 타입 검사를 통과한다")
+    func editedDeclarationsKeepTheirCallSitesCompiling() throws {
+        let source = """
+            struct S {
+                init(seed: Int) {}
+                func call(retry: Int) -> Int { 1 }
+                subscript(index: Int) -> Int { 1 }
+                subscript(at row: Int) -> Int { 1 }
+                static func + (lhs: S, rhs: S) -> S { rhs }
+            }
+            func use(s: S) -> Int { (s + S(seed: 1)).call(retry: 2) + s[3] + s[at: 4] }
+            """
+        let result = fix([
+            .unnameParameter(name: "seed", at: location(2, 10)),
+            .unnameParameter(name: "retry", at: location(3, 15)),
+            .unnameParameter(name: "index", at: location(4, 15)),
+            .unnameParameter(name: "row", at: location(5, 18)),
+            .unnameParameter(name: "lhs", at: location(6, 20)),
+        ], in: source)
+        #expect(result.statuses.allSatisfy { if case .fixable = $0 { true } else { false } })
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cartograph-fixer-\(UUID().uuidString).swift")
+        defer { try? FileManager.default.removeItem(at: file) }
+        for candidate in [source, result.source] {
+            try candidate.write(to: file, atomically: true, encoding: .utf8)
+            let compiler = Process()
+            compiler.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+            compiler.arguments = ["swiftc", "-typecheck", file.path]
+            let output = Pipe()
+            compiler.standardOutput = output
+            compiler.standardError = output
+            try compiler.run()
+            let diagnostics = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            compiler.waitUntilExit()
+            #expect(compiler.terminationStatus == 0, "\(candidate)\n\(diagnostics)")
+        }
     }
 
     @Test("여러 편집을 한 번에 적용해도 위치가 어긋나지 않는다")

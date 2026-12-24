@@ -249,18 +249,20 @@ private struct ParameterSite {
     let token: TokenSyntax
     /// 둘째 이름이 있으면 그것이 내부 이름이다 — 토큰을 `_` 로 바꾸면 레이블이 남는다.
     let tokenIsSecondName: Bool
-    let isOperatorFunction: Bool
+    /// 이름이 하나뿐일 때 그 이름이 호출 레이블이기도 한지. 연산자와 서브스크립트는 아니다.
+    let singleNameIsLabel: Bool
 
-    /// 레이블은 유지하고 내부 이름만 없앤다.
+    /// 호출 모양은 유지하고 내부 이름만 없앤다.
     ///
     /// `func f(label x: Int)` 는 내부 이름 토큰만 `_` 로 바꾸면 된다. 레이블이
     /// 따로 없는 `func f(x: Int)` 는 이름을 없애면 호출 레이블까지 사라지므로
     /// `x _:` 로 둘째 이름을 넣는다. 연산자 함수는 레이블이 의미가 없어 그냥
-    /// `_` 로 바꾼다.
+    /// `_` 로 바꾼다. 서브스크립트는 이름이 하나면 호출에 레이블이 없다(`s[3]`).
+    /// `subscript(x _: Int)` 로 바꾸면 없던 레이블이 생겨 모든 호출이 깨지므로 이것도 `_` 다.
     var edit: SyntaxEdit {
         let lower = token.positionAfterSkippingLeadingTrivia.utf8Offset
         let upper = token.endPositionBeforeTrailingTrivia.utf8Offset
-        if tokenIsSecondName || isOperatorFunction {
+        if tokenIsSecondName || !singleNameIsLabel {
             return SyntaxEdit(lowerBound: lower, upperBound: upper, replacement: "_")
         }
         return SyntaxEdit(lowerBound: lower, upperBound: upper, replacement: "\(token.text) _")
@@ -306,26 +308,28 @@ private final class TargetCollector: SyntaxVisitor {
         parameters[LocationKey(location)] = ParameterSite(
             token: token,
             tokenIsSecondName: node.secondName != nil,
-            isOperatorFunction: Self.isOperatorParameter(node)
+            singleNameIsLabel: Self.singleNameIsArgumentLabel(node)
         )
         return .visitChildren
     }
 
-    /// 연산자 함수의 파라미터인지. 연산자는 인자 레이블이 의미가 없다.
-    private static func isOperatorParameter(_ parameter: FunctionParameterSyntax) -> Bool {
+    /// 이름 하나만 쓴 파라미터의 그 이름이 호출 레이블인지.
+    ///
+    /// 함수와 이니셜라이저만 그렇다. 연산자는 인자 레이블이 의미가 없고, 서브스크립트는
+    /// 레이블을 따로 적어야만(`subscript(label x: Int)`) 호출에 레이블이 붙는다.
+    private static func singleNameIsArgumentLabel(_ parameter: FunctionParameterSyntax) -> Bool {
         var current = parameter.parent
         while let syntax = current {
             if let function = syntax.as(FunctionDeclSyntax.self) {
                 switch function.name.tokenKind {
-                case .binaryOperator, .prefixOperator, .postfixOperator: return true
-                default: return false
+                case .binaryOperator, .prefixOperator, .postfixOperator: return false
+                default: return true
                 }
             }
-            if syntax.is(SubscriptDeclSyntax.self) || syntax.is(InitializerDeclSyntax.self) {
-                return false
-            }
+            if syntax.is(SubscriptDeclSyntax.self) { return false }
+            if syntax.is(InitializerDeclSyntax.self) { return true }
             current = syntax.parent
         }
-        return false
+        return true
     }
 }

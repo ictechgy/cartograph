@@ -270,7 +270,12 @@ public struct SnapshotEnricher: Sendable {
         // import는 인덱스가 모듈 심볼 표식(`c:@M@…`)만 남기고 속성·`#if` 여부를
         // 모르므로 구문 사실이 유일한 출처다. 사실을 못 얻은 파일은 목록에
         // 나타나지 않고, 그 파일의 import는 미사용으로 보고되지 않는다.
-        enriched.imports = facts.keys.sorted().flatMap { facts[$0]?.imports ?? [] }
+        // 소스가 인덱스보다 새로운 파일은 그 사실을 import에 실어 보낸다. 사용 근거가 예전
+        // 소스의 것이라 "안 쓴다"를 증명하지 못한다.
+        enriched.imports = facts.keys.sorted().flatMap { path in
+            let imports = facts[path]?.imports ?? []
+            return freshnessFailures[path] == .sourceNotFresh ? imports.map { $0.inSourceNewerThanIndex() } : imports
+        }
         let bound = LocalFunctionBinder.enrichWithDiagnostics(enriched,
             scopes: facts.keys.sorted().flatMap { facts[$0]?.localFunctionScopes ?? [] },
             freshPaths: freshSourcePaths, edgeKinds: edgeKinds, freshnessFailures: freshnessFailures)

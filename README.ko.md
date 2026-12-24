@@ -412,7 +412,8 @@ cartograph fix --apply --verify-command '["swift","build","--build-tests"]'
 
 기계적으로 고칠 수 있는 경고는 딱 두 종류입니다. `unused-import`는 import 선언을 지우고,
 `unused-parameter`는 파라미터의 내부 이름을 없애되 인자 레이블은 유지합니다
-(`func f(retry:)`는 `func f(retry _:)`가 됩니다 — 레이블은 절대 떨어지지 않습니다).
+(`func f(retry:)`는 `func f(retry _:)`가 됩니다 — 레이블은 절대 떨어지지 않습니다). 첨자의 홑이름은
+레이블이 아니므로 `subscript(index: Int)`는 `subscript(_: Int)`가 됩니다.
 `dead`가 보고하는 나머지는 사람의 판단이 필요합니다.
 
 기본은 드라이런입니다. 편집은 위치로 밀어 넣지 않고 **지금 소스**에서 다시 찾습니다:
@@ -431,7 +432,8 @@ Sources/Net/Client.swift:42:30: parameter 'retry' of 'Net.fetch(_:retry:)' is ne
 ```
 
 새로 빌드한 인덱스에서 돌리세요. 계획은 `dead`가 읽는 같은 인덱스에서 나오고, 인덱스가
-낡으면 편집이 잘못된 자리에 가지 않고 건너뛰어집니다. `--format json`은 각 편집의 파일·위치·
+낡으면 편집이 잘못된 자리에 가지 않고 건너뛰어집니다. 인덱스 유닛이 쓰인 뒤에 고친 파일은 다시 빌드할
+때까지 `unused-import`를 내지 않습니다. 그 뒤에 더한 사용처를 인덱스가 볼 수 없기 때문입니다. `--format json`은 각 편집의 파일·위치·
 규칙·대체 텍스트를 담은 `mechanical-fixes` 문서를 돌려줍니다.
 
 `--verify-command`는 JSON argv 배열이며 실제 프로젝트 루트에서 상속한 환경으로 직접 실행합니다.
@@ -1684,11 +1686,12 @@ cartograph baseline --write .cartograph-baseline.json
 ```
 
 지금 있는 발견을 기록해 두고 *새로 생긴* 것만 빌드를 실패시킵니다. 지문은 USR 기반이라
-코드를 파일 안에서 위아래로 옮겨도 억제한 발견이 되살아나지 않습니다. `fix`가 다루는
-`unused-import`·`unused-parameter` 경고도 기록하므로 드라이런 `fix --strict`는 새로 생긴
-것으로만 실패하고, `dead`는 그 경고를 억제한 수로 셉니다. import에는 USR이 없어 파일과
-가져오는 이름으로 식별하며, 파일은 프로젝트 루트 기준 상대 경로로 적습니다 — 커밋한
-베이스라인이 다른 경로의 체크아웃에서도 맞습니다. 프로젝트 루트 밖 파일은 절대 경로 그대로입니다.
+코드를 파일 안에서 위아래로 옮겨도 억제한 발견이 되살아나지 않습니다. `dead`가 내는 경고
+(`unused-import`·`unused-parameter`·`assign-only`·`superfluous-ignore`·`redundant-public`)를 전부
+기록하므로 `dead`는 받아들인 경고를 억제한 수로 세고, 드라이런 `fix --strict`는 새로 생긴 것으로만
+실패합니다. import와 파일 범위 `cartograph:ignore:all` 주석에는 USR이 없어 파일로 식별하며(import는
+가져오는 이름도 함께), 파일은 프로젝트 루트 기준 상대 경로로 적습니다 — 커밋한 베이스라인이 다른
+경로의 체크아웃에서도 맞습니다. 프로젝트 루트 밖 파일은 절대 경로 그대로입니다.
 순환은 대표 경로의 정점들로 식별하므로, 대표가 바뀐 요소는 — 요소 안을 고쳤거나 릴리스가 다른 대표를
 고르게 됐을 때(CHANGELOG 가 알립니다) — 새 발견으로 보고되고 예전 항목은 더 이상 맞지 않습니다.
 확인한 뒤 베이스라인을 다시 쓰세요.
@@ -1851,15 +1854,15 @@ Interface Builder 연결, 원시값 열거형의 동적 생성은 전부 보이�
 | `@objc`, `@objcMembers`(멤버로 전파), Clang `c:` USR | Objective-C 런타임 |
 | `@IBOutlet`, `@IBAction`, `@IBInspectable`, `@IBSegueAction` | Interface Builder |
 | `.xib`/`.storyboard`의 `customClass`로 지정된 타입 | Interface Builder만 참조 |
-| 원시값 열거형의 케이스 | `init(rawValue:)`가 동적 |
+| 원시값·`CaseIterable` 열거형의 케이스 | `init(rawValue:)`와 `allCases`가 동적. 열거형 자체가 도달 가능할 때만 |
 | `CodingKeys` 케이스 | 합성된 `Codable` |
-| `@propertyWrapper`의 `wrappedValue`, `projectedValue` | 래퍼 규약 |
+| `@propertyWrapper`의 `wrappedValue`, `projectedValue`, 이니셜라이저, `static subscript(_enclosingInstance:…)` | 래퍼 규약 |
 | `@resultBuilder`의 `build*` | 빌더 규약 |
 | `Codable` 타입의 저장 프로퍼티 | 합성된 인코딩이 참조를 남기지 않음 |
 | 원시값 없는 `Codable` 열거형의 케이스(`retain_codable_properties`) | 합성 디코딩이 케이스 이름으로 만듦 |
 | `Equatable`/`Hashable`(그리고 `Comparable`) 타입의 저장 프로퍼티 | 합성된 `==`/`hash(into:)`가 참조를 남기지 않음 |
 | 분석 범위 밖 선언을 오버라이드하거나 준수하는 **멤버** | 프레임워크가 호출. 이 규칙만으로 소유 타입까지 살리지는 않음 |
-| `subscript(dynamicMember:)`, `@_dynamicReplacement`, `dynamic` | 동적 디스패치 |
+| `subscript(dynamicMember:)`, `@dynamicCallable` 타입의 `dynamicallyCall`, `@_dynamicReplacement`, `dynamic` | 동적 디스패치 |
 | 컴파일러 합성 선언 | 지울 수 없음. 그것을 담은 타입까지 살리지도 않음 |
 | `// cartograph:ignore`, `// cartograph:ignore:all` | 사용자가 지정 |
 | `retained_names`, `retained_files` 글롭 | 사용자가 지정 |
@@ -1884,6 +1887,11 @@ Periphery는 둘 다 꺼져 있습니다. 합성된 `==`나 `hash(into:)`만 읽
 끄세요. 이 두 보존 이유는 소유 타입이 도달 가능한 경우에만 적용됩니다. 생성되지 않는
 중첩 `Equatable`/`Hashable` 타입의 저장 프로퍼티가 미사용 바깥 타입을 보존하지 않습니다.
 `Codable`과 명시적 보존 규칙은 별도로 유지됩니다.
+
+**열거형 케이스는 자기 열거형을 살리지 않습니다.** `init(rawValue:)`, `allCases`, 합성 디코딩은 아무도
+이름으로 부르지 않은 케이스를 만들지만, 그 열거형을 이름으로 부르는 코드가 있을 때만 그렇습니다. 그래서
+아무도 참조하지 않는 열거형은 열거형 한 건으로 보고합니다. `CodingKeys`는 무조건 보존합니다. 합성 코딩이
+참조를 남기지 않아 그 소유자가 도달 가능해 보이는 일이 없기 때문입니다.
 
 이 준수들은 상속 절뿐 아니라 컴파일러 인덱스에서도 읽습니다. 그래서 `Swift.Codable`, 조합
 (`Codable & Hashable`), 타입 별칭(`typealias Model = Codable & Hashable`), 프로젝트 프로토콜 경유
@@ -1959,7 +1967,10 @@ Periphery는 둘 다 꺼져 있습니다. 합성된 `==`나 `hash(into:)`만 읽
   `fsmonitor`, 커밋 서명 표시, 서브모듈 설정을 끄고, 작업 트리를 필터로 다시 읽지 않습니다.
   partial clone의 promisor 원격에서 빠진 객체를 받아 오지도 않습니다(`GIT_NO_LAZY_FETCH=1`). 그
   fetch는 저장소 설정이 고른 명령(`remote.<이름>.uploadpack`, `core.sshCommand`, `ext::` URL)을
-  실행하기 때문입니다. 그 결과 내용은 같고 stat만 바뀐 추적 파일(git이 인덱스를 갱신하기 전의 복사한
+  실행하기 때문입니다. 이 변수를 모르는 git을 위해 빈 `GIT_ALLOW_PROTOCOL`도 함께 줍니다. 물려받은
+  `GIT_*` 변수는 먼저 전부 지웁니다. git 훅 안에서는 `GIT_DIR` 때문에 다른 저장소의 답이 나올 수 있기
+  때문입니다. `GIT_CONFIG_*`도 지우므로 `safe.directory` 같은 설정은 git 설정 파일에 두세요. 300초 안에
+  끝나지 않는 조회는 멈추고 실패로 다룹니다. 그 결과 내용은 같고 stat만 바뀐 추적 파일(git이 인덱스를 갱신하기 전의 복사한
   작업 트리 등)도 변경으로 보고되고, git-lfs처럼 필터로 정규화되던 파일은 변경으로 보여 순회가
   `HEAD` revision을 싣지 않으며, 서브모듈이 있으면 순회가 revision을 생략하고, `-c`로 끌 수 없는
   필터 이름이 있거나 조회에 필요한 객체가 클론에 없으면(treeless 클론 `--filter=tree:0`의 옛 트리

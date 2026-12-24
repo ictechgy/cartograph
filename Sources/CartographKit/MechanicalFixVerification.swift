@@ -104,7 +104,7 @@ package final class MechanicalFixTransaction {
             verification.recoveryDirectory.map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.temporaryDirectory.appendingPathComponent("cartograph-fix-" + UUID().uuidString)
         guard !FileManager.default.fileExists(atPath: directory.path),
-            !(directory.resolvingSymlinksInPath().standardizedFileURL.path + "/").hasPrefix(self.project + "/")
+            !(Self.physicalPath(ofNew: directory.path, in: fileSystem) + "/").hasPrefix(self.project + "/")
         else {
             throw CartographError.invalidConfiguration(
                 path: directory.path,
@@ -131,6 +131,26 @@ package final class MechanicalFixTransaction {
         }
         try journal(status: "prepared", detail: "No files changed yet.")
         verification.beginInterruptionHandling()
+    }
+
+    /// 아직 없는 경로가 만들어질 실제 자리. 있는 조상까지는 `realPath` 로 풀고 나머지만 이어 붙인다.
+    ///
+    /// Foundation 의 링크 해석은 마지막 요소가 없으면 `/private/tmp` 를 풀지 않고, 거꾸로 `/private` 을 떼기도
+    /// 한다. 프로젝트 루트는 `realPath` 표기라 두 문자열이 어긋나, 프로젝트 안의 새 복구 디렉터리가 밖으로 보여
+    /// 원본 백업이 분석 대상 안에 쌓인다. 프로젝트는 이미 있는 디렉터리이므로, 그 안의 경로라면 있는 조상을 푸는
+    /// 동안 반드시 루트의 실제 표기를 지난다. `..` 는 링크를 푼 자리에서 한 단계 올라간다.
+    private static func physicalPath(ofNew path: String, in fileSystem: any FileSystem) -> String {
+        var resolved = ""
+        for component in path.split(separator: "/") where component != "." {
+            if component == ".." {
+                resolved = resolved.lastIndex(of: "/").map { String(resolved[..<$0]) } ?? ""
+                continue
+            }
+            let candidate = resolved + "/" + component
+            // 실패는 "아직 없음"이다. 만들 수 없는 경로라면 뒤의 디렉터리 생성이 이유를 말한다.
+            resolved = (try? fileSystem.realPath(at: candidate)) ?? candidate
+        }
+        return resolved
     }
 
     package func perform() -> MechanicalFixVerificationReport {

@@ -100,6 +100,41 @@ struct MechanicalFixVerificationTests {
         }
     }
 
+    @Test("프로젝트 안에 놓일 새 복구 디렉터리는 어떤 표기로 줘도 거부하고 아무것도 만들지 않는다",
+        arguments: ["project/recovery", "project/missing/deeper/recovery", "link/recovery", "link/missing/recovery",
+                    "outside/../project/recovery", "sources/../recovery"])
+    func rejectsNewRecoveryDirectoryInsideTheProject(spelling: String) throws {
+        // `root` 는 `/var/...` 표기이고 프로젝트 루트는 `realPath` 의 `/private/var/...` 다. 아직 없는 경로를
+        // 문자열로만 견주면 프로젝트 안이 밖으로 보인다.
+        try fixture { root, _, project in
+            let files = FileManager.default
+            try files.createDirectory(atPath: project + "/Sources", withIntermediateDirectories: true)
+            try files.createDirectory(at: root.appendingPathComponent("outside"), withIntermediateDirectories: true)
+            try files.createSymbolicLink(atPath: root.path + "/link", withDestinationPath: project)
+            try files.createSymbolicLink(atPath: root.path + "/sources", withDestinationPath: project + "/Sources")
+            #expect(throws: CartographError.self) {
+                try transaction(
+                    project, URL(fileURLWithPath: root.path + "/" + spelling), command: ["/usr/bin/true"])
+            }
+            #expect(try files.subpathsOfDirectory(atPath: project).sorted() == ["A.swift", "Sources"])
+            #expect(try String(contentsOfFile: project + "/A.swift", encoding: .utf8)
+                == "// user's unstaged original\n")
+        }
+    }
+
+    @Test("프로젝트 밖의 새 복구 디렉터리는 중간 경로가 없어도 받아들인다",
+        arguments: ["recovery", "missing/deeper/recovery", "project-recovery", "sources/../../recovery"])
+    func acceptsNewRecoveryDirectoryOutsideTheProject(spelling: String) throws {
+        try fixture { root, _, project in
+            try FileManager.default.createDirectory(atPath: project + "/Sources", withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(
+                atPath: root.path + "/sources", withDestinationPath: project + "/Sources")
+            let result = try transaction(
+                project, URL(fileURLWithPath: root.path + "/" + spelling), command: ["/usr/bin/true"]).perform()
+            #expect(result.status == "passed")
+        }
+    }
+
     @Test("검증기나 사용자가 추가로 고친 파일은 덮지 않고 원본 백업을 유지한다")
     func concurrentChangeIsPreserved() throws {
         try fixture { _, recovery, project in

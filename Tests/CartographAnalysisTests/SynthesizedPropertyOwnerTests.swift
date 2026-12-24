@@ -80,6 +80,54 @@ struct SynthesizedPropertyOwnerTests {
         }
     }
 
+    @Test("쓰이지 않는 원시값·CaseIterable 열거형은 자기 케이스 때문에 살아남지 않는다",
+        arguments: [(SymbolAttribute.rawRepresentable, RetentionReason.rawRepresentableEnumCase),
+                    (.caseIterable, .caseIterableEnumCase)])
+    func enumCasesNeedAReachableEnum(attribute: SymbolAttribute, reason: RetentionReason) {
+        // `init(rawValue:)` 와 `allCases` 는 그 열거형을 이름으로 부르는 코드가 있어야 케이스를 만든다.
+        for live in [false, true] {
+            var builder = SnapshotBuilder()
+            builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+            builder.symbol("Outer", kind: .structType)
+            builder.symbol("Status", kind: .enumType, parent: "Outer", attributes: [attribute])
+            builder.symbol("active", kind: .enumCase, parent: "Status")
+            if live {
+                builder.reference(from: "App", to: "Outer", kind: .reference)
+                builder.reference(from: "App", to: "Status", kind: .reference)
+            }
+            let report = analyze(builder.build())
+            #expect(report.unused.map(\.name) == (live ? [] : ["Outer"]))
+            #expect(report.retentions["active"] == (live ? reason : nil))
+        }
+    }
+
+    @Test("이름으로 부른 케이스 하나가 원시값 열거형과 나머지 케이스를 함께 살린다")
+    func referencedCaseKeepsTheWholeRawValueEnum() {
+        // `take(.on)` 의 `take` 를 선언한 파일을 분석에서 뺐다면 열거형 이름을 부르는 참조가 남지 않는다.
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Status", kind: .enumType, attributes: [.rawRepresentable])
+        builder.symbol("on", kind: .enumCase, parent: "Status")
+        builder.symbol("off", kind: .enumCase, parent: "Status")
+        builder.reference(from: "App", to: "on", kind: .reference)
+        #expect(analyze(builder.build()).unused.isEmpty)
+    }
+
+    @Test("CodingKeys 는 소유 타입을 부르는 참조가 없어도 보고하지 않는다")
+    func codingKeysStayUnconditional() {
+        // 합성 코딩은 `CodingKeys` 를 참조로 남기지 않는다. 케이스를 조건부로 바꾸면 그 소유자인 열거형이
+        // 살아 있는 Codable 타입 안에서 죽은 선언으로 보고된다.
+        #expect(!RetentionReason.codingKey.needsReachableOwner)
+        #expect(RetentionReason.codingKey.retainsContainingType)
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("User", kind: .structType, attributes: [.codable])
+        builder.symbol("CodingKeys", kind: .enumType, parent: "User", attributes: [.codingKey, .rawRepresentable])
+        builder.symbol("name", kind: .enumCase, parent: "CodingKeys")
+        builder.reference(from: "App", to: "User", kind: .reference)
+        #expect(analyze(builder.build()).unused.isEmpty)
+    }
+
     @Test("명시적 보존과 Codable의 기존 조상 전파는 바꾸지 않는다")
     func unrelatedRetentionReasonsRemainUnchanged() {
         for reason in [RetentionReason.interfaceBuilder, .userConfigured, .codableProperty] {

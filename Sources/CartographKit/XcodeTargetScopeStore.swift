@@ -245,7 +245,7 @@ struct XcodeTargetScopeStore {
             selectorTargets: selectorTargets, testBundles: testBundles, auxiliaryOwners: auxiliaryOwners)
     }
 
-    private struct Settings: Decodable { let target: String; let buildSettings: [String: String] }
+    struct Settings: Decodable { let target: String; let buildSettings: [String: String] }
 
     private func selectedTargets(scheme: XcodeSchemeMembership, receipt: Receipt, root: String) throws -> Set<String> {
         guard !scheme.hasUnsupportedActions else { throw invalid("Scheme execution actions or partial test selection are unsupported.") }
@@ -295,7 +295,8 @@ struct XcodeTargetScopeStore {
         return products
     }
 
-    private func validateTestRun(_ data: Data, selected: [String], settings: [Settings], productRoot: String,
+    /// 테스트가 앞 단계의 신원 검사를 거치지 않고 손상된 행을 직접 넣을 수 있게 모듈 안에 연다.
+    func validateTestRun(_ data: Data, selected: [String], settings: [Settings], productRoot: String,
         closureProducts: Set<String>, testHosts: [String: String], iosReceipt: Receipt? = nil) throws -> [String: String] {
         guard let object = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
             throw invalid("Invalid Xcode test-run artifact.")
@@ -326,7 +327,9 @@ struct XcodeTargetScopeStore {
                     throw invalid("Test-run dependency products are outside the verified target closure.")
                 }
             }
-            let name = row["BlueprintName"] as! String
+            guard let name = row["BlueprintName"] as? String else {
+                throw invalid("A test-run target has no blueprint name; build for testing again.")
+            }
             guard let settings = settings.first(where: { $0.target == name })?.buildSettings,
                   let directory = settings["TARGET_BUILD_DIR"], let product = settings["FULL_PRODUCT_NAME"],
                   let executable = settings["EXECUTABLE_PATH"], relative(product), relative(executable),
@@ -346,7 +349,9 @@ struct XcodeTargetScopeStore {
                 }
                 observedHosts.insert(expected)
             }
-            let declared = row["TestBundlePath"] as! String
+            guard let declared = row["TestBundlePath"] as? String else {
+                throw invalid("A test-run target has no test bundle path; build for testing again.")
+            }
             let resolved = try capturedProductPath(declared.replacingOccurrences(of: "__TESTHOST__", with: hostBundle ?? "__TESTHOST__"), root: productRoot)
             guard resolved == directory + "/" + product,
                   fileSystem.fileExists(at: directory + "/" + executable),

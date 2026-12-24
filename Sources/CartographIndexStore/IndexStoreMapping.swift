@@ -249,6 +249,9 @@ public enum IndexStoreMapping {
         let location = sourceLocation(occurrence.location)
         let subject = occurrence.symbol
         var result: [IndexedReference] = []
+        // 자기 간선을 버리기 전에 정한다. 버린 뒤에는 `main.swift` 멤버의 재귀 호출이 관계 없는
+        // 참조와 똑같이 보여, 부르는 곳이 없는 메서드가 최상위 문장에서 불린 것처럼 살아난다.
+        let hasOwner = hasOwningDeclaration(occurrence)
 
         for relation in occurrence.relations {
             let other = relation.symbol.usr
@@ -300,7 +303,8 @@ public enum IndexStoreMapping {
             }
         }
 
-        if result.isEmpty, let topLevel = topLevelCodeReference(from: occurrence, location: location) {
+        if result.isEmpty, !hasOwner,
+           let topLevel = topLevelCodeReference(from: occurrence, location: location) {
             result.append(topLevel)
         }
         let receiverTypes = Set(occurrence.relations.filter { $0.roles.contains(.receivedBy) }.map(\.symbol.usr))
@@ -310,6 +314,17 @@ public enum IndexStoreMapping {
                 kind: $0.kind, location: $0.location, targetKind: $0.targetKind,
                 origin: $0.origin == .unknown ? .compiler : $0.origin,
                 receiverTypeUSR: $0.kind == .call ? receiver : nil)
+        }
+    }
+
+    /// 이 참조를 쓴 선언을 인덱스가 알려 주는지. 자기 자신이 소유자인 재귀 호출도 그렇다.
+    ///
+    /// 아래 변환이 호출·참조 간선을 만드는 조건과 같아야 한다. 간선이 없다는 결과만 보면
+    /// "소유자를 모른다"와 "소유자가 자기 자신이라 버렸다"가 갈리지 않는다.
+    static func hasOwningDeclaration(_ occurrence: SymbolOccurrence) -> Bool {
+        occurrence.relations.contains {
+            $0.roles.contains(.calledBy)
+                || ($0.roles.contains(.containedBy) && occurrence.roles.contains(.reference))
         }
     }
 

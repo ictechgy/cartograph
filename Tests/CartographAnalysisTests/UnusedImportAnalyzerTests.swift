@@ -53,6 +53,22 @@ struct UnusedImportAnalyzerTests {
         #expect(analyze(builder.build()).map(\.module) == ["Reported"])
     }
 
+    @Test("인덱스보다 새로운 소스의 import는 사용 근거가 예전 것이라 보고하지 않는다")
+    func skipsImportsInSourcesNewerThanTheIndex() {
+        // 인덱스를 만든 뒤 사용처를 더한 파일이다. import 자리는 그대로라 편집 안전장치도 걸러 내지 못한다.
+        func findings(stale: Bool?) -> [String] {
+            var builder = SnapshotBuilder()
+            builder.symbol("s:3App1SV", module: "App")
+            builder.importDecl("Combine", sourceIsNewerThanIndex: stale)
+            builder.fileModuleUsage(owningModule: "App", referencedModules: ["App"])
+            return analyze(builder.build()).map(\.module)
+        }
+        #expect(findings(stale: true).isEmpty)
+        #expect(findings(stale: false) == ["Combine"])
+        // 이 사실을 기록하지 않은 이전 문서의 판정은 그대로다.
+        #expect(findings(stale: nil) == ["Combine"])
+    }
+
     @Test("#if 가 있는 파일의 import는 다른 구성의 사용처를 몰라 보고하지 않는다")
     func skipsImportsInConditionallyCompiledFiles() {
         // 무조건 `import Combine` 과 `#if os(iOS)` 안에만 있는 사용처 — macOS 인덱스에는 흔적이 없다.

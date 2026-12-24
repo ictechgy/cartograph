@@ -221,20 +221,27 @@ enum ChangedFiles {
         return result.standardOutput
     }
 
-    /// 분석용 git 의 환경. 이 프로세스의 환경에 lazy fetch 차단만 더한다.
+    /// 분석용 git 의 환경. 물려받은 `GIT_*` 를 모두 지우고 원격 접근 차단만 더한다.
+    ///
+    /// `GIT_DIR`·`GIT_WORK_TREE`·`GIT_INDEX_FILE` 은 `-C` 보다 우선한다. git 훅이나 `git rebase --exec` 안에서
+    /// 실행하면 이 값들이 이미 있어, 그대로 넘기면 분석 대상이 아닌 저장소의 변경 목록이 나오고 발견이 조용히
+    /// 숨는다. `GIT_CONFIG_*` 는 아래 무력화 인자를 되돌릴 수 있고, `GIT_DIFF_OPTS` 는 명령행 `-U0` 보다 우선해
+    /// 줄 필터에 문맥 줄을 섞는다. `GitSourceSelection` 도 같은 이유로 모두 지운다.
     ///
     /// partial clone 은 빠진 객체를 promisor 원격에서 그때그때 받아 온다(lazy fetch). 그 fetch 는 분석 대상
     /// 저장소 설정이 고른 원격 명령(`remote.<이름>.uploadpack`, `core.sshCommand`, `ext::` URL 등)을 실행하므로,
     /// `.git` 이 통째로 배포된 저장소가 객체 하나를 빼 두면 읽기 전용 조회가 그 명령을 띄운다.
     /// `GIT_NO_LAZY_FETCH=1` 은 git 2.45 와 2024년 5월 보안 릴리스(2.39.4 등)부터 그 fetch 를 거부한다.
-    /// 그보다 오래된 git 은 이 변수를 모른 채 무시할 뿐 실패하지 않는다. 전역 옵션 `--no-lazy-fetch` 는 옛
-    /// git 에서 사용 오류가 되므로 환경 변수로 준다. 빠진 객체가 꼭 필요한 조회는 실패하고, 호출자가
+    /// 그보다 오래된 git 은 이 변수를 모른 채 무시하므로, 허용할 프로토콜이 하나도 없다는 뜻의 빈
+    /// `GIT_ALLOW_PROTOCOL` 을 함께 준다. 전역 옵션 `--no-lazy-fetch` 는 옛 git 에서 사용 오류가 되므로
+    /// 환경 변수로 준다. 빠진 객체가 꼭 필요한 조회는 실패하고, 호출자가
     /// fail-closed 로 다룬다(`--since` 는 종료 2, revision 은 생략).
-    private static func gitEnvironment() -> [String: String] {
-        var environment = ProcessInfo.processInfo.environment
+    static func gitEnvironment(
+        inheriting inherited: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: String] {
+        var environment = inherited.filter { !$0.key.hasPrefix("GIT_") }
         environment["GIT_NO_LAZY_FETCH"] = "1"
-        // GIT_DIFF_OPTS 는 명령행 -U0 보다 우선할 수 있다. 줄 필터에 문맥 줄이 섞이지 않게 한다.
-        environment.removeValue(forKey: "GIT_DIFF_OPTS")
+        environment["GIT_ALLOW_PROTOCOL"] = ""
         return environment
     }
 
@@ -242,27 +249,31 @@ enum ChangedFiles {
     /// 종료 코드 해석은 호출자가 한다.
     private static func runGit(
         arguments: [String], globalOptions: [String], in workingDirectory: String, reference: String
-    ) throws -> (status: Int32, standardOutput: Data, standardError: Data) {
+    ) throws -> GitProcess.Result {
         let overrides = try GitFilterOverrides.prepare(globalOptions, reference: reference)
         defer { overrides.cleanup() }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = safeGlobalArguments + overrides.arguments + ["-C", workingDirectory] + arguments
-        process.environment = gitEnvironment()
-        let output = Pipe()
-        let errors = Pipe()
-        process.standardOutput = output
-        process.standardError = errors
         do {
-            try process.run()
-        } catch {
-            throw CartographError.changedFilesUnavailable(reference: reference, reason: "\(error)")
+            return try GitProcess(
+                arguments: safeGlobalArguments + overrides.arguments + ["-C", workingDirectory] + arguments,
+                environment: gitEnvironment()
+            ).run()
+        } catch let failure as GitProcess.Failure {
+            throw CartographError.changedFilesUnavailable(
+                reference: reference, reason: describe(failure, command: arguments.first ?? "command"))
         }
-        // 파이프를 먼저 비운 뒤 기다린다. 순서를 바꾸면 출력이 큰 저장소에서 멈춘다.
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        let errorData = errors.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return (process.terminationStatus, data, errorData)
+    }
+
+    /// 결과 없이 끝난 git 의 이유와 다음에 해 볼 일.
+    private static func describe(_ failure: GitProcess.Failure, command: String) -> String {
+        switch failure {
+        case let .notStarted(reason):
+            reason
+        case let .timedOut(seconds):
+            "git \(command) did not finish within \(Int(seconds)) seconds and was stopped; run it by hand in the "
+                + "repository to see what it waits for"
+        case let .unreadableOutput(errno):
+            "git \(command) output could not be read (errno \(errno)); try again"
+        }
     }
 
     /// git 이 0 아닌 코드로 끝났을 때의 오류. git 이 말한 이유를 그대로 전한다.
@@ -270,7 +281,7 @@ enum ChangedFiles {
     /// 덧붙이는 안내는 CI 의 흔한 두 원인(얕은 클론, 트리를 빼고 받은 partial clone)을 가리킨다.
     /// lazy fetch 를 막으므로(`gitEnvironment`) 빠진 객체를 그때그때 받아 오지 않는다.
     private static func gitFailure(
-        result: (status: Int32, standardOutput: Data, standardError: Data), reference: String
+        result: GitProcess.Result, reference: String
     ) -> CartographError {
         let reported = String(decoding: result.standardError, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)

@@ -25,6 +25,30 @@ struct SnapshotEnricherTests {
         #expect(enriched.symbols[0].attributes.contains(.entryPoint))
     }
 
+    @Test("인덱스보다 새로운 소스의 import 에만 낡음 표식을 단다")
+    func marksImportsOfSourcesNewerThanTheIndex() {
+        let fileSystem = InMemoryFileSystem(files: [
+            "/p/Fresh.swift": "import Combine\n", "/p/Stale.swift": "import Combine\n",
+            "/p/Undated.swift": "import Combine\n",
+        ])
+        let indexed = Date(timeIntervalSince1970: 100)
+        fileSystem.setModificationDate(Date(timeIntervalSince1970: 50), for: "/p/Fresh.swift")
+        fileSystem.setModificationDate(Date(timeIntervalSince1970: 150), for: "/p/Stale.swift")
+        fileSystem.setModificationDate(Date(timeIntervalSince1970: 150), for: "/p/Undated.swift")
+        var builder = SnapshotBuilder()
+        for name in ["Fresh", "Stale", "Undated"] {
+            builder.symbol(name, kind: .structType, path: "/p/\(name).swift")
+        }
+        var snapshot = builder.build()
+        snapshot.indexedFileDates = ["/p/Fresh.swift": indexed, "/p/Stale.swift": indexed]
+
+        let enriched = SnapshotEnricher(fileSystem: fileSystem).enrich(snapshot)
+        let marks = Dictionary(uniqueKeysWithValues: enriched.imports.map {
+            ($0.location.path, $0.sourceIsNewerThanIndex)
+        })
+        #expect(marks == ["/p/Fresh.swift": nil, "/p/Stale.swift": true, "/p/Undated.swift": nil])
+    }
+
     @Test("줄 번호가 크게 어긋나도 이름이 맞으면 찾는다")
     func fallsBackToNameMatching() {
         // 매크로 확장이나 생성 코드에서는 인덱스와 구문의 줄 번호가 어긋날 수 있다.

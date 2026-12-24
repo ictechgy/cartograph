@@ -134,7 +134,8 @@ public struct SnapshotBuilder {
         isReexported: Bool = false,
         isIgnored: Bool = false,
         isIgnoredOnlyByFileComment: Bool = false,
-        fileHasConditionalCompilation: Bool? = nil
+        fileHasConditionalCompilation: Bool? = nil,
+        sourceIsNewerThanIndex: Bool? = nil
     ) -> Self {
         imports.append(
             IndexedImport(
@@ -145,6 +146,7 @@ public struct SnapshotBuilder {
                 isIgnored: isIgnored,
                 isIgnoredOnlyByFileComment: isIgnoredOnlyByFileComment,
                 fileHasConditionalCompilation: fileHasConditionalCompilation,
+                sourceIsNewerThanIndex: sourceIsNewerThanIndex,
                 location: SourceLocation(path: path ?? defaultPath, line: line, column: 1)
             )
         )

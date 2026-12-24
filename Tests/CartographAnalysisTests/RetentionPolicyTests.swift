@@ -468,6 +468,72 @@ struct RetentionPolicyTests {
         #expect(retained.values.allSatisfy { $0 == .dynamicDispatch })
     }
 
+    @Test("래퍼를 가진 인스턴스를 받는 정적 첨자를 규약 멤버로 보존한다")
+    func enclosingInstanceSubscriptsAreWrapperRequirements() {
+        // 클래스 프로퍼티에 붙은 래퍼는 컴파일러가 이 첨자로 읽고 쓰는데, 그 호출은 인덱스에 남지 않는다.
+        var builder = SnapshotBuilder()
+        builder.symbol("Wrapper", kind: .structType, attributes: [.propertyWrapper])
+        builder.symbol("Wrapper.ext", name: "Wrapper", kind: .extensionDeclaration)
+        builder.reference(from: "Wrapper.ext", to: "Wrapper", kind: .extends)
+        builder.symbol("value", name: "subscript(_enclosingInstance:wrapped:storage:)",
+            kind: .subscriptDeclaration, parent: "Wrapper")
+        builder.symbol("projection", name: "subscript(_enclosingInstance:projected:storage:)",
+            kind: .subscriptDeclaration, parent: "Wrapper.ext")
+        // 소스가 직접 부르는 첨자와, 래퍼가 아닌 타입의 같은 이름은 규약이 아니다.
+        builder.symbol("ordinary", name: "subscript(index:)", kind: .subscriptDeclaration, parent: "Wrapper")
+        builder.symbol("Plain", kind: .structType)
+        builder.symbol("plain", name: "subscript(_enclosingInstance:wrapped:storage:)",
+            kind: .subscriptDeclaration, parent: "Plain")
+
+        let retained = reasons(builder.build())
+        #expect(retained["value"] == .propertyWrapperRequirement)
+        #expect(retained["projection"] == .propertyWrapperRequirement)
+        #expect(retained["ordinary"] == nil)
+        #expect(retained["plain"] == nil)
+    }
+
+    @Test("@dynamicCallable 타입의 dynamicallyCall 을 보존한다")
+    func dynamicallyCallIsRetainedOnDynamicCallableTypes() {
+        // `callable(1)` 자리에는 값의 참조만 남고 메서드 호출은 남지 않는다.
+        var builder = SnapshotBuilder()
+        builder.symbol("Callable", kind: .structType, attributes: [.dynamicCallable])
+        builder.symbol("arguments", name: "dynamicallyCall(withArguments:)", kind: .method, parent: "Callable")
+        builder.symbol("Callable.ext", name: "Callable", kind: .extensionDeclaration)
+        builder.reference(from: "Callable.ext", to: "Callable", kind: .extends)
+        builder.symbol("keywords", name: "dynamicallyCall(withKeywordArguments:)", kind: .method,
+            parent: "Callable.ext")
+        builder.symbol("helper", name: "helper()", kind: .method, parent: "Callable")
+        builder.symbol("Plain", kind: .structType)
+        builder.symbol("plain", name: "dynamicallyCall(withArguments:)", kind: .method, parent: "Plain")
+
+        let retained = reasons(builder.build())
+        #expect(retained["arguments"] == .dynamicDispatch)
+        #expect(retained["keywords"] == .dynamicDispatch)
+        #expect(retained["helper"] == nil)
+        #expect(retained["plain"] == nil)
+        // 타입 자체는 그 표식만으로 살아나지 않는다.
+        #expect(retained["Callable"] == nil)
+    }
+
+    @Test("별칭이나 프로젝트 프로토콜로 준수를 적은 키 열거형도 CodingKey 로 본다")
+    func codingKeyConformanceIsFoundThroughTheIndex() {
+        // 상속 절에는 `CodingKey` 라는 글자가 없다. 원시값 케이스로만 보면 소유 타입이 도달해야 살아나는데,
+        // 합성 코딩은 `CodingKeys` 를 부르는 참조를 남기지 않아 살아 있는 Codable 타입의 키가 보고된다.
+        var builder = SnapshotBuilder()
+        builder.symbol("AliasKeys", kind: .enumType, attributes: [.rawRepresentable])
+        builder.symbol("alias", kind: .enumCase, parent: "AliasKeys")
+        builder.reference(from: "AliasKeys", to: "s:s9CodingKeyP", kind: .conformance)
+        builder.symbol("ProjectKey", kind: .protocolType)
+        builder.reference(from: "ProjectKey", to: "s:s9CodingKeyP", kind: .conformance)
+        builder.symbol("ProjectKeys", kind: .enumType, attributes: [.rawRepresentable])
+        builder.symbol("project", kind: .enumCase, parent: "ProjectKeys")
+        builder.reference(from: "ProjectKeys", to: "ProjectKey", kind: .conformance)
+
+        let retained = reasons(builder.build())
+        #expect(retained["alias"] == .codingKey)
+        #expect(retained["project"] == .codingKey)
+    }
+
     @Test("무시 주석이 가장 우선한다")
     func ignoreCommentWinsOverEverything() {
         var builder = SnapshotBuilder()

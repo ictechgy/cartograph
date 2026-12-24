@@ -118,8 +118,13 @@ extension CartographService {
         let diagnostics = Self.mechanicallyFixableDiagnostics(for: report, in: graph)
         let (kept, suppressedCount) = try filterAndApplyBaseline(diagnostics)
 
+        // 같은 파일이 같은 모듈을 두 번 import 하면 주체(파일 경로와 표기)가 같다. 베이스라인이 줄 이동에
+        // 흔들리지 않도록 주체는 그대로 두고, 고칠 자리를 찾을 때만 위치로 가른다. 주체만 보면 둘째 줄의
+        // 발견이 첫째 줄을 가리켜, 범위 밖 줄을 지우거나 한 줄을 남긴다.
         let importFacts = Dictionary(
-            report.unusedImports.map { ("import:\($0.location.path):\($0.spelling)", $0) },
+            report.unusedImports.map {
+                (ImportFindingKey(subject: "import:\($0.location.path):\($0.spelling)", location: $0.location), $0)
+            },
             uniquingKeysWith: { first, _ in first }
         )
         let parameterFacts = Dictionary(
@@ -128,7 +133,9 @@ extension CartographService {
         let entries = kept.compactMap { diagnostic -> PlannedFix? in
             switch diagnostic.ruleIdentifier {
             case AnalysisDiagnostics.Rule.unusedImport:
-                guard let subject = diagnostic.subject, let fact = importFacts[subject] else { return nil }
+                guard let subject = diagnostic.subject, let location = diagnostic.location,
+                      let fact = importFacts[ImportFindingKey(subject: subject, location: location)]
+                else { return nil }
                 return PlannedFix(
                     path: fact.location.path, rule: diagnostic.ruleIdentifier,
                     message: diagnostic.message, location: fact.location,
@@ -275,6 +282,12 @@ extension CartographService {
         lines += document.limitations.map { "Limitation: \($0)" }
         return lines.map { PrintableText.printable($0) }.joined(separator: "\n") + "\n"
     }
+}
+
+/// 고칠 import 하나를 가리키는 키. 주체는 같은 표기가 여러 줄이면 겹치므로 위치를 함께 본다.
+private struct ImportFindingKey: Hashable {
+    let subject: String
+    let location: SourceLocation
 }
 
 /// 계획 단계의 편집 하나.

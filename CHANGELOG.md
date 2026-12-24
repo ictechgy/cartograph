@@ -36,6 +36,47 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `fix` no longer deletes an import a file started using after the last build. Import positions come from
+  the current source and usage evidence from the index, so in a file edited since its index unit was
+  written a needed import looked unused and `fix --apply` could remove it. Such files now report no
+  `unused-import` until they are rebuilt (`index-staleness` still counts them), and a
+  `cartograph:ignore:all` comment covering such an import is not called superfluous. Files whose index
+  date is unknown behave as before.
+- `fix` rewrites an unused subscript parameter to `_` when it has a single name. `subscript(index: Int)`
+  became `subscript(index _: Int)`, which adds an argument label and breaks every `value[1]` call.
+- Two identical unused imports in one file are each fixed at their own line. Both findings resolved to
+  the first line, so one import survived, and a `--since` line scope on the second line edited the first.
+  Baseline subjects are unchanged.
+- `fix --recovery-directory` rejects every new path inside the project. A path that did not exist yet was
+  compared before its existing parents were resolved, so a symbolic link or the `/tmp` spelling of
+  `/private/tmp` let original backups be written into the analyzed project.
+- `--since` and the other read-only git lookups drain git's output and error streams together. More than
+  about 64 KiB of git warnings (many unreadable directories, for example) blocked both processes forever.
+  A lookup is now stopped after 300 seconds and fails with exit 2. Inherited `GIT_*` variables are
+  dropped, because inside a git hook `GIT_DIR` made the lookup answer for another repository, and an empty
+  `GIT_ALLOW_PROTOCOL` blocks remote access on git versions without `GIT_NO_LAZY_FETCH`. **Upgrade note:**
+  configuration passed through `GIT_CONFIG_*` (such as `safe.directory`) is no longer seen by these
+  lookups; put it in a git configuration file.
+- `baseline` records every warning `dead` filters through it. `assign-only`, `superfluous-ignore` and
+  `redundant-public` were never written, so they stayed in `dead` after a new baseline. File-level
+  `superfluous-ignore` fingerprints use a path relative to the project root, like `unused-import`.
+  **Upgrade note:** rewrite the baseline to accept these warnings. `baseline` now also computes
+  superfluous ignore comments, the most expensive step of `dead`.
+- A recursive call inside a member declared in `main.swift` is no longer read as top-level code. Dropping
+  the self-edge left the call without an owner, so a method nothing calls looked used from the entry point.
+- Members only the compiler calls are no longer reported as unused: the
+  `static subscript(_enclosingInstance:wrapped:storage:)` (and `projected:`) of a `@propertyWrapper` type,
+  and `dynamicallyCall` on a `@dynamicCallable` type.
+- Raw-value and `CaseIterable` enums nothing refers to are now reported. Their cases were kept
+  unconditionally and kept the enum alive. The cases are now kept only while the enum is reachable, and a
+  reachable case keeps its enum. `CodingKeys` stay unconditional, also when the conformance is written
+  through a type alias or a project protocol. Findings in Alamofire, Kingfisher and Swift Argument Parser
+  at the revisions pinned in `Scripts/verify-retention-feedback.py` did not change, with or without
+  `--retain-public`.
+- Rebasing a saved analysis snapshot to another project root keeps every import flag. Losing the
+  file-comment origin changed the superfluous-ignore answer for the same source.
+- A malformed `.xctestrun` target row is reported as an invalid target scope instead of relying on a
+  forced cast that could stop the process.
 - `.cartograph.yml` thresholds outside their range are now configuration errors (exit 2) for every
   command, as a negative `max_efferent_coupling` already was (its message is unchanged). The message names
   the key and the value and says how to fix it. A negative `max_cycles`, `max_unused_symbols` or
