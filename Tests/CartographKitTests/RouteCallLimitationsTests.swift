@@ -15,7 +15,7 @@ struct RouteCallLimitationsTests {
         configure(&counts)
         return RouteCallLimitations(
             facts: facts, counts: counts, callsByWrapper: [:], scanner: HTTPRouteCallScanner(wrappers: []),
-            unreadable: 0, hasIndex: true, projectPath: projectPath
+            wrapperPositions: [], unreadable: 0, hasIndex: true, projectPath: projectPath
         ).messages()
     }
 
@@ -108,6 +108,30 @@ struct RouteCallLimitationsTests {
             $0.hasPrefix("route-call-coverage: 1 ") && $0.hasSuffix("; sites: [\"Sources/Client.swift:4 Client.load()\"]")
         })
         #expect(!limitations.joined().contains("secretToken"))
+    }
+
+    @Test("같은 이름의 선언이 여럿이면 선언 파일의 위치를 붙이고, 하나뿐이면 이름만 적는다")
+    func repeatedWrapperNamesCarryPositions() throws {
+        func wrapper(_ language: String, _ owner: String, _ label: String) -> String {
+            #"{"language":"\#(language)","kind":"constructor","owner":"\#(owner)","name":"init","defaultMethod":"GET","#
+                + #""pathArg":{"label":"\#(label)"},"pathAnchor":"root"}"#
+        }
+        let wrappers = #"{"format":"http-wrappers","version":1,"wrappers":["#
+            + [wrapper("kotlin", "Endpoint", "path"), wrapper("swift", "Endpoint", "path"),
+               wrapper("swift", "Endpoint", "route"), wrapper("swift", "Idle", "path")].joined(separator: ",") + "]}"
+        var configuration = CartographConfiguration.default
+        configuration.projectPath = "/p"
+        let service = CartographService(configuration: configuration, environment: CartographEnvironment(
+            fileSystem: InMemoryFileSystem(files: [
+                "/p/A.swift": "struct Endpoint { init(path: String) {} }\nfunc a() { _ = Endpoint(path: \"/a\") }",
+                "/w.json": wrappers,
+            ]),
+            indexProviderOverride: StaticIndexProvider(IndexSnapshot())
+        ))
+        #expect(try service.routeCalls(wrappersPath: "/w.json").limitations.contains(
+            "http-wrapper-unresolved: 2 declared wrapper(s) matched no declaration or no call in the scanned sources: "
+                + "Endpoint.init (wrappers[2]), Idle.init"
+        ))
     }
 
     @Test("경로를 저장 속성으로 받는 기술자 타입은 그 속성의 위치를 알린다")

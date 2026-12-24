@@ -913,6 +913,11 @@ enum HTTPSyntax {
         parameters.map { $0.firstName.text == "_" ? nil : SyntaxIdentifiers.unescaped($0.firstName.text) }
     }
 
+    /// 호출 인자의 레이블 목록. 레이블이 없으면 nil 이다.
+    static func labels(_ arguments: LabeledExprListSyntax) -> [String?] {
+        arguments.map { $0.label.map { SyntaxIdentifiers.unescaped($0.text) } }
+    }
+
     /// 타입 표기의 마지막 구성 요소. 옵셔널·`some`·`any`·속성은 벗긴다.
     static func typeBaseName(_ type: TypeSyntax) -> String? {
         if let identifier = type.as(IdentifierTypeSyntax.self) { return SyntaxIdentifiers.unescaped(identifier.name.text) }

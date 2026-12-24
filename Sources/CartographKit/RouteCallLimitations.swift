@@ -11,6 +11,8 @@ struct RouteCallLimitations {
     let counts: RouteCallScanCounts
     let callsByWrapper: [Int: Int]
     let scanner: HTTPRouteCallScanner
+    /// 스캐너의 래퍼마다 선언 파일 `wrappers` 배열의 위치. 다른 언어의 선언을 걸러 스캐너의 위치와 다를 수 있다.
+    let wrapperPositions: [Int]
     let unreadable: Int
     let hasIndex: Bool
     let projectPath: String
@@ -81,12 +83,18 @@ struct RouteCallLimitations {
         }
         let unresolved = scanner.wrappers.enumerated().filter { index, wrapper in
             !scanner.surface.declares(wrapper) || (callsByWrapper[index] ?? 0) == 0
-        }.map { $0.element.displayName }
+        }.map { wrapperName($0.element, at: $0.offset) }
         if !unresolved.isEmpty {
             result.append("http-wrapper-unresolved: \(unresolved.count) declared wrapper(s) matched no declaration or no "
                 + "call in the scanned sources: \(unresolved.joined(separator: ", "))")
         }
         return result
+    }
+
+    /// 오버로드마다 선언을 나누면 이름이 모두 `Endpoint.init` 이다. 겹칠 때만 선언 파일의 위치를 붙인다.
+    private func wrapperName(_ wrapper: HTTPWrapperDeclaration, at offset: Int) -> String {
+        let isRepeated = scanner.wrappers.count { $0.displayName == wrapper.displayName } > 1
+        return wrapper.displayName + (isRepeated ? " (wrappers[\(wrapperPositions[offset])])" : "")
     }
 
     private func identityMessages() -> [String] {

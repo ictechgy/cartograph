@@ -33,7 +33,8 @@ extension CartographService {
         for source in sources {
             if let text = texts[source.path] { surface.merge(HTTPRouteCallScanner.declarations(source: text, path: source.path)) }
         }
-        let scanner = HTTPRouteCallScanner(wrappers: wrappers.filter { $0.language == "swift" }, surface: surface)
+        let swiftWrappers = wrappers.enumerated().filter { $0.element.language == "swift" }
+        let scanner = HTTPRouteCallScanner(wrappers: swiftWrappers.map(\.element), surface: surface)
         var pass = scanRoutes(scanner, sources: sources, texts: texts, resolvedValues: [:])
         if let snapshot, let resolved = routeValueFlowConstants(pass, snapshot: snapshot, texts: texts) {
             pass = scanRoutes(scanner, sources: sources, texts: texts, resolvedValues: resolved)
@@ -47,7 +48,7 @@ extension CartographService {
         // `route-decl-without-call` 의 심각도를 낮추게 두지 않고, 읽지 않은 소스가 있다는 사실만 전한다.
         let limitations = RouteCallLimitations(
             facts: facts, counts: pass.counts, callsByWrapper: pass.callsByWrapper, scanner: scanner,
-            unreadable: unreadable, hasIndex: snapshot != nil, projectPath: projectPath
+            wrapperPositions: swiftWrappers.map(\.offset), unreadable: unreadable, hasIndex: snapshot != nil, projectPath: projectPath
         ).messages() + externalDirectoryLinkLimitations(inventory)
         return RouteCallsDocument(
             tool: .init(name: Cartograph.toolName, version: Cartograph.version),

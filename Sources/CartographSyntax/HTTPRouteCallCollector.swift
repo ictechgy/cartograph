@@ -57,6 +57,35 @@ private enum HTTPWrapperMatch {
     case none
 }
 
+/// 호출과 맞는 래퍼 선언 하나와, 그 선언의 suffix 인자가 호출에 얼마나 있는지.
+///
+/// 오버로드마다 선언을 나누면 `pathArg` 가 같아 모두 맞는다. 첫 선언을 고르면 suffix 를 넘기는 호출도 suffix 가
+/// 없는 선언으로 읽혀 앞부분만 확정 경로가 된다. v1 선언은 suffix 가 없어 늘 동률이고, 동률이면 선언 순서다.
+private struct HTTPWrapperCandidate {
+    let index: Int
+    let declaration: HTTPWrapperDeclaration
+    let suppliedSuffixes: Int
+    let missingSuffixes: Int
+
+    init(index: Int, declaration: HTTPWrapperDeclaration, labels: [String?]) {
+        self.index = index
+        self.declaration = declaration
+        let supplied = declaration.pathSuffix.compactMap { suffix -> Bool? in
+            guard case let .argument(binding, _) = suffix else { return nil }
+            return HTTPWrapperBinding.argumentIndex(for: binding, labels: labels) != nil
+        }
+        suppliedSuffixes = supplied.count { $0 }
+        missingSuffixes = supplied.count { !$0 }
+    }
+
+    /// 뒤에 선언한 후보가 더 구체적일 때만 앞의 후보를 밀어낸다.
+    func isMoreSpecific(than other: Self?) -> Bool {
+        guard let other else { return true }
+        if suppliedSuffixes != other.suppliedSuffixes { return suppliedSuffixes > other.suppliedSuffixes }
+        return missingSuffixes < other.missingSuffixes
+    }
+}
+
 /// 경로가 함수 매개변수를 그대로 흘려보내는지. 선언된 생성자 래퍼 타입의 매개변수면 이미 덮인 경로다.
 enum HTTPPassThrough {
     case none
@@ -210,21 +239,26 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     /// 호출이 어느 래퍼 선언과 맞는지. 이름·레이블만 맞고 수신자를 증명하지 못한 호출은 센다.
     private func matchWrapper(_ node: FunctionCallExprSyntax) -> (Int, HTTPWrapperDeclaration)? {
         guard !wrappers.isEmpty, let callee = HTTPCallee(node.calledExpression) else { return nil }
+        let labels = HTTPSyntax.labels(node.arguments)
         var isUnproven = false
-        var defaultPathMatch: (Int, HTTPWrapperDeclaration)?
+        var explicit: HTTPWrapperCandidate?
+        var omitted: HTTPWrapperCandidate?
         for (index, declaration) in wrappers.enumerated() {
             let match = declaration.kind == .constructor
                 ? constructorMatch(declaration, callee: callee, node: node)
                 : functionMatch(declaration, callee: callee, node: node)
             switch match {
-            case .match: return (index, declaration)
+            case .match:
+                let candidate = HTTPWrapperCandidate(index: index, declaration: declaration, labels: labels)
+                if candidate.isMoreSpecific(than: explicit) { explicit = candidate }
             case .defaultPath:
-                if defaultPathMatch == nil { defaultPathMatch = (index, declaration) }
+                let candidate = HTTPWrapperCandidate(index: index, declaration: declaration, labels: labels)
+                if candidate.isMoreSpecific(than: omitted) { omitted = candidate }
             case .unproven: isUnproven = true
             case .none: continue
             }
         }
-        if let defaultPathMatch { return defaultPathMatch }
+        if let best = explicit ?? omitted { return (best.index, best.declaration) }
         if isUnproven { counts.unprovenReceiverSites.append(site(of: node)) }
         return nil
     }
@@ -255,7 +289,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
                 }
         }
         guard isOwner else { return .none }
-        let labels = node.arguments.map { $0.label.map { SyntaxIdentifiers.unescaped($0.text) } }
+        let labels = HTTPSyntax.labels(node.arguments)
         if HTTPWrapperBinding.argumentIndex(for: declaration.pathArg, labels: labels) != nil {
             return labelsCompatible(node, declaration) ? .match : .none
         }
@@ -300,7 +334,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     private func labelsCompatible(_ node: FunctionCallExprSyntax, _ declaration: HTTPWrapperDeclaration) -> Bool {
         let signatures = surface.signatures(of: declaration)
         guard !signatures.isEmpty else { return true }
-        let labels = node.arguments.map { $0.label.map { SyntaxIdentifiers.unescaped($0.text) } }
+        let labels = HTTPSyntax.labels(node.arguments)
         return signatures.contains { signature in
             var position = 0
             for label in labels {
