@@ -1454,6 +1454,59 @@ struct HTTPReceiverScopeTests {
         #expect(own.first.map { surface.holds($0, recordedAt: "/p/File0.swift") } == false)
     }
 
+    @Test(
+        "프로토콜 팩터리와 이름이 같은 중첩 타입은 컴파일러가 준 이니셜라이저와 물려받은 이니셜라이저로도 만든다",
+        arguments: [
+            ["struct APIClient { let host: String; func send(_ path: String) {} }", "APIClient(host: \"foo\")", ""],
+            ["struct APIClient { var host = \"foo\"; func send(_ path: String) {} }", "APIClient(host: \"foo\")", ""],
+            ["struct APIClient { var host = \"foo\"; func send(_ path: String) {} }", "APIClient()", ""],
+            [
+                "class APIClient: Base { func send(_ path: String) {} }", "APIClient(host: \"foo\")",
+                "class Base { init(host: String) {} }",
+            ],
+            // 익스텐션의 `init` 은 인자 없는 이니셜라이저를 없애지 않는다.
+            [
+                "struct APIClient { func send(_ path: String) {} }", "APIClient()",
+                "extension Actual.Provider.APIClient { init(host: String) {} }",
+            ],
+            ["struct APIClient { init(host: String) {}; func send(_ path: String) {} }", "APIClient(host: \"foo\")", ""],
+            // 그 이름의 타입이 없으면 프로토콜의 함수를 부른 것이다.
+            ["struct Renamed { let host: String; func send(_ path: String) {} }", "APIClient(host: \"foo\")", ""],
+            ["struct Renamed { func send(_ path: String) {} }", "APIClient()", ""],
+        ], ["Network.Provider", "Actual.Provider"]
+    )
+    func nestedTypeIsMadeByImplicitAndInheritedInitializers(variant: [String], qualifier: String) {
+        let (nested, call, extra) = (variant[0], variant[1], variant[2])
+        let declarations = """
+            struct LocalBus { func send(_ topic: String) {} }
+            \(extra)
+            class Actual {
+                class Provider {
+                    \(nested)
+                }
+            }
+            class Network: Actual {}
+            protocol Service {}
+            extension Service {
+                static func APIClient(host: String) -> LocalBus { LocalBus() }
+                static func APIClient() -> LocalBus { LocalBus() }
+            }
+
+            """
+        let adoption = "extension Network.Provider: Service {}\n"
+        let calls = """
+            func load() {
+                let client = \(qualifier).\(call)
+                client.send("/event")
+            }
+
+            """
+        let expected = nested.hasPrefix("struct Renamed") ? [] : ["/event"]
+        #expect(Self.channels(files: [declarations + adoption + calls]) == expected)
+        #expect(Self.channels(files: [declarations + calls, adoption]) == expected)
+        #expect(Self.channels(files: [adoption, declarations + calls]) == expected)
+    }
+
     @Test("파일마다 따로 선언한 비공개 타입의 멤버는 그 파일의 선언에 적은 것만 본다", arguments: ["private", "fileprivate"])
     func membersOfFilePrivateDeclarationsOfOneNameAreSeparate(access: String) {
         let bus = """

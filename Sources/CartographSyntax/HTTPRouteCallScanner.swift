@@ -61,6 +61,8 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     private var classInheritanceClauses: [String: Set<ClassInheritanceClause>] = [:]
     /// 본문에 언제나 컴파일되는 initializer가 없는 주 선언이 하나라도 있는 타입 사슬. `#if` 안의 것은 빌드에 따라 없다.
     private var chainsWithoutInitializer: Set<String> = []
+    /// 구조체 사슬 → 주 선언마다 저장 속성으로 읽은 멤버와이즈 이니셜라이저.
+    private var memberwiseInitializers: [String: Set<HTTPMemberwiseInitializer>] = [:]
     /// 타입 사슬 → 소유 타입과 바깥 타입이 선언한 제네릭 매개변수 이름.
     private var genericParametersByType: [String: Set<String>] = [:]
     /// 타입 사슬의 마지막 구성 요소들. "프로젝트가 이 이름의 타입을 선언했는가"를 사슬 전체를 훑지 않고 답한다.
@@ -125,6 +127,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         primaryTypeKinds.merge(other.primaryTypeKinds) { $0.union($1) }
         classInheritanceClauses.merge(other.classInheritanceClauses) { $0.union($1) }
         chainsWithoutInitializer.formUnion(other.chainsWithoutInitializer)
+        memberwiseInitializers.merge(other.memberwiseInitializers) { $0.union($1) }
         genericParametersByType.merge(other.genericParametersByType) { $0.union($1) }
         typeLastNames.formUnion(other.typeLastNames)
         typeChainsByLastName.merge(other.typeChainsByLastName) { $0.union($1) }
@@ -292,13 +295,10 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         let viewer = chain.joined(separator: ".")
         /// 그 사슬이 선언한 것 가운데 이 호출로 부를 수 있고 부르는 자리에서 보이는 것이 있는지.
         func accepts(_ candidates: [HTTPCallableCandidate], declaredIn declaring: String) -> Bool {
-            candidates.contains { candidate in
-                let traits = candidate.signature.traits
-                return HTTPViableSignature(candidate, labels: call.labels, trailingClosures: call.trailingClosures) != nil
-                    && isVisible(
-                        traits.access, declaredIn: declaring, path: traits.path, from: viewer, path: path, in: lookup
-                    ) != false
-            }
+            self.accepts(
+                candidates, declaredIn: declaring, labels: call.labels, trailingClosures: call.trailingClosures,
+                from: viewer, path: path, in: lookup
+            )
         }
         return owners.contains { owner in
             // 같은 타입을 다른 경로로 확장한 익스텐션(`extension Network.Provider`)이 선언하거나 거기서 채택한
@@ -311,15 +311,15 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
             guard !functions.isEmpty else { return false }
             // 프로토콜이 준 함수뿐이면 그 타입에 중첩한 같은 이름의 타입이 먼저다. `Provider.APIClient()` 는
             // `struct APIClient` 를 만들고, `extension Service { static func APIClient() }` 를 부르지 않는다. 타입이나
-            // 상위 클래스가 직접 선언한 함수와 겹치면 어느 쪽인지 가리지 않는다.
+            // 상위 클래스가 직접 선언한 함수와 겹치면 어느 쪽인지 가리지 않는다. 그 타입을 이 호출로 만들 수 있는지
+            // 모를 때도 가리지 않는다.
             guard !owner.isEmpty, functions.allSatisfy({ protocolChains.contains($0.chain) }),
                   case let .declared(type) = nestedType(named: name, in: owner, from: viewer, path: path, in: lookup),
                   isConcreteType(type) else { return true }
-            let initializers = records(of: ownSpellings(of: type, from: path, in: lookup))
-                .map { ($0.chain, initializerCandidates(in: $0)) }
-            // 이니셜라이저를 적지 않은 타입은 인자 없는 호출을 받는다.
-            let isImplicit = initializers.allSatisfy(\.1.isEmpty) && call.labels.isEmpty && call.trailingClosures == 0
-            return !isImplicit && !initializers.contains { accepts($0.1, declaredIn: $0.0) }
+            let constructs = constructs(
+                type, labels: call.labels, trailingClosures: call.trailingClosures, from: viewer, path: path, in: lookup
+            )
+            return constructs != true
         }
     }
 
@@ -362,8 +362,11 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         addPrimaryType(chain, kind: .classType, members: node.memberBlock, inheritance: node.inheritanceClause)
     }
 
-    fileprivate mutating func addPrimaryStruct(_ chain: [String], _ node: StructDeclSyntax) {
+    fileprivate mutating func addPrimaryStruct(_ chain: [String], _ node: StructDeclSyntax, path: String) {
         addPrimaryType(chain, kind: .structType, members: node.memberBlock)
+        memberwiseInitializers[chain.joined(separator: "."), default: []].insert(
+            HTTPMemberwiseInitializer(node.memberBlock, path: path)
+        )
     }
 
     fileprivate mutating func addPrimaryEnum(_ chain: [String], _ node: EnumDeclSyntax) {
@@ -401,6 +404,39 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     /// 주 선언의 본문이 어느 빌드에서나 이니셜라이저를 선언하는지.
     func alwaysDeclaresInitializer(_ chain: String) -> Bool {
         isConcreteType(chain) && !chainsWithoutInitializer.contains(chain)
+    }
+
+    /// 주 선언이 적지 않아도 컴파일러에게서 받는 이니셜라이저.
+    ///
+    /// 본문에 적은 이니셜라이저만 그것을 없앤다. 익스텐션에 적은 `init` 은 구조체의 멤버와이즈도, 클래스가 물려받는
+    /// 것도 그대로 둔다. 주 선언이 여럿이거나 상위 클래스를 소스에서 찾지 못하면 모른다.
+    func implicitInitializer(of chain: String) -> HTTPImplicitInitializer {
+        guard let kinds = primaryTypeKinds[chain], kinds.count == 1, let kind = kinds.first,
+              !isDeclaredRepeatedly(chain) else { return .unknown }
+        let declaresInitializer = !chainsWithoutInitializer.contains(chain)
+        switch kind {
+        case .enumType:
+            // 원시값이 있는 열거형의 `init(rawValue:)` 은 여기서 읽지 않는다.
+            return declaresInitializer ? .none : .unknown
+        case .actor:
+            return declaresInitializer ? .none : .noArgument
+        case .structType:
+            if declaresInitializer { return .none }
+            let memberwise = memberwiseInitializers[chain, default: []]
+            return memberwise.count == 1 ? memberwise.first.map(HTTPImplicitInitializer.memberwise) ?? .unknown : .unknown
+        case .classType:
+            guard let clauses = classInheritanceClauses[chain], clauses.count == 1, let clause = clauses.first else {
+                return .unknown
+            }
+            guard let inherited = clause.types.first else { return declaresInitializer ? .none : .noArgument }
+            guard let components = inherited.components else { return .unknown }
+            switch knownInheritedType(components, relativeTo: chain) {
+            case .protocolType: return declaresInitializer ? .none : .noArgument
+            // 본문이 편의 이니셜라이저만 적었으면 지정 이니셜라이저를 그대로 물려받는다. 어느 쪽인지는 읽지 않는다.
+            case let .classType(superclass): return declaresInitializer ? .unknown : .inherited(from: superclass)
+            case .other, .unknown: return .unknown
+            }
+        }
     }
 
     mutating func addGenericParameters(_ names: Set<String>, to chain: [String]) {
@@ -740,7 +776,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             node.name.text, node, inheritance: node.inheritanceClause,
             genericParameters: node.genericParameterClause
         )
-        surface.addPrimaryStruct(chain, node)
+        surface.addPrimaryStruct(chain, node, path: recorder.path)
         return result
     }
     override func visitPost(_: StructDeclSyntax) { pop() }
