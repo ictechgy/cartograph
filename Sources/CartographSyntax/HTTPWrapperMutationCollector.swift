@@ -287,7 +287,7 @@ private enum HTTPNameScope {
         if let variable = statement.item.as(VariableDeclSyntax.self) {
             return variable.bindings.filter { binds(name, in: $0.pattern) }.map {
                 let (type, constructor) = type(of: $0)
-                let isUninitialized = $0.initializer == nil && $0.accessorBlock == nil
+                let isUninitialized = $0.initializer == nil && $0.accessorBlock == nil && variable.attributes.isEmpty
                 // `didSet` 같은 자기 접근자에서는 이미 보인다.
                 return Declaration(
                     values: isUninitialized ? [] : values(of: $0.initializer?.value, as: name),

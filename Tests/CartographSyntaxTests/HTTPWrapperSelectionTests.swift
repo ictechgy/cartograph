@@ -1075,6 +1075,10 @@ struct HTTPWrapperSelectionTests {
             // 초기식의 값을 모르는 변수와 계산 속성은 대입한 값만 담지 않는다.
             ("var send = make(); send = Endpoint.send; \(run)", []),
             ("var send: (String) -> Void { get { Chat.send } set {} }; send = Endpoint.send; \(run)", []),
+            // 프로퍼티 래퍼는 적지 않은 초기값을 줄 수 있어, 대입하기 전에도 다른 함수를 부른다.
+            ("@Handler var send: (String) -> Void; run(); send = Endpoint.send; send(\"/items\"); func run() { send(\"/x\") }", ["GET /items"]),
+            ("@Handler var send: (String) -> Void; let run = { send(\"/x\") }; run(); send = Endpoint.send; send(\"/items\")", ["GET /items"]),
+            ("@Handler var send: (String) -> Void; var text: String { send(\"/x\"); return id }; print(text); send = Endpoint.send; send(\"/items\")", ["GET /items"]),
         ] {
             #expect(Self.routes(Self.scan(Self.loading(body), [Self.positional()])) == expected + ["GET /control"], "\(body)")
         }
