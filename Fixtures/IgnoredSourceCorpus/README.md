@@ -42,13 +42,18 @@ The package does not compile without the generated file. `Screen.title` reads
 | `PublicAdder.usedOnlyInsideModule()`, public | none | `redundant-public` |
 | `Command.Named.dynamicallyCall(withKeywordArguments:)`, public, added by a subclass of the `@dynamicCallable` class | none; `Client/main.swift` calls `Command.Named()(one: 1, two: 2)`, which leaves no reference to the method | retained, `dynamicCallableRequirement`; no `redundant-public` |
 | `Command.Named.localOnly()`, public | none | `redundant-public` |
+| `Lending`, its extension's `dynamicallyCall(withArguments:)`, and `lentTotal(_:)` which that method calls | none; `lentCall()` calls `Sum()(2, 3)`, and `Sum` conforms in `extension Sum: Lending {}` | `Lending` and `lentTotal(_:)` reachable through the conformance extension; the method retained, `dynamicCallableRequirement` |
+| `IdleLending`, `IdleSum`, the same shape | none; nobody makes an `IdleSum` | both reported |
 
 [`expected-unused.txt`](expected-unused.txt) is the complete `unused-symbol` list, written from the
 source and not from Cartograph output. [`expected-redundant-public.txt`](expected-redundant-public.txt)
 is the complete `redundant-public` list, written the same way. Making either of the first two
 `PublicAdder` methods or the keyword method of `Command.Named` `internal` stops the `Client` module from
 compiling. `Command` has nothing to do with ignored files. It is here because this is the corpus with two
-modules and a complete `redundant-public` list. The verifier also checks these things:
+modules and a complete `redundant-public` list. `Lending` is here for the same reason as `Command`: the
+call `Sum()(2, 3)` leaves only a reference to `Sum`, and the only relation from `Sum` to `Lending` leaves
+from the conformance extension, which no code refers to. `Lending` and `lentTotal(_:)` were reported as
+unused although removing them stops `lentCall()` from compiling. The verifier also checks these things:
 
 - No finding and no graph node comes from an ignored file.
 - There is no cycle at type or symbol level. The real code has one, `Screen` ↔ `GeneratedAccessors`.

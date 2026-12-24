@@ -270,6 +270,84 @@ struct SynthesizedPropertyOwnerTests {
         #expect(report.retentions["ThroughExtension.call"] == .dynamicCallableRequirement)
     }
 
+    /// `protocol Lending {}` 의 익스텐션이 규약 메서드를 주고, `@dynamicCallable struct Sum` 이 그것을 준수한다.
+    ///
+    /// 프로토콜을 이름으로 가리키는 코드는 없다. 값을 부르는 `sum(2, 3)` 은 인덱스에 `Sum` 의 참조만 남긴다.
+    private enum Conformance { case inExtension, onType, throughRefinement }
+
+    private func lending(_ conformance: Conformance, usesSum: Bool) -> IndexSnapshot {
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Lending", kind: .protocolType)
+        builder.symbol("LendingExt", name: "Lending", kind: .extensionDeclaration)
+        builder.reference(from: "LendingExt", to: "Lending", kind: .extends)
+        builder.symbol("Lending.call", name: Self.positional, kind: .method, parent: "LendingExt")
+        // 규약 메서드가 부르는 선언. 메서드가 살아야만 닿는다.
+        builder.symbol("total", kind: .function)
+        builder.reference(from: "Lending.call", to: "total", kind: .call)
+        // 준수하는 타입이 없는 프로토콜과 익스텐션에만 적은 다른 준수는 이 경로와 무관하다.
+        builder.symbol("Marker", kind: .protocolType)
+        builder.symbol("MarkerExt", name: "Sum", kind: .extensionDeclaration)
+        builder.reference(from: "MarkerExt", to: "Sum", kind: .extends)
+        builder.reference(from: "MarkerExt", to: "Marker", kind: .conformance)
+        builder.symbol("Sum", kind: .structType, attributes: [.dynamicCallable])
+        switch conformance {
+        case .onType:
+            builder.reference(from: "Sum", to: "Lending", kind: .conformance)
+        case .inExtension, .throughRefinement:
+            builder.symbol("SumExt", name: "Sum", kind: .extensionDeclaration)
+            builder.reference(from: "SumExt", to: "Sum", kind: .extends)
+            if conformance == .throughRefinement {
+                builder.symbol("Refined", kind: .protocolType)
+                builder.reference(from: "Refined", to: "Lending", kind: .conformance)
+            }
+            builder.reference(from: "SumExt", to: conformance == .throughRefinement ? "Refined" : "Lending", kind: .conformance)
+        }
+        if usesSum { builder.reference(from: "App", to: "Sum", kind: .reference) }
+        return builder.build()
+    }
+
+    @Test("익스텐션에 적은 준수로 얻은 규약 메서드도 타입이 살면 프로토콜과 함께 지킨다")
+    func conformanceInAnExtensionKeepsTheDefaultDynamicCall() {
+        let snapshot = lending(.inExtension, usesSum: true)
+        let graph = GraphBuilder(options: .init(level: .symbol)).build(from: snapshot)
+        let report = ReachabilityAnalyzer(policy: RetentionPolicy()).analyze(graph: graph, snapshot: snapshot)
+        // 증인을 주지 않는 `Marker` 준수는 지금처럼 보고한다.
+        #expect(report.unused.compactMap(\.usr) == ["Marker"])
+        #expect(report.retentions["Lending.call"] == .dynamicCallableRequirement)
+        // 프로토콜은 타입을 확장한 실제 준수 익스텐션을 거쳐 닿는다.
+        #expect(report.explain("Lending", in: graph) == .reachable(path: ["App", "Sum", "SumExt", "Lending"]))
+        #expect(report.explain("total", in: graph) == .reachable(path: ["App", "Sum", "SumExt", "Lending", "Lending.call", "total"]))
+
+        let refined = lending(.throughRefinement, usesSum: true)
+        let refinedGraph = GraphBuilder(options: .init(level: .symbol)).build(from: refined)
+        let refinedReport = ReachabilityAnalyzer(policy: RetentionPolicy()).analyze(graph: refinedGraph, snapshot: refined)
+        #expect(refinedReport.unused.compactMap(\.usr) == ["Marker"])
+        #expect(refinedReport.retentions["Lending.call"] == .dynamicCallableRequirement)
+        #expect(refinedReport.explain("Lending", in: refinedGraph)
+            == .reachable(path: ["App", "Sum", "SumExt", "Refined", "Lending"]))
+    }
+
+    @Test("타입에 직접 적은 준수는 지금처럼 프로토콜과 규약 메서드를 지킨다")
+    func conformanceOnTheTypeKeepsTheDefaultDynamicCall() {
+        let snapshot = lending(.onType, usesSum: true)
+        let graph = GraphBuilder(options: .init(level: .symbol)).build(from: snapshot)
+        let report = ReachabilityAnalyzer(policy: RetentionPolicy()).analyze(graph: graph, snapshot: snapshot)
+        #expect(report.unused.compactMap(\.usr) == ["Marker"])
+        #expect(report.retentions["Lending.call"] == .dynamicCallableRequirement)
+        #expect(report.explain("Lending", in: graph) == .reachable(path: ["App", "Sum", "Lending"]))
+    }
+
+    @Test("아무도 쓰지 않는 타입의 준수는 프로토콜도 규약 메서드도 살리지 않는다",
+        arguments: [Conformance.inExtension, .onType, .throughRefinement])
+    private func unusedConformersKeepNothing(conformance: Conformance) {
+        let report = analyze(lending(conformance, usesSum: false))
+        let refined = conformance == .throughRefinement ? ["Refined"] : []
+        #expect(Set(report.unused.compactMap(\.usr)) == Set(["Lending", "Marker", "Sum", "total"] + refined))
+        #expect(report.retentions["Lending.call"] == nil)
+        #expect(report.inheritedRetentions["Lending"] == nil)
+    }
+
     @Test("@dynamicCallable 타입이 물려받은 규약 메서드는 속성 없는 조상에 있어도 지킨다")
     func dynamicCallableKeepsMethodsInheritedFromPlainAncestors() {
         var builder = SnapshotBuilder()

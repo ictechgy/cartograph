@@ -5,4 +5,6 @@ method 'IgnoredSources.neverCalled()' is never used
 method 'IgnoredSources.usedOnlyByExcludedGenerated()' is never used
 method 'IgnoredSources.usedOnlyByUncompiledCopy()' is never used
 property 'IgnoredSources.title' is never used
+protocol 'IgnoredSources.IdleLending' is never used
 struct 'IgnoredSources.ExtendedOnly' is never used
+struct 'IgnoredSources.IdleSum' is never used

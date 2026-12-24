@@ -733,6 +733,25 @@ public struct ReachabilityAnalyzer: Sendable {
             }
         }
 
+        // 프로토콜 익스텐션의 구현이 증인이면 그 프로토콜을 준수하는 타입이 살아날 때도 필요하다.
+        let witnessProviders = conformanceProviders(of: Set(conditionalWitnesses.values), in: graph)
+
+        /// 살아난 타입이 익스텐션에서 준수한 프로토콜이 조건부 증인을 물려주면 그 익스텐션을 살린다.
+        ///
+        /// `struct Sum: Lending` 은 타입에서 프로토콜로 준수 간선이 나가지만, `extension Sum: Lending {}` 의 준수
+        /// 간선은 익스텐션에서 나간다. 익스텐션을 가리키는 코드는 없으므로 `Sum` 이 살아도 `Lending` 에 닿지 못하고,
+        /// `Lending` 익스텐션의 `dynamicallyCall` 은 소유 타입을 기다리다 버려진다. 익스텐션을 거치면 나머지는
+        /// 준수 간선과 `pendingWitnesses` 가 잇는다. 증인을 물려주지 않는 준수는 건드리지 않는다 — 아무도 쓰지
+        /// 않는 프로토콜을 익스텐션 하나가 살려 두면 그 프로토콜이 영영 보고되지 않는다.
+        func examineConformanceExtensions(of current: NodeID) {
+            for edge in graph.incomingEdges(to: current) where edge.kind == .extends && !isReached(edge.source) {
+                let provides = graph.outgoingEdges(from: edge.source).contains {
+                    $0.kind == .conformance && witnessProviders.contains($0.target) && !isReached($0.target)
+                }
+                if provides { visit(edge.source, from: current) }
+            }
+        }
+
         /// 이 세계에서 이미 도달했는지. 닫힌 집합과 새로 닿은 정점을 함께 본다.
         func isReached(_ node: NodeID) -> Bool {
             reached.contains(node) || (hasClosed && closed.nodes.contains(node))
@@ -807,6 +826,7 @@ public struct ReachabilityAnalyzer: Sendable {
             if options.followOverridesInReverse {
                 examineOverrides(of: current)
             }
+            if !witnessProviders.isEmpty { examineConformanceExtensions(of: current) }
 
             for entry in pendingWitnesses.removeValue(forKey: current) ?? [] {
                 visit(entry.witness, from: entry.reachedFrom)
@@ -818,6 +838,23 @@ public struct ReachabilityAnalyzer: Sendable {
             predecessors: predecessors,
             work: CounterfactualWork(reexaminedSeeds: reexaminedSeeds, expandedNodes: expandedNodes)
         )
+    }
+
+    /// 조건부 증인을 가진 프로토콜과, 준수하면 그 증인을 함께 물려받는 하위 프로토콜.
+    ///
+    /// 증인의 소유 타입이 프로토콜이면 그 증인은 프로토콜 익스텐션의 구현이다. `protocol Refined: Lending` 을
+    /// 준수해도 `Lending` 의 구현을 얻으므로 프로토콜 사이의 준수 간선을 거슬러 닫는다.
+    private func conformanceProviders(of owners: Set<NodeID>, in graph: CodeGraph) -> Set<NodeID> {
+        var providers = owners.filter { graph.node($0)?.kind == .protocolType }
+        var pending = providers.sorted()
+        while let next = pending.popLast() {
+            for edge in graph.incomingEdges(to: next)
+            where edge.kind == .conformance && graph.node(edge.source)?.kind == .protocolType
+                && providers.insert(edge.source).inserted {
+                pending.append(edge.source)
+            }
+        }
+        return providers
     }
 
     /// 포함 관계를 거슬러 올라간 의미상의 소유 타입.
