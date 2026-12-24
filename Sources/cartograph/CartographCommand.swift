@@ -666,7 +666,8 @@ struct RoutesCommand: ParsableCommand {
             raw values are substituted, and userinfo, query, fragment and high-entropy segments never reach \
             the output. The output is the bridge-facts exchange format with `target: "http"` and \
             `roles: ["client"]`, one `route-call` fact per call site or router case, and one per branch when a \
-            wrapper's path argument is a ternary.
+            wrapper's path argument is a ternary (a branch that passes a function parameter through is \
+            counted under `limitations` instead).
 
             Test sources (Tests/, *Tests directories and *Tests.swift files) are skipped unless you pass \
             --include-tests, which marks their facts `testSource`. The index is optional: without one the \

@@ -28,7 +28,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   text is included. The leading sentence and prefix of each message are unchanged.
 - `routes` reads a ternary passed as a wrapper's path argument (`flag ? .items : .users`) branch by branch, up
   to eight, and emits one fact each. A branch it cannot read is emitted as `dynamic` next to the others, so
-  one call site can now carry several facts.
+  one call site can now carry several facts. If no branch can be read there is one `dynamic` fact, and a branch
+  that passes a function parameter through is counted under `http-wrapper-undeclared:` instead.
 - `routes` reports what a wrapper declaration does not cover. `http-wrapper-unresolved:` now also counts
   constructor calls of a declared owner that have no declared path argument, which used to disappear without
   a trace, and `pathSuffix` arguments that no scanned signature has, which usually means a misspelled label.
@@ -39,10 +40,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Upgrade note:** `routes` emits more wrapper calls as `dynamic`. A call that passes a path segment the
   declaration does not mention (`suffix:`, `subpath:`, `pathComponents:`), or that changes such a property
-  after construction (`endpoint.suffixes = […]`), was emitted with only its leading path as if it were
-  complete, and isthmus could report a call to a route the server does not have. These facts keep the leading
-  path as `channelPrefix` and are counted under `http-wrapper-unresolved:`, so some isthmus findings may move
-  to their `-unverified` form. Declare the arguments with `pathSuffix` in an `http-wrappers` v2 file to get
+  after construction (`endpoint.suffixes = […]`, also inside `if let endpoint`), was emitted with only its
+  leading path as if it were complete, and isthmus could report a call to a route the server does not have.
+  These facts keep the leading path as `channelPrefix` and are counted under `http-wrapper-unresolved:`, so
+  some isthmus findings may move to their `-unverified` form. When the path property itself changes, neither
+  the prefix nor the host is kept. Declare the arguments with `pathSuffix` in an `http-wrappers` v2 file to get
   static paths back. Other undeclared arguments (`headers:`, `timeout:`, `body:`) do not change the path.
 - **Upgrade note:** `routes --index-store` exits with 2 when the store has no declarations of the project, like
   the other commands, instead of succeeding without a single USR. `--allow-empty-index` keeps the old
@@ -61,17 +63,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `routes` picks the wrapper declaration that fits the call when overloads are declared separately. The first
   one that matched `pathArg` was used, so a `suffix:` call was read with the declaration without a suffix, and
   the result depended on the order in the file. The declaration with the most `pathSuffix` arguments present
-  in the call now wins, then the one with the fewest absent, then the earlier one. When several declarations
-  share a name, limitations add their position (`Endpoint.init (wrappers[2])`).
+  in the call now wins, then the one with the fewest absent, then the earlier one. A declaration is not used
+  when an overload the call can reach appends a default it does not mention, a function declaration has to
+  bind the path the call passes, and declarations that disagree on `scalar` and `array` are told apart by type
+  or leave the path `dynamic`. When several declarations share a name, limitations add their position
+  (`Endpoint.init (wrappers[2])`).
 - `routes` resolves a `pathSuffix` argument the call omits instead of always emitting `dynamic`: an overload
   without that parameter and a `nil` or `[]` default add nothing, and a non-empty literal default is appended.
   It stays `dynamic` when the signature is unknown, matching overloads disagree, or the default is `""` or not
-  a literal, and an explicit `nil` stays `dynamic` too.
+  a literal, and an explicit `nil` stays `dynamic` too. Inherited methods and protocol extension methods count
+  as overloads, a supertype outside the sources leaves a method's default undecided, and variadic parameters
+  match any number of values.
 - `routes` attaches USRs in projects where several modules compile the same files (a production and a
   development target, for example). Every declaration then has one USR per module on the same line, the tie was
-  rejected, and no fact had a USR. The first USR in sorted order is used when name, kind, line and column all
-  match, and `route-usrs-multi-module:` names the modules. `bridges` still rejects such ties, because the USR
-  it picks becomes retention evidence for `dead`.
+  rejected, and no fact had a USR. The first USR in sorted order is used when name and kind match and all of
+  them are indexed at the position of the declaration's name in the source, and `route-usrs-multi-module:`
+  names the modules. When nothing is indexed at that position the tie stays unresolved, so a type excluded by
+  `#if` does not take the USR of a namesake. `bridges` still rejects such ties, because the USR it picks
+  becomes retention evidence for `dead`.
 - `missing-route-usrs:` says why: no index store, a store without this project's declarations, several matching
   declarations, or none.
 - The READMEs link to isthmus by URL. `../isthmus/…` only worked with both repositories checked out side by

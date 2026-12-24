@@ -1542,32 +1542,43 @@ When overloads take different path arguments, declare each one:
 ```
 
 With `PathKind.items` being `"/a/b"`, `Endpoint(pathKind: .items, method: .get)` is `/a/b`, adding
-`suffix: id` gives `/a/b/{}` and `suffixes: [id, "x"]` gives `/a/b/{}/x`. Among declarations that match a
-call, the one with the most `pathSuffix` arguments present in the call wins, then the one with the fewest
-absent, then the earlier one, so their order does not matter here.
+`suffix: id` gives `/a/b/{}` and `suffixes: [id, "x"]` gives `/a/b/{}/x`. A function declaration matches,
+like a constructor, only when the call passes its `pathArg`. Among declarations that match a call the
+choice is made in this order, so the order they are written in does not matter here:
+
+1. A declaration is ruled out when an overload the call can reach appends a default for an argument the
+   declaration does not mention. If that rules out all of them, the path is `dynamic`.
+2. The declarations with the most `pathSuffix` arguments present in the call stay.
+3. When those give the same argument as both `scalar` and `array`, the type of the parameter or the
+   argument decides; if it is not known, the path is `dynamic`.
+4. The fewest absent arguments win, then the earlier declaration.
 
 A `pathSuffix` argument the call omits is decided by the scanned signature, when every matching
-overload agrees:
+overload agrees. For a function, inherited methods and protocol extension methods count as overloads too:
 
 | Omitted argument | Path |
 |---|---|
-| the overload has no such parameter, or its default is `nil` or `[]` | nothing is appended |
+| the overload has no such parameter, its default is `nil` or `[]`, or it is a variadic parameter given no value | nothing is appended |
 | the default is a non-empty string literal, or an array of them | the default is appended |
-| the default is `""` or not a literal, or the signature is unknown (a type outside the sources, a memberwise or possibly inherited initializer) | `dynamic` |
+| the default is `""` or not a literal, or not every signature is visible (a type outside the sources, a memberwise or possibly inherited initializer, a function whose type has a supertype outside the sources other than the likes of `NSObject` and `Sendable`) | `dynamic` |
 
 An explicit `nil` stays `dynamic`. A path the declaration cannot vouch for is not finalized either:
 
 - An argument the declaration does not mention makes the fact `dynamic`, with the main path as
   `channelPrefix`, when a sibling declaration lists it in `pathSuffix` or its name says path segment
   (`path`, `subpath`, `suffix`, `segment`, `component` and their plurals; not `keyPath`, `filePath` and
-  the like) and its type is not known to be something else. It is counted under `http-wrapper-unresolved:`.
+  the like) and its type is not known to be something else. `any Encodable` and `Any` can hold a string,
+  so they do not count as known. It is counted under `http-wrapper-unresolved:`.
 - Any other undeclared `String` or `[String]` argument (`body:`, `token:`) leaves the path alone and is
   listed under `http-wrapper-arguments-unmodelled:`, which isthmus does not treat as a gap. If one of
   them does add a segment, declare it.
 - A path property changed after construction through the local variable (`e.suffixes = […]`, `+=`,
-  `.append`, also inside a condition) makes the fact `dynamic`. The new value is not resolved.
+  `.append`, also inside a condition or `if let e`) makes the fact `dynamic`. The new value is not
+  resolved. Changing the `pathArg` property itself drops the prefix and the host as well.
 - A ternary path argument yields one fact per branch, up to eight; a branch that cannot be read is
-  emitted as `dynamic` next to the others.
+  emitted as `dynamic` next to the others. If no branch can be read, the whole expression is one
+  `dynamic` fact. A branch that passes a parameter of the enclosing function through is not emitted but
+  counted under `http-wrapper-undeclared:`.
 - A constructor call of a declared owner without the declared path argument is counted instead of
   disappearing.
 
@@ -1643,8 +1654,10 @@ are attached when one is found, otherwise facts carry qualified names and `missi
 says why: no index store, a store without this project's declarations, several matching declarations, or
 none. A store named with `--index-store` that has no declarations of the project fails with exit 2, as it
 does for the other commands, unless you pass `--allow-empty-index`. When several modules compile the same
-file, a declaration has one USR per module; the fact carries the first in sorted order and
-`route-usrs-multi-module:` names the modules. The same flags `bridges` refuses are refused for the same reason.
+file, a declaration has one USR per module; the fact carries the first in sorted order among those indexed
+at the position of the declaration's name in the source, and `route-usrs-multi-module:` names the modules.
+If nothing is indexed there (a type excluded by `#if`, a local function) and namesakes have several USRs, the
+fact gets none of them and counts as having no matching declaration. The same flags `bridges` refuses are refused for the same reason.
 
 ### `skill` — teach a coding agent to use this
 
