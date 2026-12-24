@@ -207,31 +207,37 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     ) -> HTTPMemberReceiver {
         let types = enclosingTypes.flatMap { $0.split(separator: ".").map(String.init) }
         let viewer = types.joined(separator: ".")
+        let lookup = HTTPSupertypeLookup()
         /// 그 타입이 선언한 이름 가운데 쓰는 자리에서 보이는 것들. 보이는지 모르는 선언이 있으면 nil 이다.
         func visible(in owner: String) -> Set<HTTPDeclaredReceiver>? {
             var result: Set<HTTPDeclaredReceiver> = []
             for receiver in memberReceivers[owner + "." + name, default: []] {
-                let isVisible = Self.isVisible(
-                    receiver.access, declaredIn: owner, path: receiver.path, from: viewer, path: path
+                let isVisible = isVisible(
+                    receiver.access, declaredIn: owner, path: receiver.path, from: viewer, path: path, in: lookup
                 )
                 guard let isVisible else { return nil }
                 if isVisible { result.insert(receiver) }
             }
             return result
         }
-        for depth in stride(from: types.count, through: 1, by: -1) {
-            let chain = Array(types.prefix(depth))
-            let owner = chain.joined(separator: ".")
-            guard let direct = visible(in: owner) else { return .declared(nil) }
-            if !direct.isEmpty { return .declared(typeName(of: direct, declaredIn: chain)) }
-            let supertypes = supertypes(of: owner)
-            guard supertypes.isComplete else { return .declared(nil) }
-            var inherited: Set<String?> = []
-            for supertype in supertypes.chains {
-                guard let receivers = visible(in: supertype) else { return .declared(nil) }
+        /// 그 사슬들이 선언한 이름이 말하는 타입들. 선언이 없는 사슬은 빠진다. 보이는지 모르는 선언이 있으면 nil 이다.
+        func declared(in owners: [String]) -> Set<String?>? {
+            var result: Set<String?> = []
+            for owner in owners {
+                guard let receivers = visible(in: owner) else { return nil }
                 if receivers.isEmpty { continue }
-                inherited.insert(typeName(of: receivers, declaredIn: supertype.split(separator: ".").map(String.init)))
+                result.insert(typeName(of: receivers, declaredIn: owner.split(separator: ".").map(String.init)))
             }
+            return result
+        }
+        for depth in stride(from: types.count, through: 1, by: -1) {
+            let owner = types.prefix(depth).joined(separator: ".")
+            // 직접 선언한 이름이다. 같은 타입을 다른 경로로 확장한 익스텐션(`extension Network.Provider`)이 적은 것도
+            // 물려받은 것이 아니라 그 타입의 것이라, 상위 타입이나 프로토콜의 같은 이름보다 먼저다.
+            guard let direct = declared(in: spellings(of: owner, in: lookup)) else { return .declared(nil) }
+            if !direct.isEmpty { return .declared(direct.count == 1 ? direct.first ?? nil : nil) }
+            let supertypes = supertypes(of: owner, from: path, in: lookup)
+            guard supertypes.isComplete, let inherited = declared(in: supertypes.chains) else { return .declared(nil) }
             if !inherited.isEmpty {
                 // 같은 이름의 타입이 여럿이면 어느 쪽을 물려받았는지 모른다.
                 return .declared(inherited.count == 1 && !supertypes.hasAmbiguousName ? inherited.first ?? nil : nil)
@@ -239,20 +245,6 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
             if ofSelf { break }
         }
         return .undeclared
-    }
-
-    /// 그 접근 수준으로 `owner` 에 선언한 멤버를 `viewer` 타입의 코드가 쓸 수 있는지. 파일을 몰라 답할 수 없으면 nil.
-    ///
-    /// `private` 은 선언한 타입과 그 안에 중첩한 타입에서, 같은 파일일 때만 보인다고 본다. 하위 클래스는 같은
-    /// 파일에 있어도 보지 못한다. `fileprivate` 과 파일 최상위의 `private` 은 같은 파일이면 보인다.
-    static func isVisible(
-        _ access: HTTPCallableTraits.Access, declaredIn owner: String, path declarationPath: String,
-        from viewer: String, path viewerPath: String
-    ) -> Bool? {
-        if access >= .internalAccess { return true }
-        if access == .privateAccess, !owner.isEmpty, viewer != owner, !viewer.hasPrefix(owner + ".") { return false }
-        guard !declarationPath.isEmpty, !viewerPath.isEmpty else { return nil }
-        return declarationPath == viewerPath
     }
 
     /// 같은 이름의 선언들이 한목소리로 말하는 타입 이름. 선언이 여럿이거나 타입을 말하지 않으면 nil 이다.
@@ -282,30 +274,45 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     func callsFunction(_ call: HTTPConstructorCall, from chain: [String], path: String) -> Bool {
         guard let name = call.callee.last else { return false }
         let qualifier = Array(call.callee.dropLast())
+        let lookup = HTTPSupertypeLookup()
         let owners: [String]
         if qualifier.isEmpty {
             owners = (0...chain.count).map { chain.prefix($0).joined(separator: ".") }
-        } else if qualifier == ["Self"] {
-            owners = [chain.joined(separator: ".")]
         } else {
-            switch qualifiedOwner(qualifier, from: chain, path: path) {
+            switch qualifiedOwner(qualifier, from: chain, path: path, in: lookup) {
             case let .declared(owner): owners = [owner]
             case .unknown: return true
             case .undeclared: return false
             }
         }
         let viewer = chain.joined(separator: ".")
+        /// 그 사슬이 선언한 것 가운데 이 호출로 부를 수 있고 부르는 자리에서 보이는 것이 있는지.
+        func accepts(_ candidates: [HTTPCallableCandidate], declaredIn declaring: String) -> Bool {
+            candidates.contains { candidate in
+                let traits = candidate.signature.traits
+                return HTTPViableSignature(candidate, labels: call.labels, trailingClosures: call.trailingClosures) != nil
+                    && isVisible(
+                        traits.access, declaredIn: declaring, path: traits.path, from: viewer, path: path, in: lookup
+                    ) != false
+            }
+        }
         return owners.contains { owner in
             // 같은 타입을 다른 경로로 확장한 익스텐션(`extension Network.Provider`)이 선언하거나 거기서 채택한
-            // 프로토콜이 준 함수도 그 타입의 것이다. 상위 타입 조회가 그 사슬들을 함께 준다.
-            let declaring = owner.isEmpty ? [owner] : [owner] + supertypes(of: owner).chains
-            return declaring.contains { declaring in
-                functionCandidates(named: name, in: declaring).contains { candidate in
-                    let traits = candidate.signature.traits
-                    return HTTPViableSignature(candidate, labels: call.labels, trailingClosures: call.trailingClosures) != nil
-                        && Self.isVisible(traits.access, declaredIn: declaring, path: traits.path, from: viewer, path: path) != false
-                }
-            }
+            // 프로토콜이 준 함수도 그 타입의 것이다. 무엇을 확장하는지 풀지 못한 익스텐션의 함수도 그럴 수 있다.
+            let declaring = owner.isEmpty ? [owner] : supertypes(of: owner, from: path, in: lookup).memberChains
+                + unresolvedExtensions(of: owner, in: lookup)
+            let functions = declaring.filter { accepts(functionCandidates(named: name, in: $0), declaredIn: $0) }
+            guard !functions.isEmpty else { return false }
+            // 프로토콜이 준 함수뿐이면 그 타입에 중첩한 같은 이름의 타입이 먼저다. `Provider.APIClient()` 는
+            // `struct APIClient` 를 만들고, `extension Service { static func APIClient() }` 를 부르지 않는다. 타입이나
+            // 상위 클래스가 직접 선언한 함수와 겹치면 어느 쪽인지 가리지 않는다.
+            guard !owner.isEmpty, functions.allSatisfy(protocolChains.contains),
+                  case let .declared(type) = nestedType(named: name, in: owner, from: viewer, path: path, in: lookup),
+                  isConcreteType(type) else { return true }
+            let initializers = spellings(of: type, in: lookup).map { ($0, initializerCandidates(in: $0)) }
+            // 이니셜라이저를 적지 않은 타입은 인자 없는 호출을 받는다.
+            let isImplicit = initializers.allSatisfy(\.1.isEmpty) && call.labels.isEmpty && call.trailingClosures == 0
+            return !isImplicit && !initializers.contains { accepts($0.1, declaredIn: $0.0) }
         }
     }
 

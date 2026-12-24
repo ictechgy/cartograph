@@ -56,6 +56,46 @@ struct HTTPRouteScanCostTests {
         #expect(lookup.computations == depth)
     }
 
+    @Test(
+        "끝 이름이 같은 다른 타입의 익스텐션이 있어도 상위 타입 계산은 중첩 깊이만큼이다",
+        arguments: [8, 14], [false, true]
+    )
+    func unrelatedExtensionDoesNotMultiplySupertypeLookups(depth: Int, inheritsNestedTypes: Bool) {
+        // `Network` 를 가리키는 사슬을 모으려면 `extension Proxy.Network` 가 무엇을 확장하는지 알아야 하고, 그러려면
+        // `Proxy: Network.Backend` 의 `Network` 를 다시 풀어야 한다. 실제 상속은 돌지 않는다.
+        //
+        // 중첩 타입을 `Network` 가 직접 선언했으면 다른 사슬을 모을 일이 없다. 물려받았으면 모으는 도중에 같은 물음을
+        // 다시 만난다. 그 한 번이 바깥 조회를 모두 버리게 하면 계산이 2 의 깊이 제곱이 된다.
+        let nested = """
+                class Provider {
+                    var route: String
+                    init(_ input: String) { route = input }
+                }
+                class Backend { class Network {} }
+
+            """
+        let network = inheritsNestedTypes
+            ? "class Shared {\n\(nested)}\nclass Network: Shared {}\n" : "enum Network {\n\(nested)}\n"
+        let levels = (1..<depth).map { "L\($0)" }
+        let source = network
+            + levels.map { "class \($0): Network.Provider {\n" }.joined()
+            + "final class Endpoint: Network.Provider {}\n"
+            + String(repeating: "}\n", count: levels.count)
+            + "class Proxy: Network.Backend {}\nextension Proxy.Network {}\n"
+        let surface = HTTPRouteCallScanner.declarations(source: source, path: "/p/App.swift")
+        let lookup = HTTPSupertypeLookup()
+        let supertypes = surface.supertypes(of: (levels + ["Endpoint"]).joined(separator: "."), in: lookup)
+        let owner = inheritsNestedTypes ? "Shared" : "Network"
+        #expect(supertypes.chains == ["\(owner).Provider"])
+        #expect(supertypes.isComplete)
+        #expect(!supertypes.hasAmbiguousName)
+        // 중첩한 타입마다 한 번이다. 물려받은 중첩 타입을 찾느라 `Network` 한 번과, 다시 만난 물음에 기댄 `Proxy` 를
+        // 한 번 더 계산할 수 있다.
+        #expect(lookup.computations <= depth + (inheritsNestedTypes ? 3 : 0))
+        #expect(surface.spellings(of: "Network") == ["Network"])
+        #expect(surface.spellings(of: "Proxy.Network") == ["\(owner).Backend.Network", "Proxy.Network"])
+    }
+
     @Test("래퍼와 이름이 다른 호출은 시그니처 후보를 찾지 않는다")
     func queriesSignaturesOnlyForNamedCalls() {
         let wrappers = [("Endpoint", "send"), ("Client", "request"), ("App", "fetch")].map { owner, name in

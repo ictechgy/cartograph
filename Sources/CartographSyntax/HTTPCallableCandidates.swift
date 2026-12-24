@@ -118,7 +118,7 @@ extension HTTPDeclarationSurface {
     /// - Parameter caller: 호출을 감싸는 타입 사슬. 그 타입이 상속한 메서드가 모듈 함수를 가릴 수 있다.
     func candidates(of declaration: HTTPWrapperDeclaration, caller: [String] = []) -> HTTPCallableCandidates {
         let owners = chains(matching: declaration)
-        let inherited = Set(owners.flatMap { supertypes(of: $0).chains }).subtracting(owners).sorted()
+        let inherited = Set(owners.flatMap { supertypes(of: $0).memberChains }).subtracting(owners).sorted()
         let all = ownCandidates(of: declaration) + inherited.flatMap { candidates(of: declaration, in: $0) }
         let coverage: HTTPCallableCandidates.Coverage
         if all.isEmpty, !owners.contains(where: isConcreteType) {
@@ -187,7 +187,8 @@ extension HTTPDeclarationSurface {
 
     /// 타입 문맥이 상속한 같은 이름의 메서드가 있는지. 한정 없는 호출은 모듈 함수보다 그것을 먼저 찾는다.
     private func inheritsFunction(named name: String, in caller: [String]) -> Bool {
-        supertypes(of: caller.joined(separator: ".")).chains.contains { functions[$0 + "\0" + name] != nil }
+        let caller = caller.joined(separator: ".")
+        return supertypes(of: caller).memberChains.contains { $0 != caller && functions[$0 + "\0" + name] != nil }
     }
 
     /// 호출의 레이블이 선언이 가리키는 심볼의 시그니처와 순서대로 맞을 수 있는지. 시그니처를 모르면 검사하지 않는다.

@@ -782,6 +782,100 @@ struct HTTPStoredPropertyTests {
         }
     }
 
+    @Test(
+        "비공개 중첩 타입은 같은 파일에서 같은 타입을 다른 경로로 확장한 익스텐션에서도 보인다",
+        arguments: ["private", "fileprivate", ""]
+    )
+    func privateNestedTypeIsSeenThroughAnotherPathOfItsOwner(access: String) {
+        // `extension Network.Provider` 와 `extension Actual.Provider` 는 같은 타입이다. 안쪽 `Env` 가 보이면 그것이
+        // 바깥 `Env` 를 가린다.
+        let types = """
+            class Actual { class Provider {} }
+            class Network: Actual {}
+            enum Env {
+                class Base {
+                    var backup: String
+                    init(_ input: String) { backup = input }
+                }
+            }
+            extension Network.Provider {
+                \(access) enum Env {
+                    class Base {
+                        var route: String
+                        init(_ input: String) { route = input }
+                    }
+                }
+            }
+
+            """
+        let uses = { (property: String) in
+            """
+            extension Actual.Provider {
+                private final class Endpoint: Env.Base {}
+                static func request() {
+                    let e = Endpoint("https://api.example.com/items")
+                    e.\(property) = "https://accounts.example.org/users"
+                }
+            }
+
+            """
+        }
+        let same = Self.scan(files: [types + uses("route")])
+        #expect(same.flatMap(Self.routes) == ["GET ?"])
+        #expect(same.flatMap(\.calls).first?.fact.authority == nil)
+        #expect(same.flatMap(Self.mutatedNames) == [["route"]])
+        // 다른 파일에서는 파일에 한정된 안쪽 `Env` 가 보이지 않아 바깥 `Env.Base` 를 물려받는다.
+        let seen = access.isEmpty ? "route" : "backup"
+        for files in [[types, uses(seen)], [uses(seen), types]] {
+            let other = Self.scan(files: files)
+            #expect(other.flatMap(Self.routes) == ["GET ?"])
+            #expect(other.flatMap(\.calls).first?.fact.authority == nil)
+            #expect(other.flatMap(Self.mutatedNames) == [[seen]])
+        }
+    }
+
+    @Test("다른 파일이 같은 이름의 비공개 타입을 따로 선언해도 익스텐션은 제 파일의 선언으로 잇는다", arguments: ["private", "fileprivate"])
+    func extensionTargetIgnoresAnotherFilesPrivateTypeOfTheSameName(access: String) {
+        let declarations = """
+            class Actual {
+                class Provider {
+                    var route: String
+                    var retries = 0
+                    init(_ input: String) { route = input }
+                }
+            }
+            \(access) class Network: Actual {}
+            extension Network.Provider {
+                convenience init(_ input: String, retries: Int) {
+                    self.init(input)
+                    self.retries = retries
+                }
+            }
+
+            """
+        let uses = { (statement: String) in
+            """
+            class Other { class Provider {} }
+            \(access) class Network: Other {}
+            final class Endpoint: Actual.Provider {}
+            func load() {
+                let e = Endpoint("https://api.example.com/items", retries: 2)
+                \(statement)
+            }
+
+            """
+        }
+        for files in [{ [declarations, $0] }, { [$0, declarations] }] as [(String) -> [String]] {
+            let changed = Self.scan(files: files(uses("e.route = \"https://accounts.example.org/users\"")))
+            #expect(changed.flatMap(Self.routes) == ["GET ?"])
+            #expect(changed.flatMap(\.calls).first?.fact.authority == nil)
+            #expect(changed.flatMap(Self.mutatedNames) == [["route"]])
+            let kept = Self.scan(files: files(uses("print(e.route)")))
+            #expect(kept.flatMap(Self.routes) == ["GET /items"])
+            #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
+        }
+    }
+
     @Test("블록이 끝나면 거기서 선언한 지역 변수가 옮겨 받은 값도 끝난다")
     func localCopiesEndWithTheirBlock() {
         let surface = HTTPRouteCallScanner.declarations(source: """

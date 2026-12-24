@@ -1102,12 +1102,15 @@ struct HTTPReceiverScopeTests {
         #expect(Self.channels(files: [declarations + calls, adoption]) == ["/constructed"])
         #expect(Self.channels(files: [adoption, declarations + calls]) == ["/constructed"])
 
-        // 주 선언과 익스텐션의 상속 절을 합친다. 어느 사슬로 물어도 다른 사슬과 프로토콜이 함께 온다.
+        // 주 선언과 익스텐션의 상속 절을 합친다. 어느 사슬로 물어도 답이 같다.
         var surface = HTTPDeclarationSurface()
         surface.merge(HTTPRouteCallScanner.declarations(source: declarations, path: "/p/File0.swift"))
         surface.merge(HTTPRouteCallScanner.declarations(source: adoption, path: "/p/File1.swift"))
-        #expect(surface.supertypes(of: "Actual.Provider").chains == ["Network.Provider", "Service"])
-        #expect(surface.supertypes(of: "Network.Provider").chains == ["Actual.Provider", "Service"])
+        // 익스텐션에 적힌 사슬은 그 타입 자신이고 상위 타입은 `Service` 하나다.
+        for chain in ["Actual.Provider", "Network.Provider"] {
+            #expect(surface.supertypes(of: chain).own == ["Actual.Provider", "Network.Provider"], "\(chain)")
+            #expect(surface.supertypes(of: chain).chains == ["Service"], "\(chain)")
+        }
         #expect(surface.spellings(of: "Network.Provider") == ["Actual.Provider", "Network.Provider"])
     }
 
@@ -1139,5 +1142,171 @@ struct HTTPReceiverScopeTests {
         #expect(Self.channels(files: [declarations, calls]) == ["/constructed"])
         #expect(Self.channels(files: [calls, declarations]) == ["/constructed"])
         #expect(Self.channels(files: [declarations + calls]) == ["/constructed"])
+    }
+
+    @Test(
+        "같은 타입을 다른 경로로 확장한 익스텐션의 프로퍼티는 직접 선언이라 프로토콜의 같은 이름보다 먼저다",
+        arguments: ["private", "fileprivate", ""],
+        [["Network.Provider", "Actual.Provider"], ["Actual.Provider", "Network.Provider"]]
+    )
+    func propertyOfAnExtensionUnderAnotherPathComesBeforeTheProtocol(access: String, paths: [String]) {
+        // 두 익스텐션은 같은 타입을 확장한다. `private` 도 같은 파일의 같은 타입에서는 보인다.
+        let declarations = """
+            struct APIClient { func send(_ path: String) {} }
+            struct LocalBus { func send(_ topic: String) {} }
+            class Actual { class Provider {} }
+            class Network: Actual {}
+            protocol Service {}
+            extension Service {
+                var client: APIClient { APIClient() }
+            }
+            extension \(paths[0]): Service {
+                \(access) var client: LocalBus { LocalBus() }
+            }
+
+            """
+        let calls = """
+            extension \(paths[1]) {
+                func load() {
+                    client.send("/event")
+                    self.client.send("/event-self")
+                }
+            }
+
+            """
+        #expect(Self.channels(files: [declarations + calls]).isEmpty)
+        // 다른 파일에서는 파일에 한정된 프로퍼티가 보이지 않아 프로토콜의 것을 쓴다.
+        let elsewhere = access.isEmpty ? [] : ["/event", "/event-self"]
+        #expect(Self.channels(files: [declarations, calls]) == elsewhere)
+        #expect(Self.channels(files: [calls, declarations]) == elsewhere)
+    }
+
+    @Test(
+        "프로토콜이 준 함수뿐이면 그 타입에 중첩한 같은 이름의 타입을 만드는 호출이다",
+        arguments: ["Network.Provider", "Actual.Provider"],
+        [
+            "struct APIClient { func send(_ path: String) {} }",
+            "struct APIClient { init() {}; func send(_ path: String) {} }",
+            "struct APIClient { init(retries: Int = 3) {}; func send(_ path: String) {} }",
+            // 그 이름의 타입이 없으면 프로토콜의 함수를 부른 것이다.
+            "struct Unrelated {}",
+        ]
+    )
+    func nestedTypeComesBeforeAProtocolFactory(qualifier: String, nested: String) {
+        let declarations = """
+            struct LocalBus { func send(_ topic: String) {} }
+            class Actual {
+                class Provider {
+                    \(nested)
+                }
+            }
+            class Network: Actual {}
+            protocol Service {}
+            extension Service {
+                static func APIClient() -> LocalBus { LocalBus() }
+            }
+
+            """
+        let adoption = "extension Network.Provider: Service {}\n"
+        let calls = """
+            func load() {
+                let client = \(qualifier).APIClient()
+                client.send("/event")
+            }
+
+            """
+        let expected = nested.hasPrefix("struct APIClient") ? ["/event"] : []
+        #expect(Self.channels(files: [declarations + adoption + calls]) == expected)
+        #expect(Self.channels(files: [declarations + calls, adoption]) == expected)
+        #expect(Self.channels(files: [adoption, declarations + calls]) == expected)
+    }
+
+    @Test("파일마다 따로 선언한 비공개 타입은 그 파일의 상속 절만 따른다", arguments: ["private", "fileprivate"])
+    func filePrivateDeclarationsOfOneNameAreSeparateTypes(access: String) {
+        // 두 파일의 `Network` 는 다른 타입이다. `extension Network.Provider` 는 제 파일의 `Network: Actual` 로 푼다.
+        let declarations = """
+            struct LocalBus { func send(_ topic: String) {} }
+            struct APIClient { func send(_ path: String) {} }
+            class Actual { class Provider {} }
+            \(access) class Network: Actual {}
+            extension Network.Provider {
+                static func APIClient() -> LocalBus { LocalBus() }
+            }
+
+            """
+        let calls = """
+            class Other { class Provider {} }
+            \(access) class Network: Other {}
+            func load() {
+                let made = Actual.Provider.APIClient()
+                made.send("/event")
+                let constructed = APIClient()
+                constructed.send("/constructed")
+            }
+
+            """
+        #expect(Self.channels(files: [declarations, calls]) == ["/constructed"])
+        #expect(Self.channels(files: [calls, declarations]) == ["/constructed"])
+
+        var surface = HTTPDeclarationSurface()
+        surface.merge(HTTPRouteCallScanner.declarations(source: declarations, path: "/p/File0.swift"))
+        surface.merge(HTTPRouteCallScanner.declarations(source: calls, path: "/p/File1.swift"))
+        #expect(surface.supertypes(of: "Network", from: "/p/File0.swift").chains == ["Actual"])
+        #expect(surface.supertypes(of: "Network", from: "/p/File1.swift").chains == ["Other"])
+        // 어느 파일에서 보는지 모르면 두 선언을 가르지 못한다.
+        #expect(surface.supertypes(of: "Network").chains == ["Actual", "Other"])
+        #expect(surface.spellings(of: "Actual.Provider") == ["Actual.Provider", "Network.Provider"])
+        #expect(surface.spellings(of: "Other.Provider") == ["Other.Provider"])
+    }
+
+    @Test("무엇을 확장하는지 풀지 못한 익스텐션의 함수도 그 이름의 타입이 가진 팩터리일 수 있다")
+    func functionOfAnUnresolvedExtensionMayBeAFactory() {
+        // 별칭은 따라가지 않는다. `Network.Provider` 가 `Actual.Provider` 인지 모르면 생성자라고 확정하지 않는다.
+        let source = """
+            struct LocalBus { func send(_ topic: String) {} }
+            struct APIClient { func send(_ path: String) {} }
+            class Actual { class Provider {} }
+            typealias Network = Actual
+            extension Network.Provider {
+                static func APIClient() -> LocalBus { LocalBus() }
+            }
+            func load() {
+                let made = Actual.Provider.APIClient()
+                made.send("/event")
+                let constructed = APIClient()
+                constructed.send("/constructed")
+            }
+
+            """
+        #expect(Self.channels(files: [source]) == ["/constructed"])
+    }
+
+    @Test(
+        "한정자 맨 앞의 Self 는 지금 타입이고 나머지 이름은 그 타입에서 찾는다",
+        arguments: ["Self.Env", "Env", "Actual.Provider.Env"].flatMap { qualifier in
+            ["Actual.Provider", "Network.Provider"].map { [qualifier, $0] }
+        }, [true, false]
+    )
+    func leadingSelfQualifierIsTheEnclosingType(site: [String], isFactory: Bool) {
+        let (qualifier, caller) = (site[0], site[1])
+        let member = isFactory
+            ? "static func APIClient() -> LocalBus { LocalBus() }"
+            : "struct APIClient { func send(_ path: String) {} }"
+        let source = """
+            struct LocalBus { func send(_ topic: String) {} }
+            class Actual { class Provider {} }
+            class Network: Actual {}
+            extension Network.Provider {
+                enum Env { \(member) }
+            }
+            extension \(caller) {
+                static func load() {
+                    let client = \(qualifier).APIClient()
+                    client.send("/event")
+                }
+            }
+
+            """
+        #expect(Self.channels(files: [source]) == (isFactory ? [] : ["/event"]))
     }
 }
