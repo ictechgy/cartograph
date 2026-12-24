@@ -182,7 +182,7 @@ extension HTTPDeclarationSurface {
                 )
             }
             if isDeclared { return true }
-            switch implicitInitializer(of: current.chain) {
+            switch implicitInitializer(of: current) {
             case .none: return false
             case .unknown: return nil
             case .noArgument: return labels.isEmpty && trailingClosures == 0

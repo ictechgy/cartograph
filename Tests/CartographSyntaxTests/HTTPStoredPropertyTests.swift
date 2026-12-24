@@ -1046,6 +1046,48 @@ struct HTTPStoredPropertyTests {
         }
     }
 
+    @Test(
+        "상위 클래스를 다른 경로로 확장한 익스텐션의 이니셜라이저도 열거형 인자의 타입을 다투는 후보다",
+        arguments: ["Network.Base", "Actual.Base"], [false, true]
+    )
+    func initializerInAnExtensionOfTheSuperclassUnderAnotherPath(extended: String, hasMiddleClass: Bool) {
+        // Swift 는 `Endpoint(.users)` 로 물려받은 `init(_: Live)` 를 부른다. `Endpoint` 가 적은 오버로드는 기본값을 써야
+        // 해서 밀린다. `extension Network.Base` 가 적은 이니셜라이저는 `Actual.Base` 사슬에 없어, 그 사슬만 보면
+        // `Old.users` 의 URL 을 확정한다.
+        let types = { (label: String) in
+            """
+            enum Live: String { case users = "https://accounts.example.org/users" }
+            enum Old: String { case users = "https://api.example.com/items" }
+            class Actual { class Base { var route = "" } }
+            class Network: Actual {}
+            extension \(extended) {
+                convenience init(\(label) value: Live) {
+                    self.init()
+                    route = value.rawValue
+                }
+            }
+            \(hasMiddleClass ? "class Middle: Network.Base {}" : "")
+            final class Endpoint: \(hasMiddleClass ? "Middle" : "Network.Base") {
+                convenience init(_ value: Old, retries: Int = 0) {
+                    self.init()
+                    route = value.rawValue
+                }
+            }
+
+            """
+        }
+        let uses = "func load() {\n    let e = Endpoint(.users)\n    print(e.route)\n}\n"
+        for files in [[types("_") + uses], [types("_"), uses], [uses, types("_")]] {
+            let calls = Self.scan(files: files).flatMap(\.calls)
+            #expect(calls.map(\.fact.isDynamic) == [true])
+            #expect(calls.first?.fact.authority == nil)
+        }
+        // 이 호출의 레이블로 부를 수 없는 이니셜라이저는 후보가 아니다.
+        let kept = Self.scan(files: [types("live") + uses])
+        #expect(kept.flatMap(Self.routes) == ["GET /items"])
+        #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
+    }
+
     @Test("위임하는 이니셜라이저가 어느 타입의 것인지 풀지 못하면 경로를 담은 속성을 정하지 않는다")
     func delegationFromAnUnresolvedOwnerIsIncomplete() {
         // 별칭은 따라가지 않는다. `Alias.Endpoint` 가 `Outer.Endpoint` 인지 모르면 `self.init(input)` 이 어디로

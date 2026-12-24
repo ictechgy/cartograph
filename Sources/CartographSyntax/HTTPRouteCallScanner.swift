@@ -42,8 +42,17 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         let components: [String]?
     }
 
-    private struct ClassInheritanceClause: Hashable, Sendable {
-        let types: [InheritedType]
+    /// 주 선언 하나에서 읽은 것. 같은 사슬을 파일마다 따로 선언했으면 그 파일의 선언만 골라 본다.
+    private struct PrimaryDeclaration: Hashable, Sendable {
+        let kind: PrimaryTypeKind
+        /// 주 선언이 있는 파일. 모르면 빈 문자열이다.
+        let path: String
+        /// 본문에 언제나 컴파일되는 initializer가 있는지. `#if` 안의 것은 빌드에 따라 없다.
+        let declaresInitializer: Bool
+        /// class 주 선언에 적힌 전체 상속 타입 사슬. 첫 타입이 superclass인지 확인한다. class 가 아니면 nil 이다.
+        let inheritance: [InheritedType]?
+        /// 구조체의 저장 속성으로 읽은 멤버와이즈 이니셜라이저.
+        let memberwise: HTTPMemberwiseInitializer?
     }
 
     private enum KnownInheritedType {
@@ -55,14 +64,8 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
 
     /// 선언하거나 확장한 타입 사슬(`A.B`).
     public private(set) var typeChains: Set<String> = []
-    /// 실제 주 선언이 확인된 타입 종류. extension-only 소유자와 구분한다.
-    private var primaryTypeKinds: [String: Set<PrimaryTypeKind>] = [:]
-    /// class 주 선언에 적힌 전체 상속 타입 사슬. 첫 타입이 superclass인지 확인한다.
-    private var classInheritanceClauses: [String: Set<ClassInheritanceClause>] = [:]
-    /// 본문에 언제나 컴파일되는 initializer가 없는 주 선언이 하나라도 있는 타입 사슬. `#if` 안의 것은 빌드에 따라 없다.
-    private var chainsWithoutInitializer: Set<String> = []
-    /// 구조체 사슬 → 주 선언마다 저장 속성으로 읽은 멤버와이즈 이니셜라이저.
-    private var memberwiseInitializers: [String: Set<HTTPMemberwiseInitializer>] = [:]
+    /// 타입 사슬 → 실제로 본 class·struct·enum·actor 주 선언들. extension-only 소유자에는 없다.
+    private var primaryDeclarations: [String: Set<PrimaryDeclaration>] = [:]
     /// 타입 사슬 → 소유 타입과 바깥 타입이 선언한 제네릭 매개변수 이름.
     private var genericParametersByType: [String: Set<String>] = [:]
     /// 타입 사슬의 마지막 구성 요소들. "프로젝트가 이 이름의 타입을 선언했는가"를 사슬 전체를 훑지 않고 답한다.
@@ -124,10 +127,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     public mutating func merge(_ other: HTTPDeclarationSurface) {
         sourcePaths.formUnion(other.sourcePaths)
         typeChains.formUnion(other.typeChains)
-        primaryTypeKinds.merge(other.primaryTypeKinds) { $0.union($1) }
-        classInheritanceClauses.merge(other.classInheritanceClauses) { $0.union($1) }
-        chainsWithoutInitializer.formUnion(other.chainsWithoutInitializer)
-        memberwiseInitializers.merge(other.memberwiseInitializers) { $0.union($1) }
+        primaryDeclarations.merge(other.primaryDeclarations) { $0.union($1) }
         genericParametersByType.merge(other.genericParametersByType) { $0.union($1) }
         typeLastNames.formUnion(other.typeLastNames)
         typeChainsByLastName.merge(other.typeChainsByLastName) { $0.union($1) }
@@ -360,63 +360,77 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         }
     }
 
-    fileprivate mutating func addPrimaryClass(_ chain: [String], _ node: ClassDeclSyntax) {
-        addPrimaryType(chain, kind: .classType, members: node.memberBlock, inheritance: node.inheritanceClause)
+    fileprivate mutating func addPrimaryClass(_ chain: [String], _ node: ClassDeclSyntax, path: String) {
+        let inheritance = node.inheritanceClause?.inheritedTypes.map {
+            InheritedType(components: HTTPSyntax.typeComponents($0.type))
+        }
+        addPrimaryType(chain, kind: .classType, members: node.memberBlock, path: path, inheritance: inheritance ?? [])
     }
 
     fileprivate mutating func addPrimaryStruct(_ chain: [String], _ node: StructDeclSyntax, path: String) {
-        addPrimaryType(chain, kind: .structType, members: node.memberBlock)
-        memberwiseInitializers[chain.joined(separator: "."), default: []].insert(
-            HTTPMemberwiseInitializer(node.memberBlock, path: path)
-        )
+        let memberwise = HTTPMemberwiseInitializer(node.memberBlock, path: path)
+        addPrimaryType(chain, kind: .structType, members: node.memberBlock, path: path, memberwise: memberwise)
     }
 
-    fileprivate mutating func addPrimaryEnum(_ chain: [String], _ node: EnumDeclSyntax) {
-        addPrimaryType(chain, kind: .enumType, members: node.memberBlock)
+    fileprivate mutating func addPrimaryEnum(_ chain: [String], _ node: EnumDeclSyntax, path: String) {
+        addPrimaryType(chain, kind: .enumType, members: node.memberBlock, path: path)
     }
 
-    fileprivate mutating func addPrimaryActor(_ chain: [String], _ node: ActorDeclSyntax) {
-        addPrimaryType(chain, kind: .actor, members: node.memberBlock)
+    fileprivate mutating func addPrimaryActor(_ chain: [String], _ node: ActorDeclSyntax, path: String) {
+        addPrimaryType(chain, kind: .actor, members: node.memberBlock, path: path)
     }
 
     private mutating func addPrimaryType(
-        _ chain: [String], kind: PrimaryTypeKind, members: MemberBlockSyntax, inheritance: InheritanceClauseSyntax? = nil
+        _ chain: [String], kind: PrimaryTypeKind, members: MemberBlockSyntax, path: String,
+        inheritance: [InheritedType]? = nil, memberwise: HTTPMemberwiseInitializer? = nil
     ) {
-        let key = chain.joined(separator: ".")
-        primaryTypeKinds[key, default: []].insert(kind)
-        if !members.members.contains(where: { $0.decl.is(InitializerDeclSyntax.self) }) { chainsWithoutInitializer.insert(key) }
-        guard kind == .classType else { return }
-        let types = inheritance?.inheritedTypes.map {
-            InheritedType(components: HTTPSyntax.typeComponents($0.type))
-        } ?? []
-        classInheritanceClauses[key, default: []].insert(ClassInheritanceClause(types: types))
+        primaryDeclarations[chain.joined(separator: "."), default: []].insert(PrimaryDeclaration(
+            kind: kind, path: path,
+            declaresInitializer: members.members.contains { $0.decl.is(InitializerDeclSyntax.self) },
+            inheritance: inheritance, memberwise: memberwise
+        ))
+    }
+
+    /// 그 타입의 주 선언들. 사슬을 파일마다 따로 선언했으면 그 타입의 선언이 있는 파일의 것만이다.
+    ///
+    /// `A.swift` 와 `main.swift` 가 같은 표기로 서로 다른 `Network.Provider.APIClient` 를 선언했으면 한 타입의 종류와
+    /// 저장 속성, 상속 절을 다른 타입의 것과 섞지 않는다.
+    private func primaryDeclarations(of type: HTTPDeclaredType) -> Set<PrimaryDeclaration> {
+        primaryDeclarations[type.chain, default: []].filter { declares(type, at: $0.path) }
     }
 
     /// 소스에서 주 선언을 본 class·struct·enum·actor 인지.
-    func isConcreteType(_ chain: String) -> Bool { primaryTypeKinds[chain] != nil }
+    func isConcreteType(_ chain: String) -> Bool { primaryDeclarations[chain] != nil }
 
-    /// 같은 이름의 타입이 여러 번 선언됐는지. 그렇다면 여기 모인 멤버가 한 타입에 함께 있다고 볼 수 없다.
-    func isDeclaredRepeatedly(_ chain: String) -> Bool { typeStarts[chain, default: []].count > 1 }
+    /// 같은 타입이 여러 번 선언됐는지. 그렇다면 여기 모인 멤버가 한 타입에 함께 있다고 볼 수 없다. 파일마다 따로
+    /// 선언한 사슬은 그 타입의 선언이 있는 파일에서만 센다.
+    func isDeclaredRepeatedly(_ type: HTTPDeclaredType) -> Bool {
+        typeStarts[type.chain, default: []].count(where: { declares(type, at: $0.path) }) > 1
+    }
 
     /// 컴파일러가 만든 멤버와이즈 이니셜라이저를 쓸 수 있는 타입인지. 그 매개변수는 여기서 읽지 않는다.
     func hasMemberwiseInitializer(_ chain: String) -> Bool {
-        primaryTypeKinds[chain, default: []].contains(.structType) && chainsWithoutInitializer.contains(chain)
+        let declarations = primaryDeclarations[chain, default: []]
+        return declarations.contains { $0.kind == .structType } && declarations.contains { !$0.declaresInitializer }
     }
 
     /// 주 선언의 본문이 어느 빌드에서나 이니셜라이저를 선언하는지.
     func alwaysDeclaresInitializer(_ chain: String) -> Bool {
-        isConcreteType(chain) && !chainsWithoutInitializer.contains(chain)
+        primaryDeclarations[chain]?.allSatisfy(\.declaresInitializer) == true
     }
 
     /// 주 선언이 적지 않아도 컴파일러에게서 받는 이니셜라이저.
     ///
     /// 본문에 적은 이니셜라이저만 그것을 없앤다. 익스텐션에 적은 `init` 은 구조체의 멤버와이즈도, 클래스가 물려받는
-    /// 것도 그대로 둔다. 주 선언이 여럿이거나 상위 클래스를 소스에서 찾지 못하면 모른다.
-    func implicitInitializer(of chain: String) -> HTTPImplicitInitializer {
-        guard let kinds = primaryTypeKinds[chain], kinds.count == 1, let kind = kinds.first,
-              !isDeclaredRepeatedly(chain) else { return .unknown }
-        let declaresInitializer = !chainsWithoutInitializer.contains(chain)
-        switch kind {
+    /// 것도 그대로 둔다. 그 타입의 주 선언이 여럿이거나 상위 클래스를 소스에서 찾지 못하면 모른다. 다른 파일이 같은
+    /// 표기로 선언한 다른 타입은 세지 않는다.
+    func implicitInitializer(of type: HTTPDeclaredType) -> HTTPImplicitInitializer {
+        let declarations = primaryDeclarations(of: type)
+        guard declarations.count == 1, let declaration = declarations.first, !isDeclaredRepeatedly(type) else {
+            return .unknown
+        }
+        let declaresInitializer = declaration.declaresInitializer
+        switch declaration.kind {
         case .enumType:
             // 원시값이 있는 열거형의 `init(rawValue:)` 은 여기서 읽지 않는다.
             return declaresInitializer ? .none : .unknown
@@ -424,15 +438,13 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
             return declaresInitializer ? .none : .noArgument
         case .structType:
             if declaresInitializer { return .none }
-            let memberwise = memberwiseInitializers[chain, default: []]
-            return memberwise.count == 1 ? memberwise.first.map(HTTPImplicitInitializer.memberwise) ?? .unknown : .unknown
+            return declaration.memberwise.map(HTTPImplicitInitializer.memberwise) ?? .unknown
         case .classType:
-            guard let clauses = classInheritanceClauses[chain], clauses.count == 1, let clause = clauses.first else {
-                return .unknown
+            guard let inherited = declaration.inheritance?.first else {
+                return declaresInitializer ? .none : .noArgument
             }
-            guard let inherited = clause.types.first else { return declaresInitializer ? .none : .noArgument }
             guard let components = inherited.components else { return .unknown }
-            switch knownInheritedType(components, relativeTo: chain) {
+            switch knownInheritedType(components, relativeTo: type) {
             case .protocolType: return declaresInitializer ? .none : .noArgument
             // 본문이 편의 이니셜라이저만 적었으면 지정 이니셜라이저를 그대로 물려받는다. 어느 쪽인지는 읽지 않는다.
             case let .classType(superclass): return declaresInitializer ? .unknown : .inherited(from: superclass)
@@ -493,54 +505,77 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
 
     /// 표면 밖에서 같은 레이블의 initializer가 추가될 수 있으면 enum 문맥 타입을 확정하지 않는다.
     func initializerSetIsComplete(owner: String, suppliedLabels: [String?]) -> Bool {
-        guard let kinds = primaryTypeKinds[owner], kinds.count == 1, let kind = kinds.first else { return false }
+        let type = HTTPDeclaredType(owner)
+        let kinds = Set(primaryDeclarations(of: type).map(\.kind))
+        guard kinds.count == 1, let kind = kinds.first else { return false }
         switch kind {
         case .actor, .enumType:
             return true
         case .structType:
             return !hasMemberwiseInitializer(owner)
         case .classType:
-            guard let clauses = classInheritanceClauses[owner], clauses.count == 1,
-                  let clause = clauses.first else { return false }
-            guard let inherited = clause.types.first else { return true }
-            guard let components = inherited.components else { return false }
-            switch knownInheritedType(components, relativeTo: owner) {
-            case .protocolType:
+            switch superclass(of: type) {
+            case .none:
                 return true
             case let .classType(superclass):
                 return !classHierarchyMaySupplyInitializer(
-                    superclass.chain, suppliedLabels: suppliedLabels, visiting: [owner], depth: 0
+                    superclass, suppliedLabels: suppliedLabels, visiting: [type], depth: 0
                 )
-            case .other, .unknown:
+            case .unknown:
                 return false
             }
         }
     }
 
+    /// 그 클래스나 그 위의 클래스가 이 레이블로 부를 수 있는 이니셜라이저를 적었을 수 있는지.
+    ///
+    /// 클래스마다 그 타입의 사슬을 모두 본다. `class Network: Actual {}` 의 `extension Network.Base` 가 적은
+    /// `convenience init(_:)` 은 `Actual.Base` 의 것이라 `Actual.Base` 사슬에는 없다. 무엇을 확장하는지 풀지 못한
+    /// 익스텐션의 이니셜라이저도 그 클래스의 것일 수 있다.
     private func classHierarchyMaySupplyInitializer(
-        _ owner: String, suppliedLabels: [String?], visiting: Set<String>, depth: Int
+        _ owner: HTTPDeclaredType, suppliedLabels: [String?], visiting: Set<HTTPDeclaredType>, depth: Int
     ) -> Bool {
         guard depth < 64, !visiting.contains(owner) else { return true }
-        if initializerSignatures[owner, default: []].contains(where: {
-            $0.mapping(suppliedLabels) != nil
-        }) {
-            return true
+        let lookup = HTTPSupertypeLookup()
+        let declaring = records(
+            of: spellings(of: owner, in: lookup) + unresolvedExtensions(of: owner.chain, in: lookup)
+        )
+        let isSupplied = declaring.contains { record in
+            initializerSignatures[record.chain, default: []].contains {
+                record.holds($0.traits.path) && $0.mapping(suppliedLabels) != nil
+            }
         }
-        guard primaryTypeKinds[owner] == [.classType],
-              let clauses = classInheritanceClauses[owner], clauses.count == 1,
-              let clause = clauses.first else { return true }
-        guard let inherited = clause.types.first else { return false }
-        guard let components = inherited.components else { return true }
-        switch knownInheritedType(components, relativeTo: owner) {
-        case .protocolType:
+        if isSupplied { return true }
+        guard Set(primaryDeclarations(of: owner).map(\.kind)) == [.classType] else { return true }
+        switch superclass(of: owner) {
+        case .none:
             return false
         case let .classType(superclass):
             return classHierarchyMaySupplyInitializer(
-                superclass.chain, suppliedLabels: suppliedLabels,
-                visiting: visiting.union([owner]), depth: depth + 1
+                superclass, suppliedLabels: suppliedLabels, visiting: visiting.union([owner]), depth: depth + 1
             )
-        case .other, .unknown:
+        case .unknown:
             return true
+        }
+    }
+
+    /// 클래스의 상위 클래스. 주 선언들의 상속 절이 한목소리일 때만 안다.
+    private enum Superclass {
+        /// 상위 클래스가 없다. 상속 절이 없거나 첫 타입이 프로토콜이다.
+        case none
+        case classType(HTTPDeclaredType)
+        case unknown
+    }
+
+    private func superclass(of type: HTTPDeclaredType) -> Superclass {
+        let clauses = Set(primaryDeclarations(of: type).map(\.inheritance))
+        guard clauses.count == 1, let clause = clauses.first, let clause else { return .unknown }
+        guard let inherited = clause.first else { return .none }
+        guard let components = inherited.components else { return .unknown }
+        switch knownInheritedType(components, relativeTo: type) {
+        case .protocolType: return .none
+        case let .classType(superclass): return .classType(superclass)
+        case .other, .unknown: return .unknown
         }
     }
 
@@ -550,15 +585,15 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     /// 상위 타입에서 찾는다. `class Network: Actual {}` 가 있으면 `class APIClient: Network.Base` 의 상위 클래스는
     /// `Actual.Base` 다. 사슬을 이어 붙인 `Network.Base` 는 선언된 적이 없다. 주 선언이 여러 파일에 있으면 어느
     /// 파일에서 풀어도 같은 타입이어야 한다.
-    private func knownInheritedType(_ type: [String], relativeTo owner: String) -> KnownInheritedType {
-        let scope = owner.split(separator: ".").dropLast().map(String.init)
+    private func knownInheritedType(_ type: [String], relativeTo owner: HTTPDeclaredType) -> KnownInheritedType {
+        let scope = owner.chain.split(separator: ".").dropLast().map(String.init)
         let lookup = HTTPSupertypeLookup()
-        let found = Set(typeAccess[owner, default: []].map {
+        let found = Set(typeAccess[owner.chain, default: []].filter { declares(owner, at: $0.path) }.map {
             qualifiedOwner(type, from: scope, path: $0.path, in: lookup)
         })
         guard found.count == 1, case let .declared(inherited) = found.first else { return .unknown }
         let isProtocol = protocolChains.contains(inherited.chain)
-        let kinds = primaryTypeKinds[inherited.chain, default: []]
+        let kinds = Set(primaryDeclarations(of: inherited).map(\.kind))
         guard !isProtocol || kinds.isEmpty else { return .unknown }
         if isProtocol { return .protocolType }
         guard kinds.count == 1, let kind = kinds.first else { return .unknown }
@@ -772,7 +807,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             node.name.text, node, inheritance: node.inheritanceClause,
             genericParameters: node.genericParameterClause
         )
-        surface.addPrimaryClass(chain, node)
+        surface.addPrimaryClass(chain, node, path: recorder.path)
         return result
     }
     override func visitPost(_: ClassDeclSyntax) { pop() }
@@ -791,7 +826,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             genericParameters: node.genericParameterClause,
             isStringBacked: HTTPRouterSurfaceRecorder.isStringBacked(node.inheritanceClause)
         )
-        surface.addPrimaryEnum(chain, node)
+        surface.addPrimaryEnum(chain, node, path: recorder.path)
         return result
     }
     override func visitPost(_: EnumDeclSyntax) { pop() }
@@ -800,7 +835,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             node.name.text, node, inheritance: node.inheritanceClause,
             genericParameters: node.genericParameterClause
         )
-        surface.addPrimaryActor(chain, node)
+        surface.addPrimaryActor(chain, node, path: recorder.path)
         return result
     }
     override func visitPost(_: ActorDeclSyntax) { pop() }

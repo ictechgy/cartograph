@@ -1765,4 +1765,46 @@ struct HTTPReceiverScopeTests {
         #expect(Self.channels(files: [declarations, nested]) == ["/constructed"])
         #expect(Self.channels(files: [nested, declarations]) == ["/constructed"])
     }
+
+    @Test(
+        "다른 파일이 같은 표기로 선언한 다른 타입은 컴파일러가 준 이니셜라이저와 물려받은 이니셜라이저를 가리지 않는다",
+        arguments: [
+            "struct APIClient { let host: String; func send(_ path: String) {} }",
+            "class APIClient: Actual.Base { func send(_ path: String) {} }",
+            "class APIClient: Derived.Base { func send(_ path: String) {} }",
+        ], ["private", "fileprivate"]
+    )
+    func implicitInitializerOfATypeAnotherFileDeclaresUnderTheSameSpelling(nested: String, access: String) {
+        let declarations = """
+            struct LocalBus { func send(_ topic: String) {} }
+            class Actual {
+                class Provider {}
+                class Base { init(host: String) {} }
+            }
+            class Derived: Actual {}
+            \(access) class Network: Actual {}
+            protocol Service {}
+            extension Service { static func APIClient(host: String) -> LocalBus { LocalBus() } }
+            extension Network.Provider: Service {
+                \(nested)
+            }
+
+            """
+        // 이 파일의 `Network.Provider.APIClient` 는 `Other.Provider` 에 중첩한 다른 타입이다. 사슬만 보고 주 선언이
+        // 둘이라고 세면 앞 파일의 타입이 받는 이니셜라이저를 모른다고 한다.
+        let calls = """
+            class Other { class Provider {} }
+            \(access) class Network: Other {}
+            extension Network.Provider {
+                struct APIClient { var name: String }
+            }
+            func load() {
+                let client = Actual.Provider.APIClient(host: "foo")
+                client.send("/event")
+            }
+
+            """
+        #expect(Self.channels(files: [declarations, calls]) == ["/event"])
+        #expect(Self.channels(files: [calls, declarations]) == ["/event"])
+    }
 }

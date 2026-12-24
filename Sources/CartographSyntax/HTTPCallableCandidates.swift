@@ -182,7 +182,7 @@ extension HTTPDeclarationSurface {
     }
 
     private func candidates(_ signatures: [HTTPCallableSignature], in chain: String) -> [HTTPCallableCandidate] {
-        let isRepeated = isDeclaredRepeatedly(chain)
+        let isRepeated = isDeclaredRepeatedly(HTTPDeclaredType(chain))
         return signatures.map { signature in
             HTTPCallableCandidate(
                 owner: chain, isOwnerDeclaredRepeatedly: isRepeated, signature: signature,
