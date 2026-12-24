@@ -1560,10 +1560,10 @@ Inherited methods and initializers and the ones a protocol extension adds are ov
 uses a label only they have still matches. When not every signature is visible, the types and defaults of the
 visible ones prove nothing: step 3 looks at the argument alone, and a call that omits an argument another
 declaration lists in `pathSuffix` is `dynamic`. That is the case for a struct built with its memberwise
-initializer, a type the sources only extend, and a type with a supertype outside the sources, except those
-known to add no member that takes a path (`NSObject`, `Sendable`, `URLSessionDelegate`,
-`URLRequestConvertible` and the like). When neither the owner type nor a signature is in the sources, the
-declarations are taken at their word.
+initializer (including one whose body declares initializers only inside `#if`), a type the sources only
+extend, and a type with a supertype outside the sources, except those known to add no member that takes a
+path (`NSObject`, `Sendable`, `URLSessionDelegate`, `URLRequestConvertible` and the like). When neither the
+owner type nor a signature is in the sources, the declarations are taken at their word.
 
 A `pathSuffix` argument the call omits is decided by the scanned signature, when every matching
 overload agrees:

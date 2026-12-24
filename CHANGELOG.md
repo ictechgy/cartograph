@@ -71,15 +71,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`Endpoint.init (wrappers[2])`).
 - `routes` no longer drops a wrapper call that uses a label only an inherited method, an inherited initializer
   or a protocol extension has. The call matched none of the owner's own signatures and left no trace. It is read
-  with the inherited signature, and when a supertype outside the sources could supply the label, the call is
-  kept and an omitted `pathSuffix` argument makes it `dynamic`.
+  with the inherited signature, and when a supertype that cannot be read could supply the signature, the call is
+  kept and an omitted `pathSuffix` argument makes it `dynamic`. That holds for a `pathArg` given by `index` too.
 - `routes` resolves a `pathSuffix` argument the call omits instead of always emitting `dynamic`: an overload
   without that parameter and a `nil` or `[]` default add nothing, and a non-empty literal default is appended.
   It stays `dynamic` when the signature is unknown, matching overloads disagree, or the default is `""` or not
   a literal, and an explicit `nil` stays `dynamic` too. Inherited methods and initializers and the ones a
-  protocol extension adds count as overloads. When not every signature is visible (a memberwise initializer, a
-  type the sources only extend, a supertype outside the sources), the visible ones decide neither a default nor
-  whether an argument is a string or an array. Variadic parameters match any number of values.
+  protocol extension adds count as overloads. When not every signature is visible (a memberwise initializer,
+  also when the body declares initializers only inside `#if`, a type the sources only extend, a supertype outside
+  the sources), the visible ones decide neither a default nor whether an argument is a string or an array.
+  Variadic parameters match any number of values.
 - `routes` attaches USRs in projects where several modules compile the same files (a production and a
   development target, for example). Every declaration then has one USR per module on the same line, the tie was
   rejected, and no fact had a USR. The first USR in sorted order is used when name and kind match and all of
