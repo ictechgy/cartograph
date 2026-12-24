@@ -66,6 +66,7 @@ package struct PreparedMechanicalEdit {
 package final class MechanicalFixTransaction {
     private struct Entry {
         let edit: PreparedMechanicalEdit
+        let target: MechanicalFixTarget
         let stamp: FileFingerprintStamp
         var written = false
         var appliedStamp: FileFingerprintStamp?
@@ -114,11 +115,10 @@ package final class MechanicalFixTransaction {
             at: directory, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
         for (index, edit) in edits.enumerated() {
-            guard edit.path.hasPrefix(self.project + "/"),
-                try fileSystem.realPath(at: edit.path) == edit.path,
-                let stamp = fileSystem.fingerprintStamp(at: edit.path), stamp.isRegularFile,
-                try fileSystem.readData(at: edit.path) == edit.original,
-                fileSystem.fingerprintStamp(at: edit.path) == stamp
+            // 기본 `fix --apply` 와 같은 판정이다(`MechanicalFixTarget`). 여기서는 하나라도 어긋나면 전체를 멈춘다.
+            guard case let .success(target) = MechanicalFixTarget.resolve(
+                    path: edit.path, project: self.project, fileSystem: fileSystem),
+                let stamp = target.stamp, target.holds(edit.original, in: fileSystem)
             else {
                 throw CartographError.invalidConfiguration(
                     path: edit.path,
@@ -127,7 +127,7 @@ package final class MechanicalFixTransaction {
             let backup = directory.appendingPathComponent("original-\(index)")
             try edit.original.write(to: backup, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backup.path)
-            entries.append(Entry(edit: edit, stamp: stamp))
+            entries.append(Entry(edit: edit, target: target, stamp: stamp))
         }
         try journal(status: "prepared", detail: "No files changed yet.")
         verification.beginInterruptionHandling()
@@ -162,19 +162,14 @@ package final class MechanicalFixTransaction {
                     throw TransactionStopped()
                 }
                 let entry = entries[index]
-                guard try fileSystem.readData(at: entry.edit.path) == entry.edit.original,
-                    fileSystem.fingerprintStamp(at: entry.edit.path) == entry.stamp
-                else {
+                guard entry.target.holds(entry.edit.original, in: fileSystem) else {
                     result = .init(
                         status: "input-changed",
                         detail: "Source changed before applying: \(entry.edit.path)")
                     throw TransactionStopped()
                 }
                 entries[index].written = true
-                try fileSystem.write(entry.edit.replacement, to: entry.edit.path)
-                try FileManager.default.setAttributes(
-                    [.posixPermissions: entry.stamp.mode & 0o7777],
-                    ofItemAtPath: entry.edit.path)
+                try entry.target.write(entry.edit.replacement, to: fileSystem)
                 guard let appliedStamp = identityReader(entry.edit.path) else {
                     result = .init(status: "apply-failed",
                         detail: "Could not establish the written file identity; retain backups for manual recovery.")
@@ -232,10 +227,7 @@ package final class MechanicalFixTransaction {
                     conflicts = true
                     continue
                 }
-                try fileSystem.write(entry.edit.original, to: entry.edit.path)
-                try FileManager.default.setAttributes(
-                    [.posixPermissions: entry.stamp.mode & 0o7777],
-                    ofItemAtPath: entry.edit.path)
+                try entry.target.write(entry.edit.original, to: fileSystem)
                 guard try fileSystem.readData(at: entry.edit.path) == entry.edit.original else {
                     failures = true
                     continue
