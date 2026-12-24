@@ -14,11 +14,18 @@ func lentTotal(_ values: [Int]) -> Int { values.reduce(0, +) }
 @dynamicCallable
 struct Sum {}
 
-extension Sum: Lending {}
+// 같은 익스텐션에 적은 `LentMarker` 는 규약 메서드와 무관하다. `Lending` 준수 때문에 함께 살아나면 안 된다.
+protocol LentMarker {}
 
-public func lentCall() -> Int { Sum()(2, 3) }
+extension Sum: Lending, LentMarker {}
 
-// 같은 모양이지만 아무도 값을 만들지 않는다. 프로토콜도 타입도 보고되어야 한다.
+public func lentCall() -> Int {
+    _ = PlainLender()
+    return Sum()(2, 3)
+}
+
+// 같은 모양이지만 아무도 값을 만들지 않는다. 프로토콜도 타입도 보고되어야 한다. 값을 부를 수 없는 `PlainLender` 가
+// 같은 프로토콜을 준수하고 쓰이지만, 컴파일러가 규약 메서드를 찾는 것은 `IdleSum` 의 값을 부를 때뿐이다.
 protocol IdleLending {}
 
 extension IdleLending {
@@ -29,3 +36,7 @@ extension IdleLending {
 struct IdleSum {}
 
 extension IdleSum: IdleLending {}
+
+struct PlainLender {}
+
+extension PlainLender: IdleLending {}

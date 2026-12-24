@@ -717,6 +717,21 @@ public struct ReachabilityAnalyzer: Sendable {
         // 간선을 단위마다 다시 훑으면 무시 단위 수만큼 전체 탐색 비용이 곱해진다.
         var queue = reached.sorted()
         var head = 0
+        // 프로토콜 익스텐션의 `dynamicallyCall` 이 증인이면, 값을 부를 수 있는 타입이 그 프로토콜을 익스텐션에서
+        // 준수할 때도 필요하다.
+        let witnessConformances = witnessConformances(of: conditionalWitnesses, in: graph)
+        /// 준수 하나만 따라가느라 나머지 간선을 펼치지 않은 익스텐션들.
+        ///
+        /// 닫힌 집합의 익스텐션도 그 탐색에서 준수 하나만 따라갔을 수 있다. 이 세계에서 다른 근거로 닿으면 펼친다.
+        var unexpandedExtensions: Set<NodeID> = []
+        if hasClosed {
+            for conformances in witnessConformances.values {
+                for conformance in conformances where closed.nodes.contains(conformance.declaredIn) {
+                    unexpandedExtensions.insert(conformance.declaredIn)
+                }
+            }
+        }
+
         /// 소유 타입이 아직 살아나지 않은 구현체들. 타입이 살아나면 그때 함께 살린다.
         ///
         /// `reachedFrom` 은 설명 경로에 기록할 앞 정점이다. 역방향 오버라이드에서 온
@@ -733,22 +748,24 @@ public struct ReachabilityAnalyzer: Sendable {
             }
         }
 
-        // 프로토콜 익스텐션의 구현이 증인이면 그 프로토콜을 준수하는 타입이 살아날 때도 필요하다.
-        let witnessProviders = conformanceProviders(of: Set(conditionalWitnesses.values), in: graph)
-
-        /// 살아난 타입이 익스텐션에서 준수한 프로토콜이 조건부 증인을 물려주면 그 익스텐션을 살린다.
+        /// 살아난 타입이 조건부 증인을 얻으려고 익스텐션에서 준수한 프로토콜을 살린다.
         ///
         /// `struct Sum: Lending` 은 타입에서 프로토콜로 준수 간선이 나가지만, `extension Sum: Lending {}` 의 준수
         /// 간선은 익스텐션에서 나간다. 익스텐션을 가리키는 코드는 없으므로 `Sum` 이 살아도 `Lending` 에 닿지 못하고,
-        /// `Lending` 익스텐션의 `dynamicallyCall` 은 소유 타입을 기다리다 버려진다. 익스텐션을 거치면 나머지는
-        /// 준수 간선과 `pendingWitnesses` 가 잇는다. 증인을 물려주지 않는 준수는 건드리지 않는다 — 아무도 쓰지
-        /// 않는 프로토콜을 익스텐션 하나가 살려 두면 그 프로토콜이 영영 보고되지 않는다.
-        func examineConformanceExtensions(of current: NodeID) {
-            for edge in graph.incomingEdges(to: current) where edge.kind == .extends && !isReached(edge.source) {
-                let provides = graph.outgoingEdges(from: edge.source).contains {
-                    $0.kind == .conformance && witnessProviders.contains($0.target) && !isReached($0.target)
+        /// `Lending` 익스텐션의 `dynamicallyCall` 은 소유 타입을 기다리다 버려진다.
+        ///
+        /// 익스텐션은 설명 경로의 한 홉으로 살리되 펼치지 않고 그 준수 간선 하나만 따라간다. 통째로 펼치면
+        /// `extension Sum: Lending, Marker {}` 의 `Marker` 처럼 증인과 무관한 준수까지 살아나고, `Lending` 을 누가
+        /// 직접 가리키는지에 따라 `Marker` 의 답이 뒤집힌다. 그래서 프로토콜이 이미 살았는지도 묻지 않는다.
+        func followWitnessConformances(of current: NodeID) {
+            for conformance in witnessConformances[current] ?? [] {
+                let declaration = conformance.declaredIn
+                if !isReached(declaration) {
+                    reached.insert(declaration)
+                    predecessors[declaration] = current
+                    unexpandedExtensions.insert(declaration)
                 }
-                if provides { visit(edge.source, from: current) }
+                visit(conformance.provider, from: declaration)
             }
         }
 
@@ -758,6 +775,11 @@ public struct ReachabilityAnalyzer: Sendable {
         }
 
         func visit(_ node: NodeID, from previous: NodeID) {
+            // 준수 하나만 따라간 익스텐션에 다른 근거로 닿으면 그때 나머지 간선을 펼친다.
+            if !unexpandedExtensions.isEmpty, unexpandedExtensions.remove(node) != nil {
+                queue.append(node)
+                return
+            }
             guard !(hasClosed && closed.nodes.contains(node)), reached.insert(node).inserted else { return }
             predecessors[node] = previous
             queue.append(node)
@@ -826,7 +848,7 @@ public struct ReachabilityAnalyzer: Sendable {
             if options.followOverridesInReverse {
                 examineOverrides(of: current)
             }
-            if !witnessProviders.isEmpty { examineConformanceExtensions(of: current) }
+            if !witnessConformances.isEmpty { followWitnessConformances(of: current) }
 
             for entry in pendingWitnesses.removeValue(forKey: current) ?? [] {
                 visit(entry.witness, from: entry.reachedFrom)
@@ -840,12 +862,32 @@ public struct ReachabilityAnalyzer: Sendable {
         )
     }
 
-    /// 조건부 증인을 가진 프로토콜과, 준수하면 그 증인을 함께 물려받는 하위 프로토콜.
+    /// 조건부 증인이 필요한 타입이 그것을 주는 프로토콜을 준수한 자리 하나.
+    private struct WitnessConformance {
+        /// 준수를 적은 익스텐션.
+        let declaredIn: NodeID
+        /// 준수하면 증인을 물려주는 프로토콜.
+        let provider: NodeID
+    }
+
+    /// 값을 부를 수 있는 타입마다, `dynamicallyCall` 구현을 주는 프로토콜을 익스텐션에서 준수한 자리들.
     ///
     /// 증인의 소유 타입이 프로토콜이면 그 증인은 프로토콜 익스텐션의 구현이다. `protocol Refined: Lending` 을
     /// 준수해도 `Lending` 의 구현을 얻으므로 프로토콜 사이의 준수 간선을 거슬러 닫는다.
-    private func conformanceProviders(of owners: Set<NodeID>, in graph: CodeGraph) -> Set<NodeID> {
-        var providers = owners.filter { graph.node($0)?.kind == .protocolType }
+    ///
+    /// 그 프로토콜을 준수하는 타입 모두가 아니라 값을 부를 수 있는 타입만 든다. 컴파일러가 `dynamicallyCall` 을 찾는
+    /// 것은 `@dynamicCallable` 인 타입의 값을 부를 때뿐이다. 평범한 준수자 `Active` 가 살았다고 프로토콜과 구현을
+    /// 살리면, 부를 수 있는 `Idle` 을 아무도 만들지 않아도 그 구현이 부르는 선언까지 보고에서 사라진다.
+    private func witnessConformances(
+        of conditionalWitnesses: [NodeID: NodeID], in graph: CodeGraph
+    ) -> [NodeID: [WitnessConformance]] {
+        var providers: Set<NodeID> = []
+        for (witness, owner) in conditionalWitnesses where !providers.contains(owner) {
+            guard let node = graph.node(witness), RetentionPolicy.isDynamicCallMethod(node),
+                  graph.node(owner)?.kind == .protocolType else { continue }
+            providers.insert(owner)
+        }
+        guard !providers.isEmpty else { return [:] }
         var pending = providers.sorted()
         while let next = pending.popLast() {
             for edge in graph.incomingEdges(to: next)
@@ -854,7 +896,36 @@ public struct ReachabilityAnalyzer: Sendable {
                 pending.append(edge.source)
             }
         }
-        return providers
+        var result: [NodeID: [WitnessConformance]] = [:]
+        for provider in providers.sorted() {
+            for edge in graph.incomingEdges(to: provider)
+            where edge.kind == .conformance && graph.node(edge.source)?.kind == .extensionDeclaration {
+                guard let type = graph.outgoingEdges(from: edge.source).first(where: { $0.kind == .extends })?.target,
+                      isDynamicallyCallable(type, in: graph) else { continue }
+                result[type, default: []].append(WitnessConformance(declaredIn: edge.source, provider: provider))
+            }
+        }
+        return result.mapValues { $0.sorted { ($0.declaredIn, $0.provider) < ($1.declaredIn, $1.provider) } }
+    }
+
+    /// 타입이 `@dynamicCallable` 을 직접 적었거나 상위 클래스·준수한 프로토콜에서 물려받았는지.
+    ///
+    /// 익스텐션에 적은 준수도 그 타입의 것이다. `RetentionPolicy.dynamicCallOwners` 가 속성에서 내려가며 모으는 것과
+    /// 같은 관계를 타입 하나에서 거슬러 올라가며 본다.
+    private func isDynamicallyCallable(_ type: NodeID, in graph: CodeGraph) -> Bool {
+        var visited: Set<NodeID> = [type]
+        var pending = [type]
+        while let next = pending.popLast() {
+            if graph.node(next)?.attributes.contains(.dynamicCallable) == true { return true }
+            let declarations = [next] + graph.incomingEdges(to: next).filter { $0.kind == .extends }.map(\.source)
+            for declaration in declarations {
+                for edge in graph.outgoingEdges(from: declaration)
+                where (edge.kind == .inheritance || edge.kind == .conformance) && visited.insert(edge.target).inserted {
+                    pending.append(edge.target)
+                }
+            }
+        }
+        return false
     }
 
     /// 포함 관계를 거슬러 올라간 의미상의 소유 타입.

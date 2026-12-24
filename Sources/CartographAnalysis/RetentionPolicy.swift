@@ -557,7 +557,7 @@ public struct RetentionPolicy: Sendable {
     /// 컴파일러는 이 두 이름의 인스턴스 메서드만 찾는다. 기본 이름만 보면 `dynamicallyCall(_:)` 나 같은 이름의
     /// 프로퍼티처럼 소스가 직접 불러야 하는 멤버까지 살아남는다. 정적 메서드는 종류가 같으므로 맹글링된 USR 이
     /// 함수 표식 뒤에 붙이는 `Z` 로 가른다.
-    private static func isDynamicCallMethod(_ node: GraphNode) -> Bool {
+    static func isDynamicCallMethod(_ node: GraphNode) -> Bool {
         node.kind == .method && dynamicCallMethodNames.contains(node.name) && node.usr?.hasSuffix("FZ") != true
     }
     /// `@dynamicCallable` 규약이 요구하는 메서드 이름.

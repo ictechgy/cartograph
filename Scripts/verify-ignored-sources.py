@@ -65,6 +65,9 @@ EXPECTED_STATES = {
     "Lending": ("reachable", None),
     "lentTotal": ("reachable", None),
     "IdleLending": ("unreachable", None),
+    # 증인을 주는 준수와 한 익스텐션에 적은 준수, 값을 부를 수 없는 준수자는 그 경로와 무관하다.
+    "LentMarker": ("unreachable", None),
+    "PlainLender": ("reachable", None),
     "neverCalled": ("unreachable", None),
     "usedOnlyByUncompiledCopy": ("unreachable", None),
     "usedOnlyByExcludedGenerated": ("unreachable", None),
