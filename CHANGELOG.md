@@ -78,7 +78,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Network.Provider` is the supertype, and where that file is not known every same-named type stays a
   candidate. A name only an extension writes (`extension Network.Provider {}` with `class Network:
   Actual {}`) does not stand in for the inherited `Actual.Provider`; the extension's initializers and
-  functions are read as that type's. Each type's supertypes are worked out once per lookup, so resolving
+  functions are read as that type's, and so are a type declared inside it (`extension Network.Provider {
+  enum Env {} }` is `Actual.Provider.Env` as well) and a protocol it adopts (`extension Network.Provider:
+  Service {}` gives `Actual.Provider` the functions of `Service`). Which type an extension extends is
+  decided in the extension's own file, so one written through a `private` or `fileprivate` name
+  (`private class Network: Actual {}`) counts in every file; only its members' access is judged from
+  the calling file. Each type's supertypes are worked out once per lookup, so resolving
   such paths no longer doubles with every level of nesting.
 - **Upgrade note:** `routes` no longer attaches a USR when the function or initializer indexed at the
   declaration's position has other argument labels (`load(id:)` in the index, `load(slug:)` or `load()` in
@@ -136,7 +141,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   label, not a proof, so `self.log = String(describing: kind)` does not hide a change to `kind`. That
   also holds when the result is handed on (`self.init(log: Self.labels[kind]!)`, `super.init(log:
   String(describing: kind))`): the property the reached initializer stores it in is a candidate, and a
-  property the body assigns the parameter to directly stays proven. Initializers that call each other in a circle, or
+  property the body assigns the parameter to directly stays proven. Where only one branch of `??` or a
+  ternary goes through a call (`self.init(log: Self.labels[kind] ?? kind.rawValue)`, `self.kind =
+  routes[kind] ?? kind`), both ways are kept, so the direct branch no longer hides the other. Initializers that call each other in a circle, or
   more than eight deep, make a change to any property count. `partition(by:)`, `popFirst()`,
   `replace(_:with:)`, `trimPrefix(_:)` and the `withUnsafeMutableBufferPointer` family count as in-place
   changes of a suffix array like `reverse()` did.

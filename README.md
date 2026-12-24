@@ -1604,7 +1604,8 @@ An explicit `nil` stays `dynamic`. A path the declaration cannot vouch for is no
   with its body, and a block's local ends with the block. The result of a call that takes the value
   as an argument (`Kind(rawValue: value.rawValue)`, `String(describing: kind)`) may hold it: a property
   assigned from it counts as well, beside the parameter's name, and so does the property another
-  initializer stores such a result in (`self.init(log: String(describing: kind))`). A value handed to another initializer (`self.init(value: raw)`, `super.init(…)`) is
+  initializer stores such a result in (`self.init(log: String(describing: kind))`), also when only one
+  branch of `??` or a ternary is such a result. A value handed to another initializer (`self.init(value: raw)`, `super.init(…)`) is
   followed into that initializer's body; where that body does not show the property either, the label
   it was passed under and the parameter's name are used as well. An argument the call leaves to its
   default is traced like one it passes. An overload Swift is known not to pick is not consulted. When initializers call each
