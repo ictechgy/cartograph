@@ -213,7 +213,8 @@ private enum HTTPNameScope {
 
     /// 이름을 한 번 묶은 자리.
     struct Declaration {
-        /// 가리킬 수 있는 값들. `a ?? b`, 삼항 식, 빌드마다 가지가 다른 `#if` 만 여럿이다.
+        /// 가리킬 수 있는 값들. `a ?? b`, 삼항 식, 빌드마다 가지가 다른 `#if` 만 여럿이다. 초기식 없이 선언한 변수는
+        /// 아직 아무 값도 없어 비어 있다. 무엇인지 모르는 값은 `other` 다.
         let values: [Value]
         /// 이름이 보이기 시작하는 자리. 자기 초기식에서는 아직 보이지 않고, 같은 선언의 다음 초기식부터 보인다.
         let start: AbsolutePosition
@@ -286,10 +287,11 @@ private enum HTTPNameScope {
         if let variable = statement.item.as(VariableDeclSyntax.self) {
             return variable.bindings.filter { binds(name, in: $0.pattern) }.map {
                 let (type, constructor) = type(of: $0)
+                let isUninitialized = $0.initializer == nil && $0.accessorBlock == nil
                 // `didSet` 같은 자기 접근자에서는 이미 보인다.
                 return Declaration(
-                    values: values(of: $0.initializer?.value, as: name), start: $0.accessorBlock?.position ?? $0.endPosition,
-                    type: type, constructor: constructor
+                    values: isUninitialized ? [] : values(of: $0.initializer?.value, as: name),
+                    start: $0.accessorBlock?.position ?? $0.endPosition, type: type, constructor: constructor
                 )
             }
         }
@@ -561,7 +563,9 @@ struct HTTPFunctionNameScope {
             let later = assignments.filter { ($0.isDeferred || $0.position >= latest.end) && $0.earliest <= block.horizon }
             return [latest.values] + later.map(\.values)
         }
-        return [lookup.declaration.values] + assignments.filter { $0.earliest <= lookup.horizon }.map(\.values)
+        let assigned = assignments.filter { $0.earliest <= lookup.horizon }.map(\.values)
+        // 초기식 없이 선언한 변수는 대입한 뒤에야 읽는다. 대입을 찾지 못했으면 빈 값이 남아 가린 것이 된다.
+        return lookup.declaration.values.isEmpty && !assigned.isEmpty ? assigned : [lookup.declaration.values] + assigned
     }
 
     private mutating func nearestDeclaration(of name: String, from reference: HTTPNameScope.Reference) -> Lookup? {

@@ -951,6 +951,7 @@ struct HTTPWrapperSelectionTests {
             ("client: Endpoint", "let send = client.send; send(\"/x\")", ["GET /x"]),
             ("client: Endpoint?", "guard let send = client?.send else { return }; send(\"/x\")", ["GET /x"]),
             ("client: Chat", "let send = client.send; send(\"/x\")", []),
+            ("client: Endpoint", "let send: (String) -> Void\n#if DEBUG\nsend = client.send\n#else\nsend = self.send\n#endif\nfunc run() { send(\"/x\") }\nrun()", ["GET /x"]),
             // 가장 가까운 선언이 타입을 알리지 않으면 다른 선언의 타입으로 넘겨짚지 않는다.
             ("client: Endpoint", "let client = make(); let send = client.send; send(\"/x\")", []),
             ("client: Endpoint", "let (client, id) = (Chat(), 1); let send = client.send; send(\"/x\")", []),
@@ -1049,6 +1050,31 @@ struct HTTPWrapperSelectionTests {
             ("do { func run() { send(\"/items\") }; let send = Endpoint.send; run() }; let send = Chat.send", ["GET /items"]),
             ("let run = { send(\"/items\") }; let send = Chat.send; run()", ["GET /items"]),
             ("func change() { send = Chat.send }; var send = Endpoint.send; change(); send(\"/chat\")", []),
+        ] {
+            #expect(Self.routes(Self.scan(Self.loading(body), [Self.positional()])) == expected + ["GET /control"], "\(body)")
+        }
+    }
+
+    @Test("초기식 없이 선언한 변수는 대입한 값이 모두 실제 멤버일 때만 지역 함수에서도 래퍼 호출이다")
+    func separatelyInitializedNamesHoldOnlyAssignedValues() {
+        let declared = "let send: (String) -> Void", run = "func run() { send(\"/x\") }; run()"
+        for (body, expected) in [
+            ("\(declared); send = Endpoint.send; \(run)", ["GET /x"]),
+            ("\(declared); send = Endpoint.send; var text: String { send(\"/x\"); return id }; print(text)", ["GET /x"]),
+            ("func run() { send(\"/x\") }; \(declared); send = Endpoint.send; run()", ["GET /x"]),
+            ("\(declared); if ready { send = Endpoint.send } else { send = Self.send }; \(run)", ["GET /x"]),
+            ("\(declared)\n#if DEBUG\nsend = Endpoint.send\n#else\nsend = Self.send\n#endif\n\(run)", ["GET /x"]),
+            ("\(declared)\n#if DEBUG\nsend = Chat.send\n#else\nsend = make()\n#endif\n\(run)", []),
+            // 다른 함수가 섞이거나 무엇을 넣는지 모르거나 대입을 찾지 못했다.
+            ("\(declared); send = Chat.send; \(run)", []),
+            ("\(declared); send = { print($0) }; \(run)", []),
+            ("\(declared); if ready { send = Endpoint.send } else { send = Chat.send }; \(run)", []),
+            ("var send: (String) -> Void; send = Chat.send; run(); send = Endpoint.send; func run() { send(\"/x\") }", []),
+            ("let send: (String) -> Void, id: Int; (send, id) = (Chat.send, 1); \(run)", []),
+            ("\(declared); \(run)", []),
+            // 초기식의 값을 모르는 변수와 계산 속성은 대입한 값만 담지 않는다.
+            ("var send = make(); send = Endpoint.send; \(run)", []),
+            ("var send: (String) -> Void { get { Chat.send } set {} }; send = Endpoint.send; \(run)", []),
         ] {
             #expect(Self.routes(Self.scan(Self.loading(body), [Self.positional()])) == expected + ["GET /control"], "\(body)")
         }
