@@ -1039,4 +1039,105 @@ struct HTTPReceiverScopeTests {
         #expect(Self.channels(files: [declarations + calls, extended]) == ["/constructed"])
         #expect(Self.channels(files: [extended, declarations + calls]) == ["/constructed"])
     }
+
+    @Test(
+        "익스텐션 안에서 선언한 타입이 함수의 소유자여도 그 타입을 어느 경로로 적든 찾는다",
+        arguments: ["Network.Provider", "Actual.Provider"], [true, false]
+    )
+    func ownerDeclaredInAnExtensionUnderAnotherPath(qualifier: String, isFactory: Bool) {
+        // `Env` 의 주 선언은 `Network.Provider.Env` 에 기록된다. `Actual.Provider.Env` 로 적어도 같은 타입이다.
+        let member = isFactory
+            ? "static func APIClient() -> LocalBus { LocalBus() }"
+            : "struct APIClient { func send(_ path: String) {} }"
+        let declarations = """
+            struct LocalBus { func send(_ topic: String) {} }
+            class Actual { class Provider {} }
+            class Network: Actual {}
+
+            """
+        let extended = "extension Network.Provider {\n    enum Env { \(member) }\n}\n"
+        let calls = """
+            func load() {
+                let client = \(qualifier).Env.APIClient()
+                client.send("/event")
+            }
+
+            """
+        let expected = isFactory ? [] : ["/event"]
+        #expect(Self.channels(files: [declarations + extended + calls]) == expected)
+        #expect(Self.channels(files: [declarations + calls, extended]) == expected)
+        #expect(Self.channels(files: [extended, declarations + calls]) == expected)
+    }
+
+    @Test(
+        "익스텐션이 다른 경로로 채택한 프로토콜의 함수도 그 타입의 팩터리다",
+        arguments: ["Network.Provider", "Actual.Provider"], [true, false]
+    )
+    func functionOfAProtocolAdoptedInAnExtensionUnderAnotherPath(qualifier: String, isDefaultImplementation: Bool) {
+        // `extension Network.Provider: Service {}` 는 `Actual.Provider` 가 `Service` 를 따르게 한다.
+        let factory = "static func APIClient() -> LocalBus { LocalBus() }"
+        let service = isDefaultImplementation
+            ? "protocol Service {}\nextension Service {\n    \(factory)\n}\n"
+            : "protocol Service {\n    static func APIClient() -> LocalBus\n}\n"
+        let declarations = """
+            struct LocalBus { func send(_ topic: String) {} }
+            struct APIClient { func send(_ path: String) {} }
+            class Actual { class Provider {} }
+            class Network: Actual {}
+            \(service)
+            """
+        let adoption = isDefaultImplementation
+            ? "extension Network.Provider: Service {}\n"
+            : "extension Network.Provider: Service {\n    \(factory)\n}\n"
+        let calls = """
+            func load() {
+                let made = \(qualifier).APIClient()
+                made.send("/event")
+                let constructed = APIClient()
+                constructed.send("/constructed")
+            }
+
+            """
+        #expect(Self.channels(files: [declarations + adoption + calls]) == ["/constructed"])
+        #expect(Self.channels(files: [declarations + calls, adoption]) == ["/constructed"])
+        #expect(Self.channels(files: [adoption, declarations + calls]) == ["/constructed"])
+
+        // 주 선언과 익스텐션의 상속 절을 합친다. 어느 사슬로 물어도 다른 사슬과 프로토콜이 함께 온다.
+        var surface = HTTPDeclarationSurface()
+        surface.merge(HTTPRouteCallScanner.declarations(source: declarations, path: "/p/File0.swift"))
+        surface.merge(HTTPRouteCallScanner.declarations(source: adoption, path: "/p/File1.swift"))
+        #expect(surface.supertypes(of: "Actual.Provider").chains == ["Network.Provider", "Service"])
+        #expect(surface.supertypes(of: "Network.Provider").chains == ["Actual.Provider", "Service"])
+        #expect(surface.spellings(of: "Network.Provider") == ["Actual.Provider", "Network.Provider"])
+    }
+
+    @Test(
+        "다른 파일에서 볼 수 없는 이름을 거친 익스텐션도 그 파일에서 확장한 타입의 것이다",
+        arguments: ["private", "fileprivate", ""]
+    )
+    func extensionThroughANameOnlyItsFileSees(access: String) {
+        // `Network` 는 선언한 파일에서만 보인다. 그 이름으로 확장한 `Actual.Provider` 의 함수는 어디서나 부른다.
+        let declarations = """
+            struct LocalBus { func send(_ topic: String) {} }
+            struct APIClient { func send(_ path: String) {} }
+            class Actual { class Provider {} }
+            \(access) class Network: Actual {}
+            extension Network.Provider {
+                static func APIClient() -> LocalBus { LocalBus() }
+            }
+
+            """
+        let calls = """
+            func load() {
+                let made = Actual.Provider.APIClient()
+                made.send("/event")
+                let constructed = APIClient()
+                constructed.send("/constructed")
+            }
+
+            """
+        #expect(Self.channels(files: [declarations, calls]) == ["/constructed"])
+        #expect(Self.channels(files: [calls, declarations]) == ["/constructed"])
+        #expect(Self.channels(files: [declarations + calls]) == ["/constructed"])
+    }
 }

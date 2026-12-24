@@ -108,6 +108,10 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     var typeConditionality: [String: [Bool]] = [:]
     /// 타입 사슬 → 주 선언마다 적힌 접근 수준과 파일. 익스텐션으로만 본 타입은 없다.
     var typeAccess: [String: Set<HTTPTypeAccess>] = [:]
+    /// 익스텐션에 적힌 타입 사슬 → 그 익스텐션이 있는 파일들. 익스텐션이 확장하는 타입은 그 파일에서 보이는 이름으로
+    /// 정해진다. `private class Network: Actual {}` 의 `extension Network.Provider` 는 다른 파일에서도
+    /// `Actual.Provider` 의 익스텐션이다.
+    var extensionPaths: [String: Set<String>] = [:]
     /// `declarations(source:path:)` 로 표면을 만든 파일 경로. 스캔은 여기 있는 파일의 선언을 다시 합치지 않는다.
     /// 경로 없이 만든 표면은 위치로 파일을 가를 수 없어 기록하지 않는다.
     var sourcePaths: Set<String> = []
@@ -141,6 +145,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         }
         typeSites.merge(other.typeSites) { $0.start <= $1.start ? $0 : $1 }
         typeAccess.merge(other.typeAccess) { $0.union($1) }
+        extensionPaths.merge(other.extensionPaths) { $0.union($1) }
         typeStarts.merge(other.typeStarts) { $0.union($1) }
         memberTypes.merge(other.memberTypes) { $0.union($1) }
         memberKinds.merge(other.memberKinds) { $0.union($1) }
@@ -291,8 +296,9 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         }
         let viewer = chain.joined(separator: ".")
         return owners.contains { owner in
-            // 같은 타입을 다른 경로로 확장한 익스텐션(`extension Network.Provider`)이 선언한 함수도 그 타입의 것이다.
-            let declaring = owner.isEmpty ? [owner] : spellings(of: owner, path: path) + supertypes(of: owner).chains
+            // 같은 타입을 다른 경로로 확장한 익스텐션(`extension Network.Provider`)이 선언하거나 거기서 채택한
+            // 프로토콜이 준 함수도 그 타입의 것이다. 상위 타입 조회가 그 사슬들을 함께 준다.
+            let declaring = owner.isEmpty ? [owner] : [owner] + supertypes(of: owner).chains
             return declaring.contains { declaring in
                 functionCandidates(named: name, in: declaring).contains { candidate in
                     let traits = candidate.signature.traits
@@ -686,7 +692,9 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             genericTypeNames.reduce(into: Set<String>()) { $0.formUnion($1) }, to: chain
         )
         surface.addSupertypes(inheritance, to: chain, isExtension: isExtension, path: recorder.path)
-        if !isExtension {
+        if isExtension {
+            surface.extensionPaths[chain.joined(separator: "."), default: []].insert(recorder.path)
+        } else {
             let modifiers = node.asProtocol(WithModifiersSyntax.self)?.modifiers ?? []
             surface.typeAccess[chain.joined(separator: "."), default: []].insert(
                 HTTPTypeAccess(access: .readable(modifiers, of: node), path: recorder.path)

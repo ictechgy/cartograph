@@ -12,9 +12,12 @@ struct HTTPWrittenSupertype: Hashable, Sendable {
 
 /// 타입이 상속하거나 준수하는 것 중 스캔한 소스에서 보이는 것.
 struct HTTPSupertypes {
-    /// 상위 타입일 수 있는 프로젝트의 타입 사슬들. 상속 절이 경로를 적었고(`Network.Provider`) 그 경로를 선언한
-    /// 자리에서 풀었으면 그 타입과, 같은 타입을 다른 경로로 확장한 익스텐션의 사슬이다. 그 밖에는 이름이 같은 것을
-    /// 모두 담으므로 실제보다 많을 수 있다.
+    /// 그 타입의 멤버가 기록됐을 수 있는 프로젝트의 타입 사슬들. 물은 사슬은 빠진다.
+    ///
+    /// 상위 타입의 사슬과, 그 타입과 상위 타입을 다른 경로로 확장한 익스텐션의 사슬이다. `class Network: Actual {}`
+    /// 의 `extension Network.Provider` 가 적은 멤버와 준수는 `Network.Provider` 사슬에 기록되므로
+    /// `Actual.Provider` 를 물으면 그 사슬도 든다. 상속 절이 경로를 적었고(`Network.Provider`) 그 경로를 선언한
+    /// 자리에서 풀었으면 그 타입 하나다. 그 밖에는 이름이 같은 것을 모두 담으므로 실제보다 많을 수 있다.
     var chains: [String] = []
     /// 상위 타입을 모두 봤는지. 소스 밖의 타입이 있으면 거기서 온 메서드를 모른다.
     var isComplete = true
@@ -28,14 +31,44 @@ struct HTTPSupertypes {
 /// 상속 절의 경로(`Network.Provider`)를 풀려면 감싸는 타입들의 상위 타입이 필요하고, 그 타입들의 상속 절도 같다.
 /// 끝난 결과를 다시 쓰지 않으면 중첩이 한 단계 깊어질 때마다 같은 타입을 두 배로 다시 계산한다.
 final class HTTPSupertypeLookup {
-    /// 지금 상위 타입을 찾고 있는 사슬들. 다시 만나면 `A: B.X` 와 `B: A.Y` 처럼 서로를 알아야 풀리는 경로다.
-    fileprivate var resolving: Set<String> = []
-    /// 끝까지 찾은 사슬의 결과. 순환에 걸려 덜 찾은 결과는 넣지 않는다.
-    fileprivate var finished: [String: HTTPSupertypes] = [:]
+    /// 조회가 거치는 단계. 서로를 부른다.
+    fileprivate enum Step: Hashable {
+        /// 타입의 상위 타입.
+        case supertypes(String)
+        /// 타입을 가리키는 사슬들.
+        case spellings(String)
+        /// 익스텐션에 적힌 사슬이 확장하는 타입.
+        case extended(String)
+    }
+
+    /// 지금 풀고 있는 단계들. 다시 만나면 `A: B.X` 와 `B: A.Y` 처럼 서로를 알아야 풀리는 것이다.
+    private var active: Set<Step> = []
+    /// 끝까지 푼 결과. 순환에 걸려 덜 푼 결과는 넣지 않는다.
+    fileprivate var supertypes: [String: HTTPSupertypes] = [:]
+    fileprivate var spellings: [String: [String]] = [:]
+    fileprivate var extended: [String: Set<String>] = [:]
     /// 순환에 걸린 횟수.
-    fileprivate var cycles = 0
+    private var cycles = 0
     /// 상위 타입을 실제로 계산한 횟수. 타입마다 한 번을 넘지 않아야 한다.
     fileprivate(set) var computations = 0
+
+    /// 단계 하나를 푼다. 끝난 것은 다시 풀지 않고, 풀고 있는 것을 다시 만나면 `cyclic` 을 답으로 준다.
+    fileprivate func resolve<Value>(
+        _ step: Step, key: String, cached: ReferenceWritableKeyPath<HTTPSupertypeLookup, [String: Value]>,
+        cyclic: Value, _ compute: () -> Value
+    ) -> Value {
+        if let value = self[keyPath: cached][key] { return value }
+        guard active.insert(step).inserted else {
+            cycles += 1
+            return cyclic
+        }
+        defer { active.remove(step) }
+        let before = cycles
+        let value = compute()
+        // 순환에 걸린 조회는 덜 푼 것이다. 다른 자리에서 다시 풀면 답이 다를 수 있다.
+        if cycles == before { self[keyPath: cached][key] = value }
+        return value
+    }
 }
 
 extension HTTPDeclarationSurface {
@@ -90,18 +123,21 @@ extension HTTPDeclarationSurface {
     /// - Parameter lookup: 이 조회가 이어 쓰는 상태. 끝난 사슬은 다시 계산하지 않고, 찾는 중인 사슬을 다시 만나면
     ///   풀지 못한다고 한다.
     func supertypes(of chain: String, in lookup: HTTPSupertypeLookup) -> HTTPSupertypes {
-        if let finished = lookup.finished[chain] { return finished }
+        // 익스텐션에 적힌 사슬을 물어도 그 타입의 주 선언에서 시작한다. 상속 절은 사슬마다 따로 기록된다.
+        let own = spellings(of: chain, in: lookup)
+        var result = lookup.resolve(
+            .supertypes(own[0]), key: own[0], cached: \.supertypes, cyclic: HTTPSupertypes(isComplete: false)
+        ) { inherited(by: own, in: lookup) }
+        result.chains = (own.filter { $0 != chain } + result.chains).sorted()
+        return result
+    }
+
+    /// 타입 하나를 가리키는 사슬들의 상속 절을 모두 따라간 것. 그 사슬들은 결과에 없다.
+    private func inherited(by own: [String], in lookup: HTTPSupertypeLookup) -> HTTPSupertypes {
         var result = HTTPSupertypes()
-        guard lookup.resolving.insert(chain).inserted else {
-            lookup.cycles += 1
-            result.isComplete = false
-            return result
-        }
-        defer { lookup.resolving.remove(chain) }
-        let cycles = lookup.cycles
         lookup.computations += 1
-        var visited: Set<String> = [chain]
-        var pending = [chain]
+        var visited = Set(own)
+        var pending = own
         while let next = pending.popLast() {
             if chainsWithUnreadableSupertypes.contains(next) { result.isComplete = false }
             for written in supertypeNames[next, default: []] {
@@ -129,9 +165,6 @@ extension HTTPDeclarationSurface {
                 }
             }
         }
-        result.chains.sort()
-        // 순환에 걸린 조회는 덜 찾은 것이다. 다른 자리에서 다시 찾으면 답이 다를 수 있다.
-        if lookup.cycles == cycles { lookup.finished[chain] = result }
         return result
     }
 
@@ -160,37 +193,42 @@ extension HTTPDeclarationSurface {
         if case .undeclared = root { return .named }
         let found = nestedType(following: components.dropFirst(), in: root, from: written.scope, path: written.path, in: lookup)
         guard case let .declared(key) = found else { return .unproven }
-        return .exact(extensionChains(of: key, path: written.path, in: lookup).union([key]))
-    }
-
-    /// 같은 타입을 다른 경로로 확장한 익스텐션의 사슬들.
-    ///
-    /// `class Network: Actual {}` 의 `extension Network.Provider {}` 는 `Actual.Provider` 를 확장한다. 거기 적은
-    /// 멤버는 `Network.Provider` 사슬에 기록되므로 주 선언과 함께 봐야 한다.
-    private func extensionChains(of key: String, path: String, in lookup: HTTPSupertypeLookup) -> Set<String> {
-        guard let name = key.split(separator: ".").last.map(String.init) else { return [] }
-        return typeChainsByLastName[name, default: []].filter { chain in
-            guard chain != key, typeAccess[chain, default: []].isEmpty else { return false }
-            let components = chain.split(separator: ".").map(String.init)
-            if case .declared(key) = qualifiedOwner(components, from: [], path: path, in: lookup) { return true }
-            return false
-        }
+        return .exact(Set(spellings(of: key, in: lookup)))
     }
 
     /// 타입 하나를 가리키는 사슬 모두. 주 선언의 사슬이 먼저고 그 타입을 다른 경로로 확장한 익스텐션의 사슬이 뒤따른다.
     ///
-    /// 멤버는 적힌 사슬에 기록된다. `extension Network.Provider` 의 멤버를 `Actual.Provider` 에서 찾으려면, 또 그
-    /// 반대로 찾으려면 두 사슬을 모두 봐야 한다.
-    ///
-    /// - Parameter path: 그 타입을 쓰는 파일.
-    func spellings(of chain: String, path: String) -> [String] {
-        let lookup = HTTPSupertypeLookup()
-        var primary = chain
-        if typeAccess[chain, default: []].isEmpty {
-            let components = chain.split(separator: ".").map(String.init)
-            if case let .declared(key) = qualifiedOwner(components, from: [], path: path, in: lookup) { primary = key }
+    /// 멤버와 상속 절은 적힌 사슬에 기록된다. `class Network: Actual {}` 의 `extension Network.Provider` 가 적은 것을
+    /// `Actual.Provider` 에서 찾으려면, 또 그 반대로 찾으려면 두 사슬을 모두 봐야 한다. 익스텐션에 적힌 사슬을 물어도
+    /// 답은 같다. 익스텐션이 무엇을 확장하는지는 그 익스텐션이 있는 파일이 정하므로 묻는 자리와 무관하다.
+    func spellings(of chain: String, in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()) -> [String] {
+        lookup.resolve(.spellings(chain), key: chain, cached: \.spellings, cyclic: [chain]) {
+            var primary = chain
+            let extended = extendedTypes(by: chain, in: lookup)
+            // 파일마다 다른 타입을 확장한 사슬은 어느 하나의 것이 아니다.
+            if extended.count == 1, let key = extended.first { primary = key }
+            guard let name = primary.split(separator: ".").last.map(String.init) else { return [chain] }
+            let extensions = typeChainsByLastName[name, default: []].filter {
+                $0 != primary && extendedTypes(by: $0, in: lookup).contains(primary)
+            }
+            return [primary] + extensions.sorted()
         }
-        return [primary] + extensionChains(of: primary, path: path, in: lookup).sorted()
+    }
+
+    /// 익스텐션으로만 본 사슬이 확장하는 타입들. 주 선언이 그 사슬에 있거나 소스에서 찾지 못하면 비어 있다.
+    ///
+    /// 익스텐션이 있는 파일마다 그 파일에서 보이는 이름으로 푼다. `private class Network: Actual {}` 와 같은 파일의
+    /// `extension Network.Provider` 는 `Actual.Provider` 를 확장한다. 그 익스텐션의 멤버를 다른 파일에서 쓸 수
+    /// 있는지는 멤버의 접근 수준이 따로 말한다.
+    private func extendedTypes(by chain: String, in lookup: HTTPSupertypeLookup) -> Set<String> {
+        guard typeAccess[chain, default: []].isEmpty, let paths = extensionPaths[chain] else { return [] }
+        return lookup.resolve(.extended(chain), key: chain, cached: \.extended, cyclic: []) {
+            let components = chain.split(separator: ".").map(String.init)
+            return paths.reduce(into: Set<String>()) { result, path in
+                guard case let .declared(key) = qualifiedOwner(components, from: [], path: path, in: lookup) else { return }
+                if key != chain { result.insert(key) }
+            }
+        }
     }
 
     // MARK: 한정자
@@ -252,39 +290,47 @@ extension HTTPDeclarationSurface {
     /// 건너뛴다. 다른 파일의 `struct Screen { private struct Env {} }` 는 `extension Screen` 의 `Env` 가 아니고,
     /// 그 이름은 바깥의 `Env` 를 가리킨다. 보이는지 모르면 무엇을 가리키는지도 모른다.
     ///
-    /// 주 선언을 찾는다. 타입이 직접 중첩한 것이 먼저고, 다음이 상위 타입에 중첩한 것이다. 상위 타입에서 찾은 것은
-    /// 하나로 정해질 때만 믿는다. 상위 타입이 어느 타입인지 모르거나 서로 다른 상위 타입이 그 이름을 중첩했으면
-    /// 어느 것인지 모른다. 익스텐션으로만 본 이름(`extension Network.Provider {}`)은 주 선언을 가리지 않는다. 주 선언을
+    /// 주 선언을 찾는다. 타입이 직접 중첩한 것이 먼저고, 다음이 상위 타입에 중첩한 것이다. 직접 중첩한 것은 그 타입을
+    /// 다른 경로로 확장한 익스텐션 안의 선언도 든다. `extension Network.Provider { class Env {} }` 의 `Env` 는
+    /// `Actual.Provider.Env` 로 적어도 `Network.Provider.Env` 에 기록돼 있다. 상위 타입에서 찾은 것은 하나로 정해질
+    /// 때만 믿는다. 상위 타입이 어느 타입인지 모르거나 서로 다른 상위 타입이 그 이름을 중첩했으면 어느 것인지
+    /// 모른다. 익스텐션으로만 본 이름(`extension Network.Provider {}`)은 주 선언을 가리지 않는다. 주 선언을
     /// 어디서도 찾지 못했을 때만 그 이름이 답이다. 소스 밖의 타입을 확장한 것이다.
     private func nestedType(
         named name: String, in scope: String, from viewer: String, path: String, in lookup: HTTPSupertypeLookup
     ) -> QualifiedOwner {
-        /// 그 타입 안에 주 선언이 있는 것. 없거나 볼 수 없으면 `.undeclared` 다.
-        func primary(in holder: String) -> QualifiedOwner {
-            let key = holder.isEmpty ? name : holder + "." + name
-            if !typeAliases[key, default: []].isEmpty { return .unknown }
-            let visibility = typeAccess[key, default: []].map {
-                Self.isVisible($0.access, declaredIn: holder, path: $0.path, from: viewer, path: path)
+        func key(in holder: String) -> String { holder.isEmpty ? name : holder + "." + name }
+        /// 그 타입들 안에 주 선언이 있는 것. 없거나 볼 수 없으면 `.undeclared`, 여럿이면 `.unknown` 이다.
+        func primary(in holders: [String]) -> QualifiedOwner {
+            var found: Set<String> = []
+            for holder in holders {
+                let key = key(in: holder)
+                if !typeAliases[key, default: []].isEmpty { return .unknown }
+                let visibility = typeAccess[key, default: []].map {
+                    Self.isVisible($0.access, declaredIn: holder, path: $0.path, from: viewer, path: path)
+                }
+                if visibility.contains(true) {
+                    found.insert(key)
+                } else if visibility.contains(nil) {
+                    return .unknown
+                }
             }
-            if visibility.contains(true) { return .declared(key) }
-            return visibility.contains(nil) ? .unknown : .undeclared
+            guard let first = found.first else { return .undeclared }
+            return found.count == 1 ? .declared(first) : .unknown
         }
-        let direct = primary(in: scope)
+        let own = scope.isEmpty ? [scope] : spellings(of: scope, in: lookup)
+        let direct = primary(in: own)
         guard case .undeclared = direct else { return direct }
-        let key = scope.isEmpty ? name : scope + "." + name
-        let isExtended = typeChains.contains(key) && typeAccess[key, default: []].isEmpty
-        let extended: QualifiedOwner = isExtended ? .declared(key) : .undeclared
+        let extensionOnly = ([scope] + own).map(key(in:)).first {
+            typeChains.contains($0) && typeAccess[$0, default: []].isEmpty
+        }
+        let extended = extensionOnly.map(QualifiedOwner.declared) ?? .undeclared
         guard !scope.isEmpty else { return extended }
         let supertypes = supertypes(of: scope, in: lookup)
-        var inherited: Set<String> = []
-        for holder in supertypes.chains {
-            switch primary(in: holder) {
-            case let .declared(key): inherited.insert(key)
-            case .unknown: return .unknown
-            case .undeclared: continue
-            }
+        switch primary(in: supertypes.chains.filter { !own.contains($0) }) {
+        case .undeclared: return extended
+        case let .declared(found): return supertypes.hasAmbiguousName ? .unknown : .declared(found)
+        case .unknown: return .unknown
         }
-        guard let found = inherited.first else { return extended }
-        return inherited.count == 1 && !supertypes.hasAmbiguousName ? .declared(found) : .unknown
     }
 }

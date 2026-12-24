@@ -697,6 +697,81 @@ struct HTTPStoredPropertyTests {
         }
     }
 
+    @Test(
+        "익스텐션 안에서 선언한 중첩 타입은 그 타입을 어느 경로로 적어도 찾는다",
+        arguments: ["Network.Provider.Env", "Actual.Provider.Env"], [true, false]
+    )
+    func nestedTypeDeclaredInAnExtensionUnderAnotherPath(supertype: String, isSeparateFile: Bool) {
+        // `extension Network.Provider` 는 `Actual.Provider` 를 확장한다. 거기서 선언한 `Env` 의 주 선언은
+        // `Network.Provider.Env` 에 기록되고, `extension Actual.Provider.Env {}` 는 그 타입을 확장할 뿐이다.
+        let types = """
+            class Actual { class Provider {} }
+            class Network: Actual {}
+            extension Network.Provider {
+                class Env {
+                    var route: String
+                    var retries = 0
+                    init(_ value: String) { route = value }
+                }
+            }
+
+            """
+        let extended = "extension Actual.Provider.Env {}\n"
+        func scan(_ body: String) -> [RouteCallScanResult] {
+            let use = "final class Endpoint: \(supertype) {}\nfunc load() {\n\(body)\n}\n"
+            return Self.scan(files: isSeparateFile ? [use, extended, types] : [types + extended + use])
+        }
+        let construction = "let e = Endpoint(\"https://api.example.com/items\")"
+        let changed = scan(construction + "\ne.route = \"https://accounts.example.org/users\"")
+        #expect(changed.flatMap(Self.routes) == ["GET ?"])
+        #expect(changed.flatMap(\.calls).first?.fact.authority == nil)
+        #expect(changed.flatMap(Self.mutatedNames) == [["route"]])
+        for untouched in ["print(e.route)", "e.retries = 3"] {
+            let kept = scan(construction + "\n" + untouched)
+            #expect(kept.flatMap(Self.routes) == ["GET /items"], "\(untouched)")
+            #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com", "\(untouched)")
+        }
+    }
+
+    @Test(
+        "익스텐션이 무엇을 확장하는지는 그 익스텐션의 파일이 정한다. 다른 파일에서 볼 수 없는 이름을 거쳐도 같다",
+        arguments: ["private", "fileprivate", ""]
+    )
+    func extensionTargetIsResolvedInItsOwnFile(access: String) {
+        // `Network` 는 이 파일에서만 보이지만 `extension Network.Provider` 가 더한 이니셜라이저는
+        // `Actual.Provider` 의 것이라 다른 파일의 `Endpoint` 도 물려받는다.
+        let declarations = """
+            class Actual {
+                class Provider {
+                    var route: String
+                    var retries = 0
+                    init(_ input: String) { route = input }
+                }
+            }
+            \(access) class Network: Actual {}
+            extension Network.Provider {
+                convenience init(_ input: String, retries: Int) {
+                    self.init(input)
+                    self.retries = retries
+                }
+            }
+
+            """
+        let construction = "let e = Endpoint(\"https://api.example.com/items\", retries: 2)"
+        let uses = { (statement: String) in
+            "final class Endpoint: Actual.Provider {}\nfunc load() {\n\(construction)\n\(statement)\n}\n"
+        }
+        for files in [{ [declarations, $0] }, { [$0, declarations] }, { [declarations + $0] }] as [(String) -> [String]] {
+            let changed = Self.scan(files: files(uses("e.route = \"https://accounts.example.org/users\"")))
+            #expect(changed.flatMap(Self.routes) == ["GET ?"])
+            #expect(changed.flatMap(\.calls).first?.fact.authority == nil)
+            #expect(changed.flatMap(Self.mutatedNames) == [["route"]])
+            let kept = Self.scan(files: files(uses("print(e.route)")))
+            #expect(kept.flatMap(Self.routes) == ["GET /items"])
+            #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
+        }
+    }
+
     @Test("블록이 끝나면 거기서 선언한 지역 변수가 옮겨 받은 값도 끝난다")
     func localCopiesEndWithTheirBlock() {
         let surface = HTTPRouteCallScanner.declarations(source: """

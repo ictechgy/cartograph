@@ -82,8 +82,8 @@ extension HTTPDeclarationSurface {
         of delegation: HTTPInitializerDelegation, from candidate: HTTPCallableCandidate
     ) -> [HTTPViableSignature] {
         // 익스텐션에 적은 이니셜라이저(`extension Network.Provider`)는 그 익스텐션이 확장한 주 선언의 것이다.
-        let own = spellings(of: candidate.owner, path: candidate.signature.traits.path)
-        let inherited = supertypes(of: own[0]).chains.filter { !own.contains($0) }
+        let own = spellings(of: candidate.owner)
+        let inherited = supertypes(of: candidate.owner).chains.filter { !own.contains($0) }
         let owners = delegation.isSuper ? inherited : own + inherited
         return owners.flatMap(initializerCandidates)
             .compactMap { HTTPViableSignature($0, labels: delegation.labels, trailingClosures: delegation.trailingClosures) }
