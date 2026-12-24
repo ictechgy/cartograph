@@ -56,14 +56,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   types, the name may be inherited from a type the sources do not show: the receiver stays unproven,
   also when another supertype or a same-named class declares that property. A property the call cannot
   read does not hide the name: a superclass's `private` property, or a `fileprivate` one in another
-  file, is skipped and the unqualified name goes on to the next scope. `self.client` is looked up in the
+  file, is skipped and the unqualified name goes on to the next scope. A level written on the member
+  (`private extension Base { internal var client … }`) comes before the extension's default. `self.client` is looked up in the
   current type and its supertypes only: never in an outer type, never as a file-scope value. A protocol
   requirement is not a file-scope value. An uppercase call that the sources declare as a function
   (`Factory.APIClient()` with `static func APIClient()`) is not read as a constructor, in a property, a
   file-scope value or a local (`let client = Factory.APIClient()`). The qualifier is resolved from where
   the call stands, so `Other.Env.APIClient(_:)` does not turn `Env.APIClient()` into a function call;
   the function must accept the call's labels and argument count and be visible there, and one inherited
-  from a superclass (`final class Factory: Provider {}`) counts.
+  from a superclass (`final class Factory: Provider {}`) counts. A nested type the call cannot see
+  (`struct Screen { private struct Env {} }` in another file) is not the qualifier, the outer `Env` is;
+  each further name is also looked up among the types nested in a supertype, so `Factory.Env` finds
+  `Provider.Env`.
 - **Upgrade note:** `routes` no longer attaches a USR when the function or initializer indexed at the
   declaration's position has other argument labels (`load(id:)` in the index, `load(slug:)` or `load()` in
   the source). That index is older than the source, and the new request was attributed to the old method,
@@ -110,7 +114,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   to pick is ignored. Where the initializer it reaches does not show the property, the label it was
   passed under and the parameter's name are kept. A local the value is copied into (`let copy: Kind;
   copy = value; self.kind = copy`) is followed under its own name and is not itself a property; the
-  parameter's name is kept beside what such a copy proves. Initializers that call each other in a circle, or
+  parameter's name is kept beside what such a copy proves. A local is one only inside the scope that
+  declares it: a name bound by `if let`, `for … in` or `case let` ends with that body (`guard let` stays
+  for the statements after it), and a block's `let tmp` ends with the block, together with the value it
+  held. Initializers that call each other in a circle, or
   more than eight deep, make a change to any property count. `partition(by:)`, `popFirst()`,
   `replace(_:with:)`, `trimPrefix(_:)` and the `withUnsafeMutableBufferPointer` family count as in-place
   changes of a suffix array like `reverse()` did.
