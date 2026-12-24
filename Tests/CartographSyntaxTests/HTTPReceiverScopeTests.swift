@@ -1111,7 +1111,8 @@ struct HTTPReceiverScopeTests {
             #expect(surface.supertypes(of: chain).own.map(\.chain) == ["Actual.Provider", "Network.Provider"], "\(chain)")
             #expect(surface.supertypes(of: chain).chains.map(\.chain) == ["Service"], "\(chain)")
         }
-        #expect(surface.spellings(of: "Network.Provider").map(\.chain) == ["Actual.Provider", "Network.Provider"])
+        let written = HTTPDeclaredType("Network.Provider")
+        #expect(surface.spellings(of: written).map(\.chain) == ["Actual.Provider", "Network.Provider"])
     }
 
     @Test(
@@ -1251,12 +1252,15 @@ struct HTTPReceiverScopeTests {
         var surface = HTTPDeclarationSurface()
         surface.merge(HTTPRouteCallScanner.declarations(source: declarations, path: "/p/File0.swift"))
         surface.merge(HTTPRouteCallScanner.declarations(source: calls, path: "/p/File1.swift"))
-        #expect(surface.supertypes(of: "Network", from: "/p/File0.swift").chains.map(\.chain) == ["Actual"])
-        #expect(surface.supertypes(of: "Network", from: "/p/File1.swift").chains.map(\.chain) == ["Other"])
+        let first = surface.type("Network", seenFrom: "/p/File0.swift")
+        let second = surface.type("Network", seenFrom: "/p/File1.swift")
+        #expect(surface.supertypes(of: first).chains.map(\.chain) == ["Actual"])
+        #expect(surface.supertypes(of: second).chains.map(\.chain) == ["Other"])
         // 어느 파일에서 보는지 모르면 두 선언을 가르지 못한다.
         #expect(surface.supertypes(of: "Network").chains.map(\.chain) == ["Actual", "Other"])
-        #expect(surface.spellings(of: "Actual.Provider").map(\.chain) == ["Actual.Provider", "Network.Provider"])
-        #expect(surface.spellings(of: "Other.Provider").map(\.chain) == ["Other.Provider"])
+        let (actual, other) = (HTTPDeclaredType("Actual.Provider"), HTTPDeclaredType("Other.Provider"))
+        #expect(surface.spellings(of: actual).map(\.chain) == ["Actual.Provider", "Network.Provider"])
+        #expect(surface.spellings(of: other).map(\.chain) == ["Other.Provider"])
     }
 
     @Test("무엇을 확장하는지 풀지 못한 익스텐션의 함수도 그 이름의 타입이 가진 팩터리일 수 있다")
@@ -1361,10 +1365,11 @@ struct HTTPReceiverScopeTests {
             var surface = HTTPDeclarationSurface()
             surface.merge(HTTPRouteCallScanner.declarations(source: declarations, path: "/p/File0.swift"))
             surface.merge(HTTPRouteCallScanner.declarations(source: calls(adoption), path: "/p/File1.swift"))
-            #expect(surface.declaredType(writtenAs: "Network.Provider", at: "/p/File0.swift") == .declared("Actual.Provider"))
-            #expect(surface.declaredType(writtenAs: "Network.Provider", at: "/p/File1.swift") == .declared("Other.Provider"))
+            let (first, second) = (HTTPDeclaredType("Actual.Provider"), HTTPDeclaredType("Other.Provider"))
+            #expect(surface.declaredType(writtenAs: "Network.Provider", at: "/p/File0.swift") == .declared(first))
+            #expect(surface.declaredType(writtenAs: "Network.Provider", at: "/p/File1.swift") == .declared(second))
             for (type, own, other) in [("Actual.Provider", 0, 1), ("Other.Provider", 1, 0)] {
-                let spellings = surface.spellings(of: type)
+                let spellings = surface.spellings(of: HTTPDeclaredType(type))
                 #expect(spellings.map(\.chain) == [type, "Network.Provider"], "\(type)")
                 guard let extended = spellings.last else { continue }
                 #expect(surface.holds(extended, recordedAt: "/p/File\(own).swift"), "\(type)")
@@ -1444,11 +1449,15 @@ struct HTTPReceiverScopeTests {
         var surface = HTTPDeclarationSurface()
         surface.merge(HTTPRouteCallScanner.declarations(source: declarations, path: "/p/File0.swift"))
         surface.merge(HTTPRouteCallScanner.declarations(source: calls, path: "/p/File1.swift"))
-        #expect(surface.declaredType(writtenAs: "Network.Provider", at: "/p/File0.swift") == .declared("Actual.Provider"))
-        #expect(surface.declaredType(writtenAs: "Network.Provider", at: "/p/File1.swift") == .declared("Network.Provider"))
-        #expect(surface.spellings(of: "Actual.Provider").map(\.chain) == ["Actual.Provider", "Network.Provider"])
+        let extended = HTTPDeclaredType("Actual.Provider")
+        #expect(surface.declaredType(writtenAs: "Network.Provider", at: "/p/File0.swift") == .declared(extended))
+        // 이 파일의 주 선언은 이 파일의 것으로 기억한다.
+        let scoped = surface.type("Network.Provider", seenFrom: "/p/File1.swift")
+        #expect(scoped.path == "/p/File1.swift")
+        #expect(surface.declaredType(writtenAs: "Network.Provider", at: "/p/File1.swift") == .declared(scoped))
+        #expect(surface.spellings(of: extended).map(\.chain) == ["Actual.Provider", "Network.Provider"])
         // 주 선언의 사슬에 기록됐어도 다른 파일의 익스텐션이 적은 것은 그 타입의 것이 아니다.
-        let own = surface.spellings(of: "Network.Provider")
+        let own = surface.spellings(of: HTTPDeclaredType("Network.Provider"))
         #expect(own.map(\.chain) == ["Network.Provider"])
         #expect(own.first.map { surface.holds($0, recordedAt: "/p/File1.swift") } == true)
         #expect(own.first.map { surface.holds($0, recordedAt: "/p/File0.swift") } == false)
@@ -1559,5 +1568,74 @@ struct HTTPReceiverScopeTests {
             """
         #expect(Self.channels(files: [declarations, calls]) == ["/own"])
         #expect(Self.channels(files: [calls, declarations]) == ["/own"])
+    }
+
+    @Test(
+        "익스텐션에 중첩한 타입의 팩터리는 부르는 파일이 바깥 이름을 따로 선언해도 그 타입의 것이다",
+        arguments: ["private", "fileprivate"], ["", ": Actual"]
+    )
+    func factoryOfATypeNestedInAnExtensionComesFromItsFile(access: String, inheritance: String) {
+        let declarations = """
+            struct APIClient { func send(_ path: String) {} }
+            struct LocalBus { func send(_ topic: String) {} }
+            class Actual { class Provider {} }
+            \(access) class Network: Actual {}
+            extension Network.Provider {
+                struct Env { static func APIClient() -> LocalBus { LocalBus() } }
+            }
+
+            """
+        // 이 파일의 `Network` 는 다른 타입이다. `Actual.Provider.Env` 는 앞 파일의 익스텐션이 선언했고, 그 멤버를
+        // 이 파일의 `Network` 에 적은 것에서 찾으면 팩터리를 놓친다.
+        let calls = """
+            \(access) class Network\(inheritance) {}
+            func load() {
+                let made = Actual.Provider.Env.APIClient()
+                made.send("/factory")
+                let constructed = APIClient()
+                constructed.send("/constructed")
+            }
+
+            """
+        #expect(Self.channels(files: [declarations, calls]) == ["/constructed"])
+        #expect(Self.channels(files: [calls, declarations]) == ["/constructed"])
+    }
+
+    @Test("두 파일이 같은 표기로 다른 타입에 중첩한 타입은 경로로 적어도 저마다의 멤버를 본다", arguments: ["private", "fileprivate"])
+    func pathToATypeNestedInAnExtensionSelectsItsFile(access: String) {
+        // 두 `Env` 는 `Network.Provider.Env` 로 함께 기록되지만 `Actual.Provider.Env` 와 `Other.Provider.Env` 다.
+        let bus = """
+            struct LocalBus { func send(_ topic: String) {} }
+            class Actual { class Provider {} }
+            \(access) class Network: Actual {}
+            extension Network.Provider {
+                struct Env {
+                    var client: LocalBus { LocalBus() }
+                    static func APIClient() -> LocalBus { LocalBus() }
+                }
+            }
+
+            """
+        let api = """
+            struct APIClient { func send(_ path: String) {} }
+            class Other { class Provider {} }
+            \(access) class Network: Other {}
+            extension Network.Provider {
+                struct Env { var client: APIClient { APIClient() } }
+            }
+            extension Actual.Provider.Env {
+                func load() { client.send("/bus") }
+            }
+            extension Other.Provider.Env {
+                func load() { client.send("/api") }
+            }
+            func load() {
+                let bus = Actual.Provider.Env.APIClient()
+                bus.send("/bus/factory")
+            }
+
+            """
+        #expect(Self.channels(files: [bus, api]) == ["/api"])
+        #expect(Self.channels(files: [api, bus]) == ["/api"])
     }
 }

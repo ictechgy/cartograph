@@ -120,7 +120,8 @@ extension HTTPDeclarationSurface {
         let owners = chains(matching: declaration)
         let lookup = HTTPSupertypeLookup()
         // 이름으로 고른 사슬은 파일마다 다른 타입일 수 있다. 가리킬 수 있는 타입마다 물려받은 것을 모은다.
-        let types = Set(owners.flatMap { declaredTypes(writtenAs: $0, in: lookup) }).union(owners).sorted()
+        let types = Set(owners.flatMap { declaredTypes(writtenAs: $0, in: lookup) })
+            .union(owners.map { HTTPDeclaredType($0) }).sorted()
         let inherited = records(of: types.flatMap { supertypes(of: $0, in: lookup).memberChains })
             .filter { !owners.contains($0.chain) }
         let all = ownCandidates(of: declaration) + inherited.flatMap { candidates(of: declaration, in: $0) }

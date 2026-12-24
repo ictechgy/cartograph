@@ -94,7 +94,7 @@ extension HTTPDeclarationSurface {
         let path = candidate.signature.traits.path
         let lookup = HTTPSupertypeLookup()
         guard case let .declared(owner) = declaredType(writtenAs: candidate.owner, at: path, in: lookup) else { return nil }
-        let supertypes = supertypes(of: owner, from: path, in: lookup)
+        let supertypes = supertypes(of: owner, in: lookup)
         let owners = records(of: delegation.isSuper ? supertypes.chains : supertypes.memberChains)
         return owners.flatMap { initializerCandidates(in: $0) }
             .compactMap { HTTPViableSignature($0, labels: delegation.labels, trailingClosures: delegation.trailingClosures) }

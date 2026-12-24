@@ -92,8 +92,9 @@ struct HTTPRouteScanCostTests {
         // 중첩한 타입마다 한 번이다. 물려받은 중첩 타입을 찾느라 `Network` 한 번과, 다시 만난 물음에 기댄 `Proxy` 를
         // 한 번 더 계산할 수 있다.
         #expect(lookup.computations <= depth + (inheritsNestedTypes ? 3 : 0))
-        #expect(surface.spellings(of: "Network").map(\.chain) == ["Network"])
-        #expect(surface.spellings(of: "Proxy.Network").map(\.chain) == ["\(owner).Backend.Network", "Proxy.Network"])
+        #expect(surface.spellings(of: HTTPDeclaredType("Network")).map(\.chain) == ["Network"])
+        let proxy = HTTPDeclaredType("Proxy.Network")
+        #expect(surface.spellings(of: proxy).map(\.chain) == ["\(owner).Backend.Network", "Proxy.Network"])
     }
 
     @Test("래퍼와 이름이 다른 호출은 시그니처 후보를 찾지 않는다")

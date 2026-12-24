@@ -102,7 +102,7 @@ enum HTTPImplicitInitializer {
     /// 인자 없는 `init()` 하나.
     case noArgument
     /// 상위 클래스의 이니셜라이저를 물려받는다.
-    case inherited(from: String)
+    case inherited(from: HTTPDeclaredType)
     /// 주 선언이 여럿이거나 상위 클래스를 소스에서 찾지 못했다.
     case unknown
 }
@@ -137,24 +137,22 @@ extension HTTPDeclarationSurface {
     /// `Base` 가 받는 호출을 받는다.
     ///
     /// - Parameters:
-    ///   - type: 주 선언의 사슬.
+    ///   - type: 주 선언. 그 타입과 상위 클래스의 이니셜라이저는 저마다 선언이 있는 파일의 것을 본다.
     ///   - viewer: 호출을 감싸는 사슬. `path` 파일에 적힌 것이다.
     func constructs(
-        _ type: String, labels: [String?], trailingClosures: Int, from viewer: String, path: String,
+        _ type: HTTPDeclaredType, labels: [String?], trailingClosures: Int, from viewer: String, path: String,
         in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()
     ) -> Bool? {
         var current = type
-        // 물은 타입은 부르는 파일에서 본 것이고, 상위 클래스는 어느 파일의 선언인지 가리지 않는다.
-        var spellings = ownSpellings(of: type, from: path, in: lookup)
         for _ in 0..<Self.maximumInheritanceDepth {
-            let isDeclared = records(of: spellings).contains { record in
+            let isDeclared = records(of: spellings(of: current, in: lookup)).contains { record in
                 accepts(
                     initializerCandidates(in: record), declaredIn: record.chain, labels: labels,
                     trailingClosures: trailingClosures, from: viewer, path: path, in: lookup
                 )
             }
             if isDeclared { return true }
-            switch implicitInitializer(of: current) {
+            switch implicitInitializer(of: current.chain) {
             case .none: return false
             case .unknown: return nil
             case .noArgument: return labels.isEmpty && trailingClosures == 0
@@ -163,11 +161,11 @@ extension HTTPDeclarationSurface {
                 // 인자 없는 호출은 `internal` 인 기본 이니셜라이저가 받는다.
                 guard accepts, !labels.isEmpty, memberwise.access < .internalAccess else { return accepts }
                 return isVisible(
-                    memberwise.access, declaredIn: current, path: memberwise.path, from: viewer, path: path, in: lookup
+                    memberwise.access, declaredIn: current.chain, path: memberwise.path, from: viewer, path: path,
+                    in: lookup
                 )
             case let .inherited(superclass):
                 current = superclass
-                spellings = self.spellings(of: superclass, in: lookup)
             }
         }
         return nil

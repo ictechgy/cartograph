@@ -15,7 +15,9 @@ struct HTTPImplicitInitializerTests {
         path: String = "/p/Use.swift"
     ) -> Bool? {
         HTTPRouteCallScanner.declarations(source: source, path: "/p/Types.swift")
-            .constructs("Target", labels: labels, trailingClosures: trailingClosures, from: viewer, path: path)
+            .constructs(
+                HTTPDeclaredType("Target"), labels: labels, trailingClosures: trailingClosures, from: viewer, path: path
+            )
     }
 
     @Test(

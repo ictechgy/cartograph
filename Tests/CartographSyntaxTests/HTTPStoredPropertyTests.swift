@@ -932,6 +932,63 @@ struct HTTPStoredPropertyTests {
         }
     }
 
+    @Test(
+        "익스텐션에 중첩한 상위 클래스의 이니셜라이저는 다른 파일이 바깥 이름을 따로 선언해도 그 클래스의 것이다",
+        arguments: ["private", "fileprivate"], [
+            // 바깥 이름만 따로 선언했다.
+            "ACCESS class Network {}\n",
+            // 같은 표기로 다른 타입에 중첩한 클래스. 그 이니셜라이저는 경로를 `backup` 에 담는다.
+            "class Other { class Provider {} }\nACCESS class Network: Other {}\nextension Network.Provider {\n"
+                + "    class Env {\n        var route = \"\"\n        var backup: String\n"
+                + "        init(_ input: String) { backup = input }\n    }\n}\n",
+        ]
+    )
+    func initializerOfASuperclassNestedInAnExtensionComesFromItsFile(access: String, other: String) {
+        // `Endpoint` 의 상위 클래스 `Actual.Provider.Env` 는 앞 파일의 익스텐션이 선언했다. 상속 절이 있는 파일의
+        // `Network` 로 다시 풀면 그 이니셜라이저를 놓치거나 다른 타입의 것을 읽는다.
+        let initializers = [
+            "init(_ input: String) { route = input }",
+            "init(text: String) { route = text }\n        convenience init(_ input: String) { self.init(text: input) }",
+        ]
+        for initializer in initializers {
+            let declarations = """
+                class Actual { class Provider {} }
+                \(access) class Network: Actual {}
+                extension Network.Provider {
+                    class Env {
+                        var route: String
+                        var backup = ""
+                        var retries = 0
+                        \(initializer)
+                    }
+                }
+
+                """
+            let uses = { (statement: String) in
+                """
+                \(other.replacingOccurrences(of: "ACCESS", with: access))
+                final class Endpoint: Actual.Provider.Env {}
+                func load() {
+                    let e = Endpoint("https://api.example.com/items")
+                    \(statement)
+                }
+
+                """
+            }
+            for files in [{ [declarations, $0] }, { [$0, declarations] }] as [(String) -> [String]] {
+                let changed = Self.scan(files: files(uses("e.route = \"https://accounts.example.org/users\"")))
+                #expect(changed.flatMap(Self.routes) == ["GET ?"], "\(initializer)")
+                #expect(changed.flatMap(\.calls).first?.fact.authority == nil, "\(initializer)")
+                #expect(changed.flatMap(Self.mutatedNames) == [["route"]], "\(initializer)")
+                for statement in ["print(e.route)", "e.retries = 3", "e.backup = \"https://accounts.example.org\""] {
+                    let kept = Self.scan(files: files(uses(statement)))
+                    #expect(kept.flatMap(Self.routes) == ["GET /items"], "\(initializer) \(statement)")
+                    #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com", "\(statement)")
+                }
+            }
+        }
+    }
+
     @Test("위임하는 이니셜라이저가 어느 타입의 것인지 풀지 못하면 경로를 담은 속성을 정하지 않는다")
     func delegationFromAnUnresolvedOwnerIsIncomplete() {
         // 별칭은 따라가지 않는다. `Alias.Endpoint` 가 `Outer.Endpoint` 인지 모르면 `self.init(input)` 이 어디로

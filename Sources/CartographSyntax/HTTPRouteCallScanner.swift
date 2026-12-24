@@ -47,7 +47,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     }
 
     private enum KnownInheritedType {
-        case classType(String)
+        case classType(HTTPDeclaredType)
         case protocolType
         case other
         case unknown
@@ -239,9 +239,9 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
             let owner = enclosingType(writtenAs: types.prefix(depth).joined(separator: "."), at: path, in: lookup)
             // 직접 선언한 이름이다. 같은 타입을 다른 경로로 확장한 익스텐션(`extension Network.Provider`)이 적은 것도
             // 물려받은 것이 아니라 그 타입의 것이라, 상위 타입이나 프로토콜의 같은 이름보다 먼저다.
-            guard let direct = declared(in: ownSpellings(of: owner, from: path, in: lookup)) else { return .declared(nil) }
+            guard let direct = declared(in: spellings(of: owner, in: lookup)) else { return .declared(nil) }
             if !direct.isEmpty { return .declared(direct.count == 1 ? direct.first ?? nil : nil) }
-            let supertypes = supertypes(of: owner, from: path, in: lookup)
+            let supertypes = supertypes(of: owner, in: lookup)
             guard supertypes.isComplete, let inherited = declared(in: supertypes.chains) else { return .declared(nil) }
             if !inherited.isEmpty {
                 // 같은 이름의 타입이 여럿이면 어느 쪽을 물려받았는지 모른다.
@@ -280,7 +280,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         guard let name = call.callee.last else { return false }
         let qualifier = Array(call.callee.dropLast())
         let lookup = HTTPSupertypeLookup()
-        let owners: [String]
+        let owners: [HTTPDeclaredType]
         if qualifier.isEmpty {
             owners = (0...chain.count).map {
                 enclosingType(writtenAs: chain.prefix($0).joined(separator: "."), at: path, in: lookup)
@@ -304,8 +304,10 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
             // 같은 타입을 다른 경로로 확장한 익스텐션(`extension Network.Provider`)이 선언하거나 거기서 채택한
             // 프로토콜이 준 함수도 그 타입의 것이다. 무엇을 확장하는지 풀지 못한 익스텐션의 함수도 그럴 수 있다.
             // 같은 표기로 다른 타입을 확장한 다른 파일의 익스텐션이 적은 함수는 아니다.
-            let declaring = owner.isEmpty ? [HTTPTypeRecords(chain: owner) { _ in true }] : records(
-                of: supertypes(of: owner, from: path, in: lookup).memberChains + unresolvedExtensions(of: owner, in: lookup)
+            // 한정자가 가리킨 타입의 멤버는 그 선언이 있는 파일의 것이다. 부르는 파일이 그 바깥 이름을 따로
+            // 선언했어도 그 선언의 멤버로 바꿔 읽지 않는다.
+            let declaring = owner.chain.isEmpty ? [HTTPTypeRecords(chain: "") { _ in true }] : records(
+                of: supertypes(of: owner, in: lookup).memberChains + unresolvedExtensions(of: owner.chain, in: lookup)
             )
             let functions = declaring.filter { accepts(functionCandidates(named: name, in: $0), declaredIn: $0.chain) }
             guard !functions.isEmpty else { return false }
@@ -313,9 +315,9 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
             // `struct APIClient` 를 만들고, `extension Service { static func APIClient() }` 를 부르지 않는다. 타입이나
             // 상위 클래스가 직접 선언한 함수와 겹치면 어느 쪽인지 가리지 않는다. 그 타입을 이 호출로 만들 수 있는지
             // 모를 때도 가리지 않는다.
-            guard !owner.isEmpty, functions.allSatisfy({ protocolChains.contains($0.chain) }),
+            guard !owner.chain.isEmpty, functions.allSatisfy({ protocolChains.contains($0.chain) }),
                   case let .declared(type) = nestedType(named: name, in: owner, from: viewer, path: path, in: lookup),
-                  isConcreteType(type) else { return true }
+                  isConcreteType(type.chain) else { return true }
             let constructs = constructs(
                 type, labels: call.labels, trailingClosures: call.trailingClosures, from: viewer, path: path, in: lookup
             )
@@ -507,7 +509,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
                 return true
             case let .classType(superclass):
                 return !classHierarchyMaySupplyInitializer(
-                    superclass, suppliedLabels: suppliedLabels, visiting: [owner], depth: 0
+                    superclass.chain, suppliedLabels: suppliedLabels, visiting: [owner], depth: 0
                 )
             case .other, .unknown:
                 return false
@@ -534,7 +536,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
             return false
         case let .classType(superclass):
             return classHierarchyMaySupplyInitializer(
-                superclass, suppliedLabels: suppliedLabels,
+                superclass.chain, suppliedLabels: suppliedLabels,
                 visiting: visiting.union([owner]), depth: depth + 1
             )
         case .other, .unknown:
@@ -555,7 +557,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
             guard !isProtocol || kinds.isEmpty else { return .unknown }
             if isProtocol { return .protocolType }
             guard kinds.count == 1, let kind = kinds.first else { return .unknown }
-            return kind == .classType ? .classType(key) : .other
+            return kind == .classType ? .classType(HTTPDeclaredType(key)) : .other
         }
         return .unknown
     }
