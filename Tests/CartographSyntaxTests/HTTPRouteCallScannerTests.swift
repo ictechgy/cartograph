@@ -1304,6 +1304,10 @@ struct HTTPRouteCallScannerTests {
         let wrongInit = HTTPWrapperDeclaration(language: "swift", kind: .constructor, owner: "Endpoint", name: "make",
             methodArg: nil, pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root)
         #expect(!surface.declares(wrongInit))
+        // 상속한 메서드도 선언이 가리키는 심볼이다.
+        let inherited = HTTPRouteCallScanner.declarations(source: "class Base { func send() {} }\nclass Client: Base {}")
+        #expect(inherited.declares(Self.send))
+        #expect(!inherited.declares(wrongName))
         var merged = HTTPDeclarationSurface()
         merged.merge(surface)
         #expect(merged == surface)

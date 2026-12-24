@@ -91,7 +91,7 @@ extension HTTPRouteCallCollector {
         let labels = arguments.map(\.label)
         var reading = HTTPWrapperSuffixReading(expansion: .dynamic, unresolved: choice.unresolvedSuffixes)
         guard reading.unresolved.isEmpty else { return reading }
-        let signatures = surface.viableSignatures(of: declaration, labels: labels, trailingClosures: trailingClosures)
+        let signatures = surface.candidates(of: declaration).viable(labels, trailingClosures: trailingClosures)
         var segments: [HTTPWrapperSuffixComposer.Segment] = []
         for suffix in declaration.pathSuffix {
             switch suffix {
@@ -101,9 +101,7 @@ extension HTTPRouteCallCollector {
                 let read: [HTTPWrapperSuffixComposer.Segment]?
                 if let index = HTTPWrapperBinding.argumentIndex(for: binding, labels: labels) {
                     // 가변 매개변수에 값을 여러 개 넘긴 호출. 첫 값만 읽으면 나머지 조각이 빠진다.
-                    let isRepeated = signatures.contains { signature in
-                        signature.mapping.count { $0 == signature.mapping[index] } > 1
-                    }
+                    let isRepeated = labels.indices.contains { $0 != index && Self.isRepetition($0, of: index, labels, signatures) }
                     read = isRepeated ? nil : suppliedSuffix(arguments[index].expression, shape: shape, context: context)
                 } else {
                     let omitted = surface.omittedArgument(
@@ -126,6 +124,17 @@ extension HTTPRouteCallCollector {
         }
         if reading.unresolved.isEmpty, reading.undeclared.isEmpty { reading.expansion = .segments(segments) }
         return reading
+    }
+
+    /// 인자가 `first` 번째 인자와 같은 가변 매개변수에 들어가는지.
+    ///
+    /// 맞는 시그니처를 하나도 모르면 레이블로 본다. 레이블을 단 인자 바로 뒤에 레이블 없이 이어지는 값은 대개 그
+    /// 매개변수의 다음 값이다(`suffix: "a", "b"`).
+    private static func isRepetition(
+        _ index: Int, of first: Int, _ labels: [String?], _ signatures: [HTTPViableSignature]
+    ) -> Bool {
+        guard signatures.isEmpty else { return signatures.contains { $0.mapping[index] == $0.mapping[first] } }
+        return index > first && labels[first] != nil && labels[(first + 1)...index].allSatisfy { $0 == nil }
     }
 
     /// 호출이 생략한 인자가 경로에 붙이는 segment. 확정할 수 없으면 nil.
@@ -245,14 +254,13 @@ extension HTTPRouteCallCollector {
             .union(pathIndexes)
         guard declared.count < arguments.count else { return }
         let siblingIndexes = indexes(siblings(of: declaration).flatMap(\.suffixArguments).map(\.binding))
-        let signatures = surface.viableSignatures(
-            of: declaration, labels: labels, trailingClosures: HTTPSyntax.trailingClosureCount(node)
-        )
+        let candidates = surface.candidates(of: declaration)
+        let signatures = candidates.viable(labels, trailingClosures: HTTPSyntax.trailingClosureCount(node))
         for (index, argument) in arguments.enumerated() where !declared.contains(index) {
             // 경로가 가변 매개변수면 둘째 값부터는 레이블이 없다. 첫 값만 경로로 읽었으므로 나머지는 빠진 조각이다.
-            let continuesPath = signatures.contains { signature in
-                pathIndexes.contains { signature.mapping[$0] == signature.mapping[index] }
-            }
+            // 소유 타입이 소스에 없으면 선언 파일이 말한 대로 읽는다.
+            let continuesPath = candidates.coverage != .absent
+                && pathIndexes.contains { Self.isRepetition(index, of: $0, labels, signatures) }
             let parameters = Set(signatures.map { $0.signature.names[$0.mapping[index]] })
             let kinds = Set(signatures.map { $0.signature.kinds[$0.mapping[index]] })
             let kind = argumentKind(argument, signatureKinds: kinds, declaration: declaration)

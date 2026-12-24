@@ -9,15 +9,18 @@ struct HTTPSupertypes {
 }
 
 extension HTTPDeclarationSurface {
-    /// 요청 경로를 받는 메서드를 더하지 않는다고 아는 표준 라이브러리·Foundation·Combine 의 상위 타입.
+    /// 요청 경로를 받는 메서드도 이니셜라이저도 더하지 않는다고 아는 소스 밖의 타입.
     ///
-    /// `NSObject` 나 `Sendable` 까지 모르는 상위 타입으로 보면 흔한 클라이언트 타입의 기본값을 하나도 읽지 못한다.
-    /// 프로젝트가 이 이름을 확장해 더한 메서드는 `chains` 에 들어온다.
+    /// `NSObject` 나 `URLSessionDelegate` 까지 모르는 상위 타입으로 보면 흔한 클라이언트 타입의 기본값을 하나도 읽지
+    /// 못한다. 프로젝트가 이 이름을 확장해 더한 선언은 `chains` 에 들어온다.
     private static let inertSupertypes: Set<String> = [
         "Actor", "AnyObject", "BitwiseCopyable", "CaseIterable", "Codable", "CodingKey", "Comparable", "Copyable",
         "CustomDebugStringConvertible", "CustomStringConvertible", "Decodable", "Encodable", "Equatable", "Error",
         "Escapable", "Hashable", "Identifiable", "LocalizedError", "NSObject", "NSObjectProtocol", "ObservableObject",
-        "RawRepresentable", "Sendable",
+        "Observable", "RawRepresentable", "Sendable", "URLSession", "URLSessionDataDelegate", "URLSessionDelegate",
+        "URLSessionDownloadDelegate", "URLSessionTaskDelegate", "URLSessionWebSocketDelegate",
+        // Alamofire 와 Moya 가 엔드포인트 타입에 요구하는 프로토콜.
+        "TargetType", "URLConvertible", "URLRequestConvertible",
         // 열거형의 원시 타입.
         "Character", "Double", "Int", "String", "UInt",
     ]
@@ -36,6 +39,12 @@ extension HTTPDeclarationSurface {
                 chainsWithUnreadableSupertypes.insert(key)
             }
         }
+    }
+
+    /// 타입의 주 선언을 소스에서 봤거나, 못 봤어도 경로를 받는 멤버가 없다고 아는지.
+    func isKnownType(_ chain: String) -> Bool {
+        isConcreteType(chain) || protocolChains.contains(chain)
+            || chain.split(separator: ".").last.map { Self.inertSupertypes.contains(String($0)) } == true
     }
 
     /// 타입 사슬의 상위 타입을 끝까지 따라간 것.

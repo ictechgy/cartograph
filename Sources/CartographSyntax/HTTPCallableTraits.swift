@@ -1,0 +1,121 @@
+import CartographCore
+import SwiftSyntax
+
+/// 매개변수 말고 어느 호출이 그 선언을 부를 수 있는지 정하는 것들.
+///
+/// Swift 가 기본값을 쓰지 않는 오버로드를 고르는 것은 둘 다 부를 수 있을 때뿐이다. 접근 수준·결과 타입·가용성·제네릭
+/// 조건이 다르면 한쪽만 부를 수 있는 호출이 있어, 매개변수가 같아도 어느 쪽인지 모른다.
+struct HTTPCallableTraits: Hashable, Sendable {
+    enum Access: Int, Comparable, Sendable {
+        case privateAccess, filePrivate, internalAccess, package, publicAccess, open
+
+        static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+    }
+
+    let access: Access
+    /// 선언이 있는 파일. `private` 선언끼리는 같은 파일일 때만 견줄 수 있다. 모르면 빈 문자열이다.
+    let path: String
+    let isStatic: Bool
+    let isMutating: Bool
+    let isAsync: Bool
+    /// 함수의 결과 타입 표기나, 실패할 수 있는 이니셜라이저의 `?`·`!`.
+    let result: String
+    /// 제네릭 매개변수와 `where` 절. 감싸는 익스텐션의 `where` 절도 든다.
+    let generics: [String]
+    /// 부를 수 있는 곳을 좁히거나 우선순위를 바꿀 수 있는 속성(`@available`, `@_disfavoredOverload` 등).
+    let restrictions: Set<String>
+    /// 선언을 감싸는 `#if` 가지들의 위치.
+    let conditions: Set<Int>
+
+    /// 부를 수 있는 곳도 우선순위도 바꾸지 않는다고 아는 속성.
+    private static let harmlessAttributes: Set<String> = [
+        "IBAction", "MainActor", "Sendable", "discardableResult", "frozen", "inlinable", "inline", "nonobjc", "objc",
+        "objcMembers", "usableFromInline",
+    ]
+
+    init(_ node: FunctionDeclSyntax, path: String) {
+        self.init(
+            node, path: path, effects: node.signature.effectSpecifiers,
+            result: node.signature.returnClause.map { Self.text($0.type) } ?? "",
+            generics: [node.genericParameterClause.map(Self.text), node.genericWhereClause.map(Self.text)]
+        )
+    }
+
+    init(_ node: InitializerDeclSyntax, path: String) {
+        self.init(
+            node, path: path, effects: node.signature.effectSpecifiers,
+            result: node.optionalMark?.text ?? "",
+            generics: [node.genericParameterClause.map(Self.text), node.genericWhereClause.map(Self.text)]
+        )
+    }
+
+    private init(
+        _ node: some WithModifiersSyntax & WithAttributesSyntax, path: String,
+        effects: FunctionEffectSpecifiersSyntax?, result: String, generics: [String?]
+    ) {
+        let enclosing = Self.enclosingExtension(of: node)
+        let modifiers = Set(node.modifiers.map(\.name.text))
+        self.path = path
+        conditions = Self.conditions(around: node)
+        self.result = result
+        self.generics = (generics + [enclosing?.genericWhereClause.map(Self.text)]).map { $0 ?? "" }
+        isStatic = !modifiers.isDisjoint(with: ["static", "class"])
+        isMutating = modifiers.contains("mutating")
+        isAsync = effects?.asyncSpecifier != nil
+        // 익스텐션에 적은 접근 수준은 멤버의 기본값이다. 파일 범위의 `private` 은 `fileprivate` 과 같다.
+        access = Self.access(modifiers)
+            ?? enclosing.flatMap { Self.access(Set($0.modifiers.map(\.name.text))) }.map { max($0, .filePrivate) }
+            ?? .internalAccess
+        restrictions = Self.restrictions(node.attributes).union(enclosing.map { Self.restrictions($0.attributes) } ?? [])
+    }
+
+    /// `other` 를 부를 수 있는 곳이면 이것도 언제나 부를 수 있다고 아는지.
+    func isUsable(whereverUsable other: Self) -> Bool {
+        let isInSameFile = !path.isEmpty && path == other.path
+        return access >= other.access && (access >= .internalAccess || isInSameFile)
+            && (conditions.isEmpty || (path == other.path && conditions.isSubset(of: other.conditions)))
+            && isStatic == other.isStatic && isAsync == other.isAsync && (!isMutating || other.isMutating)
+            && result == other.result && generics == other.generics && restrictions.isSubset(of: other.restrictions)
+    }
+
+    private static func access(_ modifiers: Set<String>) -> Access? {
+        let levels: [(String, Access)] = [
+            ("private", .privateAccess), ("fileprivate", .filePrivate), ("internal", .internalAccess), ("package", .package),
+            ("public", .publicAccess), ("open", .open),
+        ]
+        return levels.first { modifiers.contains($0.0) }?.1
+    }
+
+    private static func restrictions(_ attributes: AttributeListSyntax) -> Set<String> {
+        Set(attributes.compactMap { element in
+            if case let .attribute(attribute) = element, let name = HTTPSyntax.typeComponents(attribute.attributeName)?.last,
+               harmlessAttributes.contains(name) { return nil }
+            return text(element)
+        })
+    }
+
+    private static func enclosingExtension(of node: some SyntaxProtocol) -> ExtensionDeclSyntax? {
+        var current = node.parent
+        while let syntax = current {
+            if let found = syntax.as(ExtensionDeclSyntax.self) { return found }
+            guard HTTPSyntax.typeName(of: syntax) == nil else { return nil }
+            current = syntax.parent
+        }
+        return nil
+    }
+
+    private static func conditions(around node: some SyntaxProtocol) -> Set<Int> {
+        var offsets: Set<Int> = []
+        var current = node.parent
+        while let syntax = current {
+            if syntax.is(IfConfigClauseSyntax.self) { offsets.insert(syntax.position.utf8Offset) }
+            current = syntax.parent
+        }
+        return offsets
+    }
+
+    /// 주석과 공백을 뺀 표기.
+    static func text(_ node: some SyntaxProtocol) -> String {
+        node.tokens(viewMode: .sourceAccurate).map(\.text).joined(separator: " ")
+    }
+}

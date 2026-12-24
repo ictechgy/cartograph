@@ -78,13 +78,17 @@ extension HTTPRouteCallCollector {
     /// 호출이 생략해 기본값이 경로에 붙을 수 있는데 이 선언에는 없는 suffix 인자들.
     ///
     /// 맞는 시그니처 중 하나라도 그런 값을 붙이면 이 선언의 경로는 증명되지 않는다. Swift 가 기본값을 쓰지 않는 다른
-    /// 오버로드를 고른다고 아는 경우만 괜찮다.
+    /// 오버로드를 고른다고 아는 경우만 괜찮다. 보지 못한 시그니처가 있을 수 있으면 다른 선언이 말하는 인자를 근거로 삼는다.
     private func discardedDefaults(
         _ declaration: HTTPWrapperDeclaration, known: [HTTPWrapperDeclaration.ArgumentBinding], node: FunctionCallExprSyntax
     ) -> [String] {
-        let viable = surface.viableSignatures(
-            of: declaration, labels: HTTPSyntax.labels(node.arguments), trailingClosures: HTTPSyntax.trailingClosureCount(node)
-        )
+        let candidates = surface.candidates(of: declaration, caller: chain)
+        guard candidates.coverage != .absent else { return [] }
+        let labels = HTTPSyntax.labels(node.arguments)
+        let viable = candidates.viable(labels, trailingClosures: HTTPSyntax.trailingClosureCount(node))
+        guard candidates.coverage == .complete, !viable.isEmpty else {
+            return suffixesOfLongerDeclarations(than: declaration, labels: labels)
+        }
         let declared = [declaration.pathArg, declaration.methodArg].compactMap(\.self) + declaration.suffixArguments.map(\.binding)
         let discarded = viable.map { signature -> [String] in
             let modelled = Set(declared.compactMap(signature.parameterIndex))
@@ -98,6 +102,26 @@ extension HTTPRouteCallCollector {
         for (signature, bindings) in zip(viable, discarded) where !bindings.isEmpty {
             let isUnused = zip(viable, discarded).contains { $1.isEmpty && $0.isPreferred(over: signature) }
             if !isUnused { names += bindings.filter { !names.contains($0) } }
+        }
+        return names
+    }
+
+    /// 호출이 넘긴 suffix 인자를 모두 말하면서 이 선언에 없는 인자까지 말하는 다른 선언의 그 인자들.
+    ///
+    /// 그런 선언이 있으면 이 호출이 그 오버로드를 기본값으로 부른 것일 수 있다. 호출이 넘긴 인자를 모르는 선언은 이
+    /// 호출의 오버로드가 아니므로 근거가 아니다.
+    private func suffixesOfLongerDeclarations(than declaration: HTTPWrapperDeclaration, labels: [String?]) -> [String] {
+        func supplied(_ declaration: HTTPWrapperDeclaration) -> Set<Int> {
+            Set(declaration.suffixArguments.compactMap { HTTPWrapperBinding.argumentIndex(for: $0.binding, labels: labels) })
+        }
+        let own = declaration.suffixArguments.map(\.binding)
+        let suppliedAnywhere = (siblings(of: declaration) + [declaration]).reduce(into: Set<Int>()) { $0.formUnion(supplied($1)) }
+        var names: [String] = []
+        for sibling in siblings(of: declaration) where supplied(sibling) == suppliedAnywhere {
+            for (binding, _) in sibling.suffixArguments where !own.contains(binding) && !names.contains(binding.displayName)
+                && HTTPWrapperBinding.argumentIndex(for: binding, labels: labels) == nil {
+                names.append(binding.displayName)
+            }
         }
         return names
     }
@@ -135,14 +159,17 @@ extension HTTPRouteCallCollector {
     }
 
     /// 넘긴 인자가 조각 하나인지 목록인지. 맞는 시그니처의 타입으로, 거기서도 갈리면 인자의 모양으로 본다.
+    ///
+    /// 상속한 이니셜라이저처럼 보지 못한 시그니처가 있을 수 있으면 본 시그니처의 타입은 답이 아니다. 인자만 본다.
     private func suppliedShape(
         at index: Int, of declaration: HTTPWrapperDeclaration, node: FunctionCallExprSyntax
     ) -> HTTPWrapperDeclaration.PathSuffix.ArgumentShape? {
-        let viable = surface.viableSignatures(
-            of: declaration, labels: HTTPSyntax.labels(node.arguments), trailingClosures: HTTPSyntax.trailingClosureCount(node)
+        let candidates = surface.candidates(of: declaration, caller: chain)
+        let shapes = Set(
+            candidates.viable(HTTPSyntax.labels(node.arguments), trailingClosures: HTTPSyntax.trailingClosureCount(node))
+                .map { $0.signature.shapes[$0.mapping[index]] }
         )
-        let shapes = Set(viable.map { $0.signature.shapes[$0.mapping[index]] })
-        if shapes.count == 1, let shape = shapes.first.flatMap(\.self) { return shape }
+        if candidates.coverage == .complete, shapes.count == 1, let shape = shapes.first.flatMap(\.self) { return shape }
         let argument = node.arguments[node.arguments.index(node.arguments.startIndex, offsetBy: index)].expression
         return argumentShape(argument, context: HTTPSyntax.context(of: node), depth: 0)
     }
