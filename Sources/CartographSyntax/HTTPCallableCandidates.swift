@@ -52,6 +52,24 @@ struct HTTPViableSignature {
         closures = signature.closureParameters(after: mapping, trailingClosures: trailingClosures)
     }
 
+    /// 조건부 컴파일이나 가용성, `async`, 제네릭 조건 때문에 호출이 쓰지 못할 수 있는지.
+    var isRestricted: Bool {
+        let traits = signature.traits
+        return !traits.conditions.isEmpty || !traits.restrictions.isEmpty || traits.isAsync
+            || traits.isConstrained || !candidate.specialization.isEmpty
+    }
+
+    /// 호출이 넘긴 인자를 모두 받는다고 표기만으로 증명되는지. 리터럴 인자가 그 리터럴의 타입을 적은 매개변수에
+    /// 닿을 때만 안다. 변수나 호출의 결과는 타입을 모른다.
+    func accepts(_ arguments: [HTTPLiteralArgument?]) -> Bool {
+        arguments.count == mapping.count && zip(arguments, mapping).allSatisfy { argument, parameter in
+            guard let argument, let type = signature.types[parameter], !signature.isVariadic[parameter]
+            else { return false }
+            return argument.typeNames.contains(type.joined(separator: "."))
+                && !signature.shadowedTypeNames.contains(type.last ?? "")
+        }
+    }
+
     /// 호출이 쓰지 않은 인자를 기본값이나 0개로 채운 매개변수가 하나도 없는지.
     private var usesEveryParameter: Bool {
         !signature.labels.indices.contains { signature.canOmit(at: $0) && !mapping.contains($0) }
@@ -87,6 +105,21 @@ struct HTTPViableSignature {
     func omittedValue(at index: Int) -> HTTPParameterDefault {
         if mapping.contains(index) { return .opaque }
         return signature.isVariadic[index] ? .strings([]) : signature.defaultValues[index]
+    }
+}
+
+/// 호출 인자로 적은 리터럴의 종류. 리터럴이 아닌 인자는 구문만으로 타입을 모른다.
+enum HTTPLiteralArgument: Sendable {
+    case string, integer, float, boolean
+
+    /// 그 리터럴을 받는다고 아는 매개변수 타입 표기.
+    var typeNames: Set<String> {
+        switch self {
+        case .string: ["String", "Swift.String"]
+        case .integer: ["Int", "Swift.Int", "Double", "Swift.Double"]
+        case .float: ["Double", "Swift.Double"]
+        case .boolean: ["Bool", "Swift.Bool"]
+        }
     }
 }
 
@@ -173,6 +206,34 @@ extension HTTPDeclarationSurface {
         return HTTPCallableCandidates(
             all: all, unresolved: unresolved, mayInheritUnseen: mayInheritUnseen, coverage: coverage
         )
+    }
+
+    /// 읽지 못한 상위 타입이 있어도 이 생성자 호출이 그 시그니처들 가운데 하나를 부른다고 증명되는지.
+    ///
+    /// 레이블이 맞는 것만으로는 모른다. `typealias Backend = Base` 의 `final class Endpoint: Backend` 에 적은
+    /// `#if false` 안의 `init(_ input: Int)` 나 다른 타입 `Other.Endpoint` 의 `init(_ input: String)` 은
+    /// `Endpoint("…")` 가 부르는 것이 아니다. 그 호출은 `Base` 에서 물려받은 것을 부른다. 호출이 만드는 타입의 것이고,
+    /// 호출한 자리에서 부를 수 있고, 빌드나 가용성에 따라 빠지지 않고, 넘긴 인자를 받는다고 아는 것이 있어야 한다.
+    ///
+    /// - Parameters:
+    ///   - callee: 호출이 적은 타입의 이름들. 무엇을 가리키는지 모르면 nil 이다.
+    ///   - arguments: 호출 인자마다 리터럴의 종류. 리터럴이 아니면 nil 이다.
+    ///   - chain: 호출을 감싸는 타입 사슬. `path` 파일에 적힌 것이다.
+    func provesInitializer(
+        among signatures: [HTTPViableSignature], constructing callee: [String]?, arguments: [HTTPLiteralArgument?],
+        from chain: [String], path: String
+    ) -> Bool {
+        let lookup = HTTPSupertypeLookup()
+        guard let callee, case let .declared(called) = qualifiedOwner(callee, from: chain, path: path, in: lookup)
+        else { return false }
+        let members = records(of: supertypes(of: called, in: lookup).memberChains)
+        let viewer = chain.joined(separator: ".")
+        return signatures.contains { viable in
+            let traits = viable.signature.traits
+            return !viable.isRestricted && viable.accepts(arguments)
+                && members.contains { $0.chain == viable.candidate.owner && $0.holds(traits.path) }
+                && isCallable(viable, from: viewer, path: path, in: lookup) == true
+        }
     }
 
     /// 소유 타입이 직접 선언한 시그니처 가운데 호출과 맞는 것.

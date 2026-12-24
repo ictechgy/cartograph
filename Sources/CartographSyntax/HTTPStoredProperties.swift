@@ -51,7 +51,7 @@ extension HTTPDeclarationSurface {
             let names = Set([delegation.label, signature.names[parameter]].compactMap(\.self))
             // 이 이니셜라이저가 어느 타입의 것인지 모르면 위임이 어디로 가는지도 모른다. 본 것만으로 담는 곳을
             // 정하면 바꾼 속성을 놓쳐 이전 경로를 확정한다.
-            guard let targets = delegationTargets(of: delegation, from: candidate) else {
+            guard let targets = delegationTargets(of: delegation, from: candidate, passing: parameter) else {
                 result.isComplete = false
                 continue
             }
@@ -86,15 +86,18 @@ extension HTTPDeclarationSurface {
     /// 타입의 것인지 풀지 못하면 nil 이다. 무엇을 확장하는지 풀지 못한 익스텐션의 이니셜라이저가 이 위임을 받을 수
     /// 있어도 nil 이다. `typealias Link = Outer.Endpoint`, `typealias Backend = Link` 의 `extension Backend` 가 적은
     /// `init(label:)` 은 `self.init(label:)` 이 닿는 곳일 수 있다. 처음 호출의 레이블만 견주면 그것을 놓친다.
-    /// 받을 이니셜라이저를 찾지 못했는데 읽지 못한 상위 타입이 있을 때도 nil 이다. `typealias Backend = Base` 의
-    /// `final class Endpoint: Backend` 가 부른 `super.init(label:)` 은 `Base` 의 본문으로 간다. 레이블로 짐작하면
-    /// 그 본문이 담은 속성을 놓친다. 구조체의 `self.init` 이 닿는 멤버와이즈 이니셜라이저는 레이블이 곧 속성이다.
+    /// 읽지 못한 상위 타입이 있는데 이 위임을 받는다고 증명되는 이니셜라이저가 없을 때도 nil 이다. `typealias
+    /// Backend = Base` 의 `final class Endpoint: Backend` 가 부른 `super.init(label:)` 은 `Base` 의 본문으로 간다.
+    /// 레이블로 짐작하거나 레이블만 맞는 `#if false` 안의 `init(label: Int)` 를 따르면 그 본문이 담은 속성을 놓친다.
+    /// 구조체의 `self.init` 이 닿는 멤버와이즈 이니셜라이저는 레이블이 곧 속성이다.
+    ///
+    /// - Parameter parameter: 위임하는 이니셜라이저가 넘긴 매개변수의 위치.
     ///
     /// 익스텐션에 적은 이니셜라이저(`extension Network.Provider`)는 그 익스텐션이 있는 파일에서 그 표기가 가리키는
     /// 주 선언의 것이다. 그 타입을 먼저 정하고 그 타입의 이니셜라이저만 본다. 다른 파일이 같은 표기로 다른 타입을
     /// 확장했어도 섞이지 않는다.
     private func delegationTargets(
-        of delegation: HTTPInitializerDelegation, from candidate: HTTPCallableCandidate
+        of delegation: HTTPInitializerDelegation, from candidate: HTTPCallableCandidate, passing parameter: Int
     ) -> [HTTPViableSignature]? {
         let path = candidate.signature.traits.path
         let lookup = HTTPSupertypeLookup()
@@ -110,7 +113,20 @@ extension HTTPDeclarationSurface {
         let targets = owners.flatMap { initializerCandidates(in: $0) }
             .compactMap { HTTPViableSignature($0, labels: delegation.labels, trailingClosures: delegation.trailingClosures) }
         let isMemberwise = !delegation.isSuper && hasMemberwiseInitializer(owner)
-        if targets.isEmpty, !supertypes.isComplete, !isMemberwise { return nil }
+        if !supertypes.isComplete, !isMemberwise {
+            // 넘긴 매개변수와 타입 표기가 같고, 위임하는 이니셜라이저가 있는 빌드에 언제나 있으며 거기서 부를 수 있는
+            // 것만 이 위임이 닿는다고 안다.
+            let source = candidate.signature
+            let isProven = !delegation.isThroughCall && targets.contains { target in
+                let traits = target.signature.traits
+                return traits.conditions.isSubset(of: source.traits.conditions) && traits.restrictions.isEmpty
+                    && (!traits.isAsync || source.traits.isAsync) && !traits.isConstrained
+                    && target.candidate.specialization.isEmpty
+                    && target.signature.typeTexts[target.mapping[delegation.argument]] == source.typeTexts[parameter]
+                    && isCallable(target, from: candidate.owner, path: path, in: lookup) == true
+            }
+            if !isProven { return nil }
+        }
         return targets.withoutBeaten
     }
 }

@@ -536,6 +536,18 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         return names
     }
 
+    /// 호출 인자마다 리터럴의 종류. 리터럴이 아니면 nil 이다.
+    static func literalArguments(_ call: FunctionCallExprSyntax) -> [HTTPLiteralArgument?] {
+        call.arguments.map { argument in
+            let value = BindingCollector.unparenthesized(argument.expression)
+            if value.is(StringLiteralExprSyntax.self) { return .string }
+            if value.is(IntegerLiteralExprSyntax.self) { return .integer }
+            if value.is(FloatLiteralExprSyntax.self) { return .float }
+            if value.is(BooleanLiteralExprSyntax.self) { return .boolean }
+            return nil
+        }
+    }
+
     /// 인자 값의 모양. 동사 판정에 필요한 만큼만 가른다.
     private func argumentValue(_ expression: ExprSyntax, context: BindingCollector.Context) -> HTTPWrapperCallArgument.Value {
         let value = BindingCollector.unparenthesized(expression)

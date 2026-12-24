@@ -2078,6 +2078,155 @@ struct HTTPStoredPropertyTests {
         #expect(Self.authorities(Self.scan(files: [source])) == [host])
     }
 
+    private static func loading(_ construction: String) -> (String) -> String {
+        { statement in "func load() {\n    \(construction)\n    \(statement)\n}\n" }
+    }
+
+    @Test(
+        "읽지 못한 상위 타입이 있으면 이 호출이 부른다고 증명되지 않은 이니셜라이저로 물려받은 것을 가리지 않는다",
+        arguments: [
+            (own: "#if false\n    convenience init(_ input: Int) { self.init() }\n    #endif", other: ""),
+            (own: "convenience init(_ input: Int) { self.init() }", other: ""),
+            (own: "@available(*, unavailable) convenience init(_ input: Int) { self.init() }", other: ""),
+            (own: "convenience init(_ input: Int) async { self.init() }", other: ""),
+            (own: "", other: "enum Other { struct Endpoint { init(_ input: String) {} } }\n"),
+        ],
+        ["Backend", "Base"]
+    )
+    func inheritedInitializerBesideUnprovenCandidates(variant: (own: String, other: String), superclass: String) {
+        // `Endpoint("…")` 는 `extension Base` 의 `init(_: String)` 을 물려받아 부른다. 상속 절의 별칭은 따라가지 않아
+        // 그것을 못 본다. 레이블만 맞는 `#if false` 안의 것, `Int` 를 받는 것, 쓸 수 없는 것, 다른 타입
+        // `Other.Endpoint` 의 것을 불렀다고 보면 `route` 를 바꾼 뒤에도 이전 URL 을 확정한다.
+        let types = """
+            class Base {
+                var route = ""
+                var retries = 0
+            }
+            typealias Backend = Base
+            extension Base {
+                convenience init(_ input: String) {
+                    self.init()
+                    route = input
+                }
+            }
+            final class Endpoint: \(superclass) {
+                \(variant.own)
+            }
+
+            """
+        let uses = Self.loading("let e = Endpoint(\"https://api.example.com/items\")")
+        let layouts: [(String) -> [String]] = variant.other.isEmpty ? [{ [$0] }] : [
+            { [variant.other, $0] }, { [$0, variant.other] },
+        ]
+        for files in layouts {
+            let changed = Self.scan(files: files(types + uses("e.route = \"https://accounts.example.org/users\"")))
+            #expect(changed.flatMap(Self.routes) == ["GET ?"])
+            #expect(changed.flatMap(\.calls).first?.fact.authority == nil)
+            let kept = Self.scan(files: files(types + uses("print(e.route)")))
+            #expect(kept.flatMap(Self.routes) == ["GET /items"])
+            #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
+            // 물려받은 이니셜라이저를 찾았으면 `retries` 는 경로를 담은 속성이 아니다.
+            let other = Self.scan(files: files(types + uses("e.retries = 3")))
+            #expect(other.flatMap(Self.routes) == [superclass == "Base" ? "GET /items" : "GET ?"])
+        }
+    }
+
+    @Test(
+        "읽지 못한 상위 타입이 있어도 리터럴 인자를 받는다고 아는 제 이니셜라이저가 있으면 그것을 따른다",
+        arguments: [("\"https://api.example.com/items\"", true), ("url", false)]
+    )
+    func ownInitializerProvenByLiteralArguments(argument: String, isProven: Bool) {
+        // `init(_: String, tag: Int)` 는 문자열 리터럴과 정수 리터럴을 받는다. 그때는 못 본 상위 타입의 것이 아니라
+        // 이것을 부른다. 변수로 넘기면 타입을 몰라 `Int` 를 받는 다른 것일 수 있다.
+        let types = """
+            class Base {
+                var route = ""
+                var retries = 0
+            }
+            typealias Backend = Base
+            final class Endpoint: Backend {
+                convenience init(_ input: String, tag: Int) {
+                    self.init()
+                    route = input
+                }
+            }
+            let url = "https://api.example.com/items"
+
+            """
+        let uses = Self.loading("let e = Endpoint(\(argument), tag: 1)")
+        let changed = Self.scan(files: [types + uses("e.route = \"https://accounts.example.org/users\"")])
+        #expect(changed.flatMap(Self.routes) == ["GET ?"])
+        let other = Self.scan(files: [types + uses("e.retries = 3")])
+        #expect(other.flatMap(Self.routes) == [isProven ? "GET /items" : "GET ?"])
+        #expect(other.flatMap(\.calls).first?.fact.authority == (isProven ? "api.example.com" : nil))
+    }
+
+    @Test(
+        "읽지 못한 상위 타입이 있으면 위임을 받는다고 증명되지 않은 이니셜라이저를 위임이 닿는 곳으로 보지 않는다",
+        arguments: [
+            "#if false\n    convenience init(label: Int) { self.init() }\n    #endif",
+            "convenience init(label: Int) { self.init() }",
+            "@available(*, unavailable) convenience init(label: Int) { self.init() }",
+            "convenience init(label: Int) async { self.init() }",
+        ],
+        ["Backend", "Base"]
+    )
+    func delegationBesideUnprovenTargets(competitor: String, superclass: String) {
+        // `self.init(label: input)` 은 `Base` 에서 물려받은 `init(label: String)` 으로 간다. 상속 절의 별칭은 따라가지
+        // 않아 그것을 못 본다. 레이블만 맞는 `init(label: Int)` 가 있다고 위임이 닿는 곳을 다 봤다고 하면 `Base` 가
+        // 담은 `route` 를 바꾼 뒤에도 이전 URL 을 확정한다.
+        let types = """
+            class Base {
+                var route = ""
+                var retries = 0
+                init() {}
+                init(label: String) { route = label }
+            }
+            typealias Backend = Base
+            final class Endpoint: \(superclass) {
+                convenience init(_ input: String) { self.init(label: input) }
+                \(competitor)
+            }
+
+            """
+        let uses = Self.loading("let e = Endpoint(\"https://api.example.com/items\")")
+        let changed = Self.scan(files: [types + uses("e.route = \"https://accounts.example.org/users\"")])
+        #expect(changed.flatMap(Self.routes) == ["GET ?"])
+        #expect(changed.flatMap(\.calls).first?.fact.authority == nil)
+        let kept = Self.scan(files: [types + uses("print(e.route)")])
+        #expect(kept.flatMap(Self.routes) == ["GET /items"])
+        #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
+        let other = Self.scan(files: [types + uses("e.retries = 3")])
+        #expect(other.flatMap(Self.routes) == [superclass == "Base" ? "GET /items" : "GET ?"])
+    }
+
+    @Test("읽지 못한 상위 타입이 있어도 넘긴 매개변수와 타입 표기가 같은 제 이니셜라이저로의 위임은 따라간다")
+    func delegationProvenByTheParameterType() {
+        // `self.init(path: input)` 은 `String` 을 받는 `init(path:)` 로 간다. 그것은 `own` 에 담는다.
+        let types = """
+            class Base {
+                var retries = 0
+            }
+            typealias Backend = Base
+            final class Endpoint: Backend {
+                var own: String
+                init(path: String) {
+                    own = path
+                    super.init()
+                }
+                convenience init(_ input: String) { self.init(path: input) }
+            }
+
+            """
+        let uses = Self.loading("let e = Endpoint(\"https://api.example.com/items\")")
+        let changed = Self.scan(files: [types + uses("e.own = \"https://accounts.example.org/users\"")])
+        #expect(changed.flatMap(Self.routes) == ["GET ?"])
+        #expect(changed.flatMap(Self.mutatedNames) == [["own"]])
+        let other = Self.scan(files: [types + uses("e.retries = 3")])
+        #expect(other.flatMap(Self.routes) == ["GET /items"])
+        #expect(other.flatMap(\.calls).first?.fact.authority == "api.example.com")
+    }
+
     @Test("블록이 끝나면 거기서 선언한 지역 변수가 옮겨 받은 값도 끝난다")
     func localCopiesEndWithTheirBlock() {
         let surface = HTTPRouteCallScanner.declarations(source: """

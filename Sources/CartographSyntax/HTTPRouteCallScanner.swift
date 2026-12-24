@@ -564,12 +564,6 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         func isCallable(_ viable: HTTPViableSignature) -> Bool? {
             self.isCallable(viable, from: viewer, path: path, in: lookup)
         }
-        /// 조건부 컴파일이나 가용성, `async`, 제네릭 조건 때문에 이 호출이 쓰지 못할 수 있는지.
-        func isRestricted(_ viable: HTTPViableSignature) -> Bool {
-            let traits = viable.signature.traits
-            return !traits.conditions.isEmpty || !traits.restrictions.isEmpty || traits.isAsync
-                || traits.isConstrained || !viable.candidate.specialization.isEmpty
-        }
         var own: [HTTPViableSignature] = []
         for viable in ownViableSignatures(of: declaration, labels: labels)
         where isSame(viable.candidate.declaredOwner, as: called) {
@@ -585,7 +579,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         let mayCompete = !others.isEmpty || !supertypes(of: called, in: lookup).isComplete
         guard !all.mayBeUnresolved(labels, trailingClosures: 0),
               others.allSatisfy({ isProtocol($0.candidate.declaredOwner) }),
-              !mayCompete || own.contains(where: { !isRestricted($0) }) else { return [] }
+              !mayCompete || own.contains(where: { !$0.isRestricted }) else { return [] }
         let candidates = own.map { viable -> [String]? in
             guard actualIndex < viable.mapping.count else { return nil }
             let parameterIndex = viable.mapping[actualIndex]
