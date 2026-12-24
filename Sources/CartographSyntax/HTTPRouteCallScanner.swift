@@ -53,14 +53,6 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         case unknown
     }
 
-    /// 이니셜라이저 오버로드 하나의 레이블·타입·기본값, 제네릭 이름과 선언 위치 종류.
-    struct InitializerSignature: Hashable, Sendable {
-        let labels: [String?]
-        let types: [[String]?]
-        let defaults: [Bool]
-        let shadowedTypeNames: Set<String>
-        let isInExtension: Bool
-    }
     /// 선언하거나 확장한 타입 사슬(`A.B`).
     public private(set) var typeChains: Set<String> = []
     /// 실제 주 선언이 확인된 타입 종류. extension-only 소유자와 구분한다.
@@ -79,7 +71,9 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     public private(set) var functions: [String: [[String?]]] = [:]
     /// 타입 사슬 → 명시적 이니셜라이저의 외부 레이블들.
     public private(set) var initializers: [String: [[String?]]] = [:]
-    var initializerSignatures: [String: [InitializerSignature]] = [:]
+    var initializerSignatures: [String: [HTTPCallableSignature]] = [:]
+    /// `functions` 와 같은 키 → 오버로드별 타입과 기본값.
+    var functionSignatures: [String: [HTTPCallableSignature]] = [:]
     /// 타입 사슬 → 상속 절에 적힌 이름의 마지막 구성 요소(주 선언과 익스텐션을 합친 것).
     public private(set) var inheritedNames: [String: Set<String>] = [:]
     /// 프로토콜로 선언된 타입 사슬.
@@ -91,6 +85,8 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     /// `타입 사슬.프로퍼티` → 타입 표기의 마지막 구성 요소들. 다른 파일의 익스텐션에서 `session.request` 의
     /// 수신자 타입을 증명하는 데 쓴다.
     public private(set) var memberTypes: [String: Set<String>] = [:]
+    /// `타입 사슬.프로퍼티` → 경로 조각을 담을 수 있는 타입인지. 생성 뒤 바꾸는 속성을 가르는 데 쓴다.
+    private var memberKinds: [String: Set<HTTPParameterKind>] = [:]
     var staticStringMembers: [String: [HTTPStaticStringMember]] = [:]
     var typeAliases: [String: [HTTPTypeAliasDeclaration]] = [:]
     var associatedTypes: [String: [HTTPAssociatedTypeDeclaration]] = [:]
@@ -114,6 +110,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         functions.merge(other.functions) { $0 + $1 }
         initializers.merge(other.initializers) { $0 + $1 }
         initializerSignatures.merge(other.initializerSignatures) { $0 + $1 }
+        functionSignatures.merge(other.functionSignatures) { $0 + $1 }
         inheritedNames.merge(other.inheritedNames) { $0.union($1) }
         protocolChains.formUnion(other.protocolChains)
         // 같은 파일을 두 번 합치면(스캔이 이 파일의 표면을 다시 더한다) case 가 겹친다. 위치로 중복을 없앤다.
@@ -123,6 +120,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         }
         typeSites.merge(other.typeSites) { $0.start <= $1.start ? $0 : $1 }
         memberTypes.merge(other.memberTypes) { $0.union($1) }
+        memberKinds.merge(other.memberKinds) { $0.union($1) }
         for (key, declarations) in other.staticStringMembers {
             for declaration in declarations where !staticStringMembers[key, default: []].contains(declaration) {
                 staticStringMembers[key, default: []].append(declaration)
@@ -147,6 +145,18 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
 
     mutating func addMemberType(_ key: String, type: String) {
         memberTypes[key, default: []].insert(type)
+    }
+
+    mutating func addMemberKind(_ key: String, _ kind: HTTPParameterKind) {
+        memberKinds[key, default: []].insert(kind)
+    }
+
+    /// 래퍼 소유 타입이 선언한 속성의 종류. 선언을 못 찾았거나 소유 타입마다 다르면 모른다.
+    func memberKind(named name: String, of declaration: HTTPWrapperDeclaration) -> HTTPParameterKind {
+        let kinds = chains(matching: declaration).reduce(into: Set<HTTPParameterKind>()) { result, owner in
+            result.formUnion(memberKinds[owner + "." + name, default: []])
+        }
+        return kinds.count == 1 ? kinds.first ?? .unknown : .unknown
     }
 
     /// 타입 문맥 안 프로퍼티 이름의 표기된 타입. 바깥 타입부터 안쪽으로 찾고, 두 가지 이상이면 모른다.
@@ -221,26 +231,17 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         associatedTypes[chain, default: []].append(.init(name: name, isConditional: isConditional))
     }
 
-    mutating func addFunction(chain: [String], name: String, labels: [String?]) {
-        functions[chain.joined(separator: ".") + "\0" + name, default: []].append(labels)
+    mutating func addFunction(chain: [String], name: String, signature: HTTPCallableSignature) {
+        let key = chain.joined(separator: ".") + "\0" + name
+        functions[key, default: []].append(signature.labels)
+        functionSignatures[key, default: []].append(signature)
     }
 
-    mutating func addInitializer(chain: [String], labels: [String?]) {
-        initializers[chain.joined(separator: "."), default: []].append(labels)
-    }
-
-    mutating func addInitializerSignature(
-        chain: [String], labels: [String?], types: [[String]?], defaults: [Bool],
-        shadowedTypeNames: Set<String>, isInExtension: Bool
-    ) {
+    mutating func addInitializer(chain: [String], signature: HTTPCallableSignature) {
         let owner = chain.joined(separator: ".")
-        initializerSignatures[owner, default: []].append(
-            .init(
-                labels: labels, types: types, defaults: defaults,
-                shadowedTypeNames: shadowedTypeNames, isInExtension: isInExtension
-            )
-        )
-        if !isInExtension { primaryInitializerOwners.insert(owner) }
+        initializers[owner, default: []].append(signature.labels)
+        initializerSignatures[owner, default: []].append(signature)
+        if !signature.isInExtension { primaryInitializerOwners.insert(owner) }
     }
 
     /// 실행 가능한 오버로드의 경로 타입을 유일하게 찾는다. 모호하면 해석하지 않는다.
@@ -253,7 +254,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         guard !owners.isEmpty, owners.allSatisfy({
             initializerSetIsComplete(owner: $0, suppliedLabels: labels)
         }) else { return [] }
-        let candidates = viableInitializers(of: declaration, labels: labels).map { candidate -> [String]? in
+        let candidates = viableSignatures(of: declaration, labels: labels).map { candidate -> [String]? in
             guard actualIndex < candidate.mapping.count else { return nil }
             let parameterIndex = candidate.mapping[actualIndex]
             guard parameterIndex < candidate.signature.types.count,
@@ -272,14 +273,14 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     }
 
     /// 표면 밖에서 같은 레이블의 initializer가 추가될 수 있으면 enum 문맥 타입을 확정하지 않는다.
-    private func initializerSetIsComplete(owner: String, suppliedLabels: [String?]) -> Bool {
+    func initializerSetIsComplete(owner: String, suppliedLabels: [String?]) -> Bool {
         guard let kinds = primaryTypeKinds[owner], kinds.count == 1, let kind = kinds.first else { return false }
         switch kind {
         case .actor, .enumType:
             return true
         case .structType:
             let hasApplicableExtensionInitializer = initializerSignatures[owner, default: []].contains {
-                $0.isInExtension && argumentMapping(signature: $0, supplied: suppliedLabels) != nil
+                $0.isInExtension && $0.mapping(suppliedLabels) != nil
             }
             return !hasApplicableExtensionInitializer || primaryInitializerOwners.contains(owner)
         case .classType:
@@ -305,7 +306,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     ) -> Bool {
         guard depth < 64, !visiting.contains(owner) else { return true }
         if initializerSignatures[owner, default: []].contains(where: {
-            argumentMapping(signature: $0, supplied: suppliedLabels) != nil
+            $0.mapping(suppliedLabels) != nil
         }) {
             return true
         }
@@ -347,23 +348,12 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
 
     /// 호출이 경로 매개변수를 기본값으로 생략한 실행 가능한 이니셜라이저와 맞는지.
     func acceptsOmittedPath(of declaration: HTTPWrapperDeclaration, labels: [String?]) -> Bool {
-        viableInitializers(of: declaration, labels: labels).contains { candidate in
+        guard declaration.kind == .constructor else { return false }
+        return viableSignatures(of: declaration, labels: labels).contains { candidate in
             guard let parameterIndex = HTTPWrapperBinding.argumentIndex(
                 for: declaration.pathArg, labels: candidate.signature.labels
-            ), parameterIndex < candidate.signature.defaults.count else { return false }
-            return candidate.signature.defaults[parameterIndex] && !candidate.mapping.contains(parameterIndex)
-        }
-    }
-
-    private func viableInitializers(
-        of declaration: HTTPWrapperDeclaration, labels: [String?]
-    ) -> [(owner: String, signature: InitializerSignature, mapping: [Int])] {
-        chains(matching: declaration).flatMap { owner in
-            initializerSignatures[owner, default: []].compactMap { signature in
-                argumentMapping(signature: signature, supplied: labels).map {
-                    (owner: owner, signature: signature, mapping: $0)
-                }
-            }
+            ) else { return false }
+            return candidate.signature.hasDefault(at: parameterIndex) && !candidate.mapping.contains(parameterIndex)
         }
     }
 
@@ -390,22 +380,6 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
             )
         }
         return nil
-    }
-
-    private func argumentMapping(signature: InitializerSignature, supplied: [String?]) -> [Int]? {
-        var position = 0
-        var mapping: [Int] = []
-        for label in supplied {
-            while position < signature.labels.count, signature.labels[position] != label {
-                guard signature.defaults[position] else { return nil }
-                position += 1
-            }
-            guard position < signature.labels.count else { return nil }
-            mapping.append(position)
-            position += 1
-        }
-        guard signature.defaults.dropFirst(position).allSatisfy({ $0 }) else { return nil }
-        return mapping
     }
 
     /// 소유 타입과 맞는 선언된 타입 사슬들.
@@ -651,9 +625,13 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
 
     override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
         if !typeNames.isEmpty, !DeclarationCollector.isInsideBody(node),
-           let name = node.pattern.as(IdentifierPatternSyntax.self)?.identifier.text,
-           let type = node.typeAnnotation.flatMap({ HTTPSyntax.typeBaseName($0.type) }) {
-            surface.addMemberType((chain + [SyntaxIdentifiers.unescaped(name)]).joined(separator: "."), type: type)
+           let name = node.pattern.as(IdentifierPatternSyntax.self)?.identifier.text {
+            let key = (chain + [SyntaxIdentifiers.unescaped(name)]).joined(separator: ".")
+            if let type = node.typeAnnotation.flatMap({ HTTPSyntax.typeBaseName($0.type) }) {
+                surface.addMemberType(key, type: type)
+            }
+            surface.addMemberKind(key, node.typeAnnotation.map { HTTPParameterKind($0.type) }
+                ?? node.initializer.map { HTTPParameterKind(initializer: $0.value) } ?? .unknown)
         }
         if !typeNames.isEmpty, !DeclarationCollector.isInsideBody(node),
            let name = node.pattern.as(IdentifierPatternSyntax.self)?.identifier.text,
@@ -705,28 +683,33 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         if !DeclarationCollector.isInsideBody(node) {
-            surface.addFunction(chain: chain, name: SyntaxIdentifiers.unescaped(node.name.text),
-                                labels: HTTPSyntax.labels(node.signature.parameterClause.parameters))
+            surface.addFunction(
+                chain: chain, name: SyntaxIdentifiers.unescaped(node.name.text),
+                signature: signature(node.signature.parameterClause.parameters, generics: node.genericParameterClause)
+            )
         }
         return .skipChildren
     }
 
     override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
         if !typeNames.isEmpty {
-            let parameters = node.signature.parameterClause.parameters
-            surface.addInitializer(chain: chain, labels: HTTPSyntax.labels(parameters))
-            surface.addInitializerSignature(
-                chain: chain, labels: HTTPSyntax.labels(parameters),
-                types: parameters.map { HTTPSyntax.typeComponents($0.type) },
-                defaults: parameters.map { $0.defaultValue != nil },
-                shadowedTypeNames: genericTypeNames.reduce(into: Set<String>()) { $0.formUnion($1) }
-                    .union(node.genericParameterClause?.parameters.map {
-                        SyntaxIdentifiers.unescaped($0.name.text)
-                    } ?? []),
-                isInExtension: typeIsExtension.last ?? false
+            surface.addInitializer(
+                chain: chain,
+                signature: signature(node.signature.parameterClause.parameters, generics: node.genericParameterClause)
             )
         }
         return .skipChildren
+    }
+
+    private func signature(
+        _ parameters: FunctionParameterListSyntax, generics: GenericParameterClauseSyntax?
+    ) -> HTTPCallableSignature {
+        HTTPCallableSignature(
+            parameters,
+            shadowedTypeNames: genericTypeNames.reduce(into: Set<String>()) { $0.formUnion($1) }
+                .union(generics?.parameters.map { SyntaxIdentifiers.unescaped($0.name.text) } ?? []),
+            isInExtension: typeIsExtension.last ?? false
+        )
     }
 }
 
