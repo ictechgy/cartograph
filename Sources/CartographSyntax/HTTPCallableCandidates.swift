@@ -19,8 +19,9 @@ struct HTTPCallableCandidate {
     /// 두 파일의 `extension Network.Provider.Env` 는 같은 사슬이어도 다른 타입일 수 있고, 한 타입의 것이어도 다른
     /// 파일이 같은 표기로 선언한 다른 타입과 섞어 세면 안 된다.
     let declaredOwner: HTTPDeclaredType
-    /// 시그니처를 적은 익스텐션의 머리가 거친 별칭들이 적은 제네릭 인자. `typealias Backend = Endpoint<Int>` 의
-    /// `extension Backend` 에 적은 것은 `T == Int` 일 때만 부를 수 있다.
+    /// 시그니처를 적은 익스텐션의 머리가 거친 별칭 가운데 제네릭 인자를 적은 것들. `typealias Backend =
+    /// Endpoint<Int>` 의 `extension Backend` 에 적은 것은 `T == Int` 일 때만 부를 수 있다. 값마다 별칭 선언 하나를
+    /// 가리켜, 다른 별칭이 같은 표기를 적었어도 같은 조건으로 보지 않는다.
     let specialization: [String]
     /// 그 타입이 여러 번 선언됐는지(타깃마다 따로 두는 동명 타입 등).
     let isOwnerDeclaredRepeatedly: Bool

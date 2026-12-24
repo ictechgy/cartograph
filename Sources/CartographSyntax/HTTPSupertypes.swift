@@ -22,6 +22,14 @@ struct HTTPTypeAliasSite: Hashable, Sendable {
     /// 대상에 제네릭 인자를 적었으면(`Endpoint<Int>`) 그 표기. 없으면 빈 문자열이다. 그 별칭으로 적은 익스텐션은
     /// `where T == Int` 처럼 그 인자일 때만의 것이다.
     let specialization: String
+
+    /// 제네릭 인자를 적은 별칭이면 그 별칭 선언을 가리키는 값. 없으면 빈 문자열이다.
+    ///
+    /// 인자의 표기는 별칭을 선언한 자리에서 푼다. `A.swift` 와 `main.swift` 가 저마다 `private struct Marker` 를 두면
+    /// 두 파일의 `Endpoint<Marker>` 는 표기가 같아도 다른 타입이다. 같은 별칭 선언을 거친 것끼리만 같은 조건이다.
+    var specializationSite: String {
+        specialization.isEmpty ? "" : [specialization, chain, path].joined(separator: "\0")
+    }
     /// `#if` 안에 있어 빌드에 따라 없을 수 있는지.
     let isConditional: Bool
 }
@@ -574,7 +582,8 @@ extension HTTPDeclarationSurface {
         followingAliases(names, at: path, in: lookup).owner
     }
 
-    /// `path` 파일의 익스텐션 머리에 적은 사슬이 거친 별칭들이 적은 제네릭 인자. 거치지 않았으면 비어 있다.
+    /// `path` 파일의 익스텐션 머리에 적은 사슬이 거친 별칭 가운데 제네릭 인자를 적은 것들. 거치지 않았으면 비어
+    /// 있다. 값마다 별칭 선언 하나를 가리킨다(`HTTPTypeAliasSite.specializationSite`).
     ///
     /// `typealias Backend = Endpoint<Int>` 의 `extension Backend` 는 `Endpoint` 를 확장하지만 `T == Int` 일 때만의
     /// 것이다. 사슬이 가리키는 타입만 남기면 그 조건을 잃어, `Endpoint<String>` 의 호출이 부를 수 없는 이니셜라이저가
@@ -643,8 +652,8 @@ extension HTTPDeclarationSurface {
         let scope = alias.chain.split(separator: ".").dropLast().map(String.init)
         switch qualifiedOwner(target, from: scope, path: alias.path, in: lookup) {
         case .undeclared:
-            return (.declared(type(target.joined(separator: "."), seenFrom: alias.path)), alias.specialization)
-        case let found: return (found, alias.specialization)
+            return (.declared(type(target.joined(separator: "."), seenFrom: alias.path)), alias.specializationSite)
+        case let found: return (found, alias.specializationSite)
         }
     }
 

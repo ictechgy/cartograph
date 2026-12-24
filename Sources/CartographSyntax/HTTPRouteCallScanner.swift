@@ -329,9 +329,12 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
             // 모를 때도 가리지 않는다.
             // 프로토콜인지는 함수마다 그것을 적은 익스텐션이 확장하는 타입으로 가린다. `typealias Serving = Service`
             // 의 `extension Serving` 이 준 함수도 프로토콜이 준 것이다.
+            // `#if` 안에서 선언한 타입은 빌드에 따라 없다. 그때는 프로토콜이 준 함수를 부른다.
             guard !owner.chain.isEmpty, functions.allSatisfy({ isProtocol($0.declaredOwner) }),
                   case let .declared(type) = nestedType(named: name, in: owner, from: viewer, path: path, in: lookup),
-                  isConcreteType(type.chain) else { return true }
+                  isConcreteType(type.chain), typeConditionality[type.chain]?.contains(true) != true else {
+                return true
+            }
             let constructs = constructs(
                 type, labels: call.labels, trailingClosures: call.trailingClosures, from: viewer, path: path, in: lookup
             )

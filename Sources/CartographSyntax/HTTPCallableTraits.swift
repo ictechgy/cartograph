@@ -81,7 +81,10 @@ struct HTTPCallableTraits: Hashable, Sendable {
         return access >= other.access && (access >= .internalAccess || isInSameFile)
             && (conditions.isEmpty || (path == other.path && conditions.isSubset(of: other.conditions)))
             && isStatic == other.isStatic && isAsync == other.isAsync && (!isMutating || other.isMutating)
-            && result == other.result && generics == other.generics && restrictions.isSubset(of: other.restrictions)
+            && result == other.result && restrictions.isSubset(of: other.restrictions)
+            // 제네릭 조건의 표기는 적은 파일에서 푼다. 두 파일이 저마다 `private struct Marker` 를 두면
+            // `extension Endpoint<Marker>` 는 표기가 같아도 다른 조건이다.
+            && generics == other.generics && (!isConstrained || isInSameFile)
     }
 
     private static func access(_ modifiers: Set<String>) -> Access? {

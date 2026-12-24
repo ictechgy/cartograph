@@ -1763,6 +1763,103 @@ struct HTTPStoredPropertyTests {
         }
     }
 
+    @Test(
+        "파일마다 다른 타입을 같은 표기의 제네릭 인자로 적은 익스텐션의 오버로드는 서로를 밀어내지 않는다",
+        arguments: ["private", "fileprivate"], [true, false]
+    )
+    func overloadsUnderTheSameSpellingOfDifferentGenericArguments(access: String, isAliased: Bool) {
+        // 두 파일의 `Marker` 는 다른 타입이다. `Endpoint<Marker>(_:)` 는 이 파일의 `init(_:retries:)` 를 불러 `route`
+        // 에 담는다. 표기만 견줘 다른 파일의 `init(_:)` 가 먼저라고 하면 `route` 를 바꾼 뒤에도 이전 URL 을 확정한다.
+        let head = { (alias: String) in
+            isAliased
+                ? "\(access) typealias \(alias) = Endpoint<Marker>\nextension \(alias)" : "extension Endpoint<Marker>"
+        }
+        let other = """
+            \(access) struct Marker {}
+            \(head("Backend")) {
+                convenience init(_ input: String) {
+                    self.init()
+                    backup = input
+                }
+            }
+
+            """
+        let uses = { (statement: String) in
+            """
+            \(access) struct Marker {}
+            class Endpoint<T> {
+                var route = ""
+                var backup = ""
+            }
+            \(head("Active")) {
+                convenience init(_ input: String, retries: Int = 0) {
+                    self.init()
+                    route = input
+                }
+            }
+            func load() {
+                let e = Endpoint<Marker>("https://api.example.com/items")
+                \(statement)
+            }
+
+            """
+        }
+        for files in [{ [other, $0] }, { [$0, other] }] as [(String) -> [String]] {
+            for property in ["route", "backup"] {
+                let changed = Self.scan(files: files(uses("e.\(property) = \"https://accounts.example.org/users\"")))
+                #expect(changed.flatMap(Self.routes) == ["GET ?"], "\(property)")
+                #expect(changed.flatMap(\.calls).first?.fact.authority == nil, "\(property)")
+            }
+            let kept = Self.scan(files: files(uses("print(e.route)")))
+            #expect(kept.flatMap(Self.routes) == ["GET /items"])
+            #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
+        }
+    }
+
+    @Test("같은 별칭 선언을 거친 익스텐션끼리는 다른 파일에 적어도 Swift 가 고르지 않는 오버로드를 가린다")
+    func overloadsThroughOneSpecializingAlias() {
+        // 두 익스텐션 모두 `A.swift` 의 `Backend` 를 거쳤다. `Endpoint<Marker>(_:)` 는 기본값을 쓰지 않는 `init(_:)` 를
+        // 부르고, 그것은 `backup` 에만 담는다.
+        let other = """
+            struct Marker {}
+            typealias Backend = Endpoint<Marker>
+            extension Backend {
+                convenience init(_ input: String) {
+                    self.init()
+                    backup = input
+                }
+            }
+
+            """
+        let uses = { (property: String) in
+            """
+            class Endpoint<T> {
+                var route = ""
+                var backup = ""
+            }
+            extension Backend {
+                convenience init(_ input: String, retries: Int = 0) {
+                    self.init()
+                    route = input
+                }
+            }
+            func load() {
+                let e = Endpoint<Marker>("https://api.example.com/items")
+                e.\(property) = "https://accounts.example.org/users"
+            }
+
+            """
+        }
+        for files in [{ [other, $0] }, { [$0, other] }] as [(String) -> [String]] {
+            let kept = Self.scan(files: files(uses("route")))
+            #expect(kept.flatMap(Self.routes) == ["GET /items"])
+            #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
+            let changed = Self.scan(files: files(uses("backup")))
+            #expect(changed.flatMap(Self.routes) == ["GET ?"])
+            #expect(changed.flatMap(Self.mutatedNames) == [["backup"]])
+        }
+    }
+
     @Test("블록이 끝나면 거기서 선언한 지역 변수가 옮겨 받은 값도 끝난다")
     func localCopiesEndWithTheirBlock() {
         let surface = HTTPRouteCallScanner.declarations(source: """

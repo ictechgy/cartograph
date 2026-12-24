@@ -1917,4 +1917,30 @@ struct HTTPReceiverScopeTests {
             #expect(Self.channels(files: files) == (hasNestedType ? ["/event"] : []))
         }
     }
+
+    @Test(
+        "`#if` 안에서만 선언한 중첩 타입은 프로토콜 익스텐션의 팩터리보다 먼저라고 하지 않는다",
+        arguments: ["false", "DEBUG", ""], ["Serving", "Service"]
+    )
+    func conditionalNestedTypeBesideAProtocolExtensionFactory(condition: String, extended: String) {
+        // `#if false` 의 `class APIClient` 는 컴파일되지 않는다. `Provider.APIClient(host:)` 는 `LocalBus` 를 돌려주는
+        // 팩터리를 부른다. 조건이 성립하는지 모르면 그 타입을 만든다고 하지 않는다.
+        let nested = "class APIClient: Base {\n        func send(_ path: String) {}\n    }"
+        let calls = """
+            struct LocalBus { func send(_ topic: String) {} }
+            protocol Service {}
+            typealias Serving = Service
+            extension \(extended) { static func APIClient(host: String) -> LocalBus { LocalBus() } }
+            private class Base { init(host: String) {} }
+            private struct Provider: Service {
+                \(condition.isEmpty ? nested : "#if \(condition)\n    \(nested)\n    #endif")
+            }
+            func load() {
+                let client = Provider.APIClient(host: "foo")
+                client.send("/event")
+            }
+
+            """
+        #expect(Self.channels(files: [calls]) == (condition.isEmpty ? ["/event"] : []))
+    }
 }
