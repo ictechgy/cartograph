@@ -94,14 +94,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   its own file extends and are no longer read as the other type's, while a type's `internal` members
   stay visible from every file. A type that another file nests in its own private type under the same
   spelling (`private class Network { class Provider {} }`) no longer hides what the extension extends.
+  A type nested in such an extension stays the declaration of the file that wrote it once a path has
+  found it: `Actual.Provider.Env`, written in a file that declares its own `private class Network {}`,
+  still reads the functions, properties, initializers and supertypes of the `Env` the other file's
+  `extension Network.Provider` declared, whether the path is a qualifier, the head of an extension or
+  a superclass (`final class Endpoint: Actual.Provider.Env {}`); the file that writes the path only
+  decides whether it may see the declaration.
   An extension whose target cannot be resolved (written through a `typealias`) may extend any type its
   name ends with, so a call to one of its functions stays unproven instead of becoming a constructor.
   Where only a protocol gives the
   function (`extension Service { static func APIClient() }`) and the type nests a type of that name the
   call can construct, the call is that constructor. Whether the call can construct it also counts what
-  the compiler supplies: a struct's memberwise initializer (its stored properties in order, those
-  with a default omittable), the no-argument initializer, and the initializers a class inherits when
-  its body declares none; an `init` written in an extension removes none of these. Where that cannot
+  the compiler supplies: a struct's memberwise initializer (its stored properties in order, `lazy`
+  ones included, those with a default omittable), the no-argument initializer, and the initializers a
+  class inherits when its body declares none; an `init` written in an extension removes none of these.
+  Properties declared together share the annotation that follows them, so both of `var x, y: String?`
+  start as `nil` and can be omitted; a `private` or `fileprivate` property that starts as `nil` leaves
+  the initializer without it callable from other code, as one with a written default does; and a
+  standard attribute that leaves the storage alone (`@usableFromInline`, `@available`, `@MainActor`)
+  is not taken for a property wrapper. The superclass is found the way a qualifier is, so
+  `class APIClient: Network.Base` beside `class Network: Actual {}` inherits the initializers of
+  `Actual.Base`. Where that cannot
   be decided (a property wrapper or `#if` among the stored properties, a superclass outside the
   sources) the call stays unproven. A leading `Self` (`Self.Env.APIClient()`) is the
   enclosing type. Each type's supertypes are worked out once per lookup, so resolving such paths no
