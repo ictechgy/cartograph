@@ -422,6 +422,10 @@ struct HTTPStoredPropertyTests {
                 init(coalesced kind: Kind) { self.init(log: Self.labels[kind] ?? kind.rawValue) }
                 init(chosen kind: Kind) { self.init(log: kind == .items ? String(describing: kind) : kind.rawValue) }
                 init(held kind: Kind) { let label = Self.labels[kind] ?? kind.rawValue; self.init(log: label) }
+                init(keyed kind: Kind) { self.init(log: kind.labels[kind] ?? kind.rawValue) }
+                init(asked kind: Kind) { self.init(log: kind.label(for: kind) ?? kind.rawValue) }
+                init(named kind: Kind) { self.init(log: kind.names[kind.rawValue] ?? kind.rawValue) }
+                init(own kind: Kind) { self.init(log: kind.labels[kind]!) }
                 init(log: String) { self.log = log; self.kind = .items }
             }
             """)
@@ -445,7 +449,8 @@ struct HTTPStoredPropertyTests {
         #expect(stored("member").map(\.proven) == [["log"]])
         #expect(stored("member").map(\.guessed) == [[]])
         // `??` 나 삼항식의 한 가지만 호출을 거쳐도 그 길을 버리지 않는다. 값 그대로인 가지는 그대로 증명이다.
-        for label in ["coalesced", "chosen", "held"] {
+        // 값의 멤버를 부르거나 첨자로 읽으면서 그 값을 인자로도 넘기면 두 길 모두다. 수신자가 인자를 가리지 않는다.
+        for label in ["coalesced", "chosen", "held", "keyed", "asked", "named", "own"] {
             #expect(stored(label).map(\.proven) == [["log"]], "\(label)")
             #expect(stored(label).map(\.guessed) == [["kind", "log"]], "\(label)")
         }
@@ -460,6 +465,9 @@ struct HTTPStoredPropertyTests {
             // 가지 하나는 값 그대로고 다른 가지는 호출이나 첨자를 거친다.
             "self.init(log: Self.labels[kind] ?? kind.rawValue)",
             "self.init(log: kind == .items ? String(describing: kind) : kind.rawValue)",
+            // 매개변수가 첨자와 메서드의 수신자면서 인자다.
+            "self.init(log: kind.labels[kind] ?? kind.rawValue)",
+            "self.init(log: kind.label(for: kind) ?? kind.rawValue)",
         ]
     )
     func indirectlyDelegatedPathKeepsTheCallersName(isSuper: Bool, delegation: String) {
@@ -507,6 +515,8 @@ struct HTTPStoredPropertyTests {
                 enum Kind: String {
                     case items = "https://api.example.com/items"
                     case users = "https://accounts.example.org/users"
+                    var labels: [Kind: String] { [.items: "items", .users: "users"] }
+                    func label(for kind: Kind) -> String? { labels[kind] }
                 }
                 \(endpoint)
 

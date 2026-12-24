@@ -308,11 +308,16 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
         if let call = value.as(FunctionCallExprSyntax.self) {
             // `path.lowercased()` 는 그 값에서 왔다. `Kind(rawValue: value.rawValue)`·`Optional(value)` 처럼 인자로
             // 받은 값을 무엇으로 돌려주는지는 모르지만, 무관한 값이라고 말하지도 못한다.
+            // 수신자와 인자는 따로 온다. `kind.label(for: kind)` 는 `kind` 의 메서드면서 `kind` 를 인자로 받았다.
             let receiver = call.calledExpression.as(MemberAccessExprSyntax.self)?.base
-            return receiver.flatMap { flow(of: $0, from: index) } ?? flow(throughArguments: call.arguments, from: index)
+            return Self.union([
+                receiver.flatMap { flow(of: $0, from: index) }, flow(throughArguments: call.arguments, from: index),
+            ])
         }
         if let element = value.as(SubscriptCallExprSyntax.self) {
-            return flow(of: element.calledExpression, from: index) ?? flow(throughArguments: element.arguments, from: index)
+            return Self.union([
+                flow(of: element.calledExpression, from: index), flow(throughArguments: element.arguments, from: index),
+            ])
         }
         if let ternary = value.as(TernaryExprSyntax.self) {
             return flow(ofAny: [ternary.thenExpression, ternary.elseExpression], from: index)
@@ -333,7 +338,12 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
 
     /// 여러 식 가운데 어느 것이든 값이 될 때의 길들. 모두 합친다.
     private func flow(ofAny expressions: [ExprSyntax], from index: Int) -> Flow? {
-        let flows = expressions.compactMap { flow(of: $0, from: index) }
+        Self.union(expressions.map { flow(of: $0, from: index) })
+    }
+
+    /// 온 길들을 모두 합친 것. 하나도 없으면 nil 이다.
+    private static func union(_ flows: [Flow?]) -> Flow? {
+        let flows = flows.compactMap(\.self)
         return flows.isEmpty ? nil : flows.reduce(into: Flow()) { $0.formUnion($1) }
     }
 
