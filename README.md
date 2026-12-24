@@ -1544,8 +1544,9 @@ When overloads take different path arguments, declare each one:
 With `PathKind.items` being `"/a/b"`, `Endpoint(pathKind: .items, method: .get)` is `/a/b`, adding
 `suffix: id` gives `/a/b/{}` and `suffixes: [id, "x"]` gives `/a/b/{}/x`. A function declaration matches,
 like a constructor, only when the call passes its `pathArg`. An unqualified call is not a wrapper call where a
-parameter, local variable or local function hides the name. Among declarations that match a call the choice is
-made in this order, so the order they are written in does not matter here:
+parameter, local variable or local function hides the name. The nearest one decides, so a local name that holds
+the declared function itself (`let send = self.send`) still counts. Among declarations that match a call the
+choice is made in this order, so the order they are written in does not matter here:
 
 1. A declaration is ruled out when an overload the call can reach appends a default for an argument the
    declaration does not mention. If that rules out all of them, the path is `dynamic`. When an overload
