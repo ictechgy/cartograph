@@ -1645,6 +1645,124 @@ struct HTTPStoredPropertyTests {
         }
     }
 
+    private static let delegatingToOld = "init(_ value: Old) { self.init(); route = value.rawValue }"
+
+    private static func implicitUse(of call: String) -> String {
+        "func load() {\n    let e = \(call)(.users)\n    print(e.route)\n}\n"
+    }
+
+    @Test(
+        "제네릭 조건이 걸린 이니셜라이저만 직접 적었으면 프로토콜 익스텐션의 것보다 먼저라고 하지 않는다",
+        arguments: [
+            (inside: "init(_ value: Old) where T == Int { route = value.rawValue }", outside: ""),
+            (inside: "", outside: "extension Endpoint<Int> {\n    \(delegatingToOld)\n}\n"),
+            (inside: "", outside: "extension Endpoint where T == Int {\n    \(delegatingToOld)\n}\n"),
+            (inside: "init(_ value: Old) { route = value.rawValue }", outside: ""),
+        ],
+        ["Serving", "Service"]
+    )
+    func constrainedInitializerBesideAProtocolExtension(own: (inside: String, outside: String), extended: String) {
+        // `T == Int` 일 때만 있는 `init(_: Old)` 는 `Endpoint<String>(.users)` 가 부르지 못한다. Swift 는 프로토콜
+        // 익스텐션의 `init(_: Live)` 를 부른다. 호출이 적은 인자와 조건을 견주지 않으므로 `Endpoint<Int>` 도 정하지
+        // 않는다. 조건 없는 것은 전처럼 먼저다.
+        let endpoint = """
+            private struct Endpoint<T>: Service {
+                var route = ""
+                init() {}
+                \(own.inside)
+            }
+            \(own.outside)
+            """
+        let isConstrained = !own.inside.hasSuffix("Old) { route = value.rawValue }")
+        for call in ["Endpoint<String>", "Endpoint<Int>"] {
+            let source = Self.service(extending: extended) + endpoint + Self.implicitUse(of: call)
+            let facts = Self.scan(files: [source]).flatMap(\.calls).map(\.fact)
+            if isConstrained {
+                #expect(facts.map(\.isDynamic) == [true], "\(call)")
+                #expect(facts.first?.authority == nil, "\(call)")
+            } else {
+                #expect(facts.map(\.channel) == ["/items"], "\(call)")
+                #expect(facts.first?.authority == "api.example.com", "\(call)")
+            }
+        }
+    }
+
+    @Test(
+        "다른 타입에 중첩한 같은 이름의 타입이 적은 이니셜라이저는 그 타입을 만드는 호출의 것이다",
+        arguments: ["private", "fileprivate"], [
+            "enum Other { struct Endpoint { init(_ value: Extra) {} } }",
+            "enum Other {}\nextension Other { struct Endpoint { init(_ value: Extra) {} } }",
+        ]
+    )
+    func initializerOfANamesakeNestedInAnotherType(access: String, nested: String) {
+        // `Endpoint(.users)` 는 이 파일의 최상위 `Endpoint` 를 만든다. 선언의 이름과 맞는 사슬을 모두 모아 부를 수
+        // 있는 것만 남기면 `Other.Endpoint` 의 `init(_: Extra)` 가 혼자 남아 엉뚱한 URL 을 확정한다.
+        let other = """
+            enum Extra: String { case users = "https://other.example.net/test" }
+            \(access) struct Endpoint { init(_ value: Old) {} }
+            \(nested)
+
+            """
+        let calls = { (own: String, call: String) in
+            Self.service() + """
+                private struct Endpoint: Service {
+                    var route = ""
+                    init() {}
+                    \(own)init(_ value: Old) { route = value.rawValue }
+                }
+                func load() {
+                    _ = \(call)(.users)
+                }
+
+                """
+        }
+        for files in [{ [other, $0] }, { [$0, other] }] as [(String) -> [String]] {
+            // 이 파일의 `private init` 은 바깥에서 부르지 못한다. 남는 것은 프로토콜 익스텐션의 것이다.
+            let hidden = Self.scan(files: files(calls("private ", "Endpoint"))).flatMap(\.calls).map(\.fact)
+            #expect(hidden.map(\.isDynamic) == [true])
+            #expect(hidden.first?.authority == nil)
+            let own = Self.scan(files: files(calls("", "Endpoint"))).flatMap(\.calls).map(\.fact)
+            #expect(own.map(\.channel) == ["/items"])
+            #expect(own.first?.authority == "api.example.com")
+            let qualified = Self.scan(files: files(calls("private ", "Other.Endpoint"))).flatMap(\.calls).map(\.fact)
+            #expect(qualified.map(\.channel) == ["/test"])
+            #expect(qualified.first?.authority == "other.example.net")
+        }
+    }
+
+    @Test(
+        "읽지 못한 상위 타입이 있으면 이 호출이 쓰지 못할 수 있는 이니셜라이저로 열거형 인자의 타입을 정하지 않는다",
+        arguments: [
+            (own: "#if DEBUG\n    init(_ value: Old) { route = value.rawValue }\n    #endif", isGeneric: false),
+            (own: "@available(*, unavailable) init(_ value: Old) { route = value.rawValue }", isGeneric: false),
+            (own: "init(_ value: Old) async { route = value.rawValue }", isGeneric: false),
+            (own: "init(_ value: Old) where T == Int { route = value.rawValue }", isGeneric: true),
+            (own: "init(_ value: Old) { route = value.rawValue }", isGeneric: false),
+        ],
+        ["Serving", "Service"]
+    )
+    func restrictedInitializerOfATypeWithAnUnreadSupertype(variant: (own: String, isGeneric: Bool), adopted: String) {
+        // 상속 절의 별칭은 따라가지 않는다. `Endpoint: Serving` 이 `Service` 의 익스텐션에서 `init(_: Live)` 를 받는
+        // 것을 못 봤다고 겨루는 후보가 없다고 하면, 이 빌드가 쓰지 못하는 `init(_: Old)` 로 이전 URL 을 확정한다.
+        let endpoint = """
+            private struct Endpoint\(variant.isGeneric ? "<T>" : ""): \(adopted) {
+                var route = ""
+                init() {}
+                \(variant.own)
+            }
+
+            """
+        let use = Self.implicitUse(of: variant.isGeneric ? "Endpoint<String>" : "Endpoint")
+        let facts = Self.scan(files: [Self.service() + endpoint + use]).flatMap(\.calls).map(\.fact)
+        if variant.own == "init(_ value: Old) { route = value.rawValue }" {
+            #expect(facts.map(\.channel) == ["/items"])
+            #expect(facts.first?.authority == "api.example.com")
+        } else {
+            #expect(facts.map(\.isDynamic) == [true])
+            #expect(facts.first?.authority == nil)
+        }
+    }
+
     @Test("블록이 끝나면 거기서 선언한 지역 변수가 옮겨 받은 값도 끝난다")
     func localCopiesEndWithTheirBlock() {
         let surface = HTTPRouteCallScanner.declarations(source: """

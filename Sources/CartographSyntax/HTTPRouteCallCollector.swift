@@ -420,8 +420,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         }
         let paths = wrapperPaths(arguments[pathIndex].expression, node: node) { [self] expression in
             implicitEnumPathParts(
-                expression, declaration: declaration, labels: arguments.map(\.label),
-                hasTrailingClosures: HTTPSyntax.trailingClosureCount(node) > 0
+                expression, declaration: declaration, labels: arguments.map(\.label), call: node
             ) ?? parts(of: expression, context: context)
         }
         guard !paths.isEmpty else { return }
@@ -467,19 +466,31 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     }
 
     private func implicitEnumPathParts(
-        _ expression: ExprSyntax, declaration: HTTPWrapperDeclaration, labels: [String?],
-        hasTrailingClosures: Bool
+        _ expression: ExprSyntax, declaration: HTTPWrapperDeclaration, labels: [String?], call: FunctionCallExprSyntax
     ) -> [HTTPScannedPart]? {
         let value = BindingCollector.unparenthesized(expression)
         guard let member = value.as(MemberAccessExprSyntax.self), member.base == nil else { return nil }
-        guard !hasTrailingClosures else { return [.value(value)] }
+        guard HTTPSyntax.trailingClosureCount(call) == 0 else { return [.value(value)] }
         let types = surface.pathTypes(
-            of: declaration, labels: labels, from: chain.joined(separator: "."), path: surfacePath
+            of: declaration, labels: labels, callee: Self.constructedTypeNames(call), from: chain, path: surfacePath
         )
         guard let type = types.first else { return [.value(value)] }
         guard let raw = surface.rawValue(ofCase: SyntaxIdentifiers.unescaped(member.declName.baseName.text), inTypeNamed: type),
               !isLexicalTypeShadow(named: type.first ?? "", expression: value) else { return [.value(value)] }
         return [.literal(raw)]
+    }
+
+    /// 생성자 호출이 적은 타입의 이름들. `Self(`·`self.init(`·`.init(` 은 감싸는 타입을 만든다고 보고 `Self` 다.
+    private static func constructedTypeNames(_ call: FunctionCallExprSyntax) -> [String]? {
+        switch HTTPCallee(call.calledExpression) {
+        case let .plain(name): return [name]
+        case let .member(base, name):
+            if HTTPSyntax.isSelfReference(base) { return name == "init" ? ["Self"] : nil }
+            guard let dotted = HTTPSyntax.dottedName(base) else { return nil }
+            return name == "init" ? dotted : dotted + [name]
+        case .implicit: return ["Self"]
+        case nil: return nil
+        }
     }
 
     /// 인자 값의 모양. 동사 판정에 필요한 만큼만 가른다.

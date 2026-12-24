@@ -514,14 +514,21 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     ///
     /// 부를 수 있는지는 이니셜라이저를 적은 타입부터 본다. 다른 파일의 `private struct Endpoint` 가 적은
     /// `init(_ value: Extra)` 는 접근 수준을 적지 않았어도 이 파일의 `Endpoint(.users)` 가 부르는 것이 아니다.
-    /// `#if` 안에 있거나 `@available` 같은 속성이 붙었거나 `async` 인 것은 이 호출이 쓸 수 있는지 모른다. 그런 것만
-    /// 직접 적었으면 프로토콜 익스텐션이 준 것보다 먼저라고 하지 않는다.
+    /// `#if` 안에 있거나 `@available` 같은 속성이 붙었거나 `async` 이거나 제네릭 조건이 걸린 것은 이 호출이 쓸 수
+    /// 있는지 모른다. 그런 것만 직접 적었으면 프로토콜 익스텐션이 준 것보다 먼저라고 하지 않는다. 읽지 못한 상위
+    /// 타입이 있을 때도 그렇다. 거기서 프로토콜 익스텐션이 준 것이 있을 수 있다.
+    ///
+    /// 선언의 이름과 맞는 사슬이 여럿이면(`Endpoint`, `Other.Endpoint`) 호출이 적은 이름을 호출한 자리에서 풀어 그
+    /// 타입이 적은 것만 본다. 어느 타입인지 풀지 못하면 타입을 정하지 않는다.
     ///
     /// - Parameters:
-    ///   - viewer: 호출을 감싸는 타입 사슬. `path` 파일에 적힌 것이다.
+    ///   - callee: 호출이 적은 타입의 이름들(`Other.Endpoint`). 감싸는 타입을 만드는 호출은 `Self` 다. 읽지 못했으면
+    ///     nil 이다.
+    ///   - chain: 호출을 감싸는 타입 사슬. `path` 파일에 적힌 것이다.
     ///   - path: 호출이 있는 파일.
     func pathTypes(
-        of declaration: HTTPWrapperDeclaration, labels: [String?], from viewer: String, path: String
+        of declaration: HTTPWrapperDeclaration, labels: [String?], callee: [String]?, from chain: [String],
+        path: String
     ) -> [[String]] {
         guard declaration.kind == .constructor else { return [] }
         guard let actualIndex = HTTPWrapperBinding.argumentIndex(for: declaration.pathArg, labels: labels) else {
@@ -532,24 +539,21 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
             initializerSetIsComplete(owner: $0, suppliedLabels: labels)
         }) else { return [] }
         let lookup = HTTPSupertypeLookup()
-        /// 호출하는 자리에서 부를 수 있는지. 모르면 nil 이다.
+        let viewer = chain.joined(separator: ".")
+        guard let callee, case let .declared(called) = qualifiedOwner(callee, from: chain, path: path, in: lookup)
+        else { return [] }
         func isCallable(_ viable: HTTPViableSignature) -> Bool? {
-            let traits = viable.signature.traits
-            let isOwnerVisible = isVisible(viable.candidate.declaredOwner, from: viewer, path: path, in: lookup)
-            let isVisible = isVisible(
-                traits.access, declaredIn: viable.candidate.owner, path: traits.path, from: viewer, path: path,
-                in: lookup
-            )
-            if isOwnerVisible == false || isVisible == false { return false }
-            return isOwnerVisible == nil ? nil : isVisible
+            self.isCallable(viable, from: viewer, path: path, in: lookup)
         }
-        /// 조건부 컴파일이나 가용성, `async` 때문에 이 호출이 쓰지 못할 수 있는지.
+        /// 조건부 컴파일이나 가용성, `async`, 제네릭 조건 때문에 이 호출이 쓰지 못할 수 있는지.
         func isRestricted(_ viable: HTTPViableSignature) -> Bool {
             let traits = viable.signature.traits
             return !traits.conditions.isEmpty || !traits.restrictions.isEmpty || traits.isAsync
+                || traits.isConstrained || !viable.candidate.specialization.isEmpty
         }
         var own: [HTTPViableSignature] = []
-        for viable in ownViableSignatures(of: declaration, labels: labels) {
+        for viable in ownViableSignatures(of: declaration, labels: labels)
+        where isSame(viable.candidate.declaredOwner, as: called) {
             guard let isCallable = isCallable(viable) else { return [] }
             if isCallable { own.append(viable) }
         }
@@ -559,9 +563,10 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         }
         // 프로토콜인지는 후보마다 그것을 적은 익스텐션이 확장하는 타입으로 가린다. 별칭으로 적은
         // `extension Serving` 도 프로토콜 익스텐션이다.
+        let mayCompete = !others.isEmpty || !supertypes(of: called, in: lookup).isComplete
         guard !all.mayBeUnresolved(labels, trailingClosures: 0),
               others.allSatisfy({ isProtocol($0.candidate.declaredOwner) }),
-              others.isEmpty || own.contains(where: { !isRestricted($0) }) else { return [] }
+              !mayCompete || own.contains(where: { !isRestricted($0) }) else { return [] }
         let candidates = own.map { viable -> [String]? in
             guard actualIndex < viable.mapping.count else { return nil }
             let parameterIndex = viable.mapping[actualIndex]
@@ -578,6 +583,24 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         let resolved = candidates.compactMap { $0 }
         let unique = Set(resolved.map { $0.joined(separator: ".") })
         return unique.count == 1 ? [resolved[0]] : []
+    }
+
+    /// 호출하는 자리에서 그 시그니처를 부를 수 있는지. 모르면 nil 이다. 시그니처를 적은 타입과 그것을 감싸는 타입이
+    /// 그 자리에서 보이는지부터 본다.
+    ///
+    /// - Parameters:
+    ///   - viewer: 호출을 감싸는 타입 사슬. `path` 파일에 적힌 것이다.
+    func isCallable(
+        _ viable: HTTPViableSignature, from viewer: String, path: String,
+        in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()
+    ) -> Bool? {
+        let traits = viable.signature.traits
+        let isOwnerVisible = isVisible(viable.candidate.declaredOwner, from: viewer, path: path, in: lookup)
+        let isVisible = isVisible(
+            traits.access, declaredIn: viable.candidate.owner, path: traits.path, from: viewer, path: path, in: lookup
+        )
+        if isOwnerVisible == false || isVisible == false { return false }
+        return isOwnerVisible == nil ? nil : isVisible
     }
 
     /// 표면 밖에서 같은 레이블의 initializer가 추가될 수 있으면 enum 문맥 타입을 확정하지 않는다.

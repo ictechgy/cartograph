@@ -27,6 +27,10 @@ struct HTTPCallableTraits: Hashable, Sendable {
     /// 선언을 감싸는 `#if` 가지들의 위치.
     let conditions: Set<Int>
 
+    /// 제네릭 매개변수나 인자에 조건이 걸렸는지. `init(_:) where T == Int` 와 `extension Endpoint<Int>` 에 적은 것은
+    /// 그 인자일 때만 부를 수 있다.
+    var isConstrained: Bool { generics.contains { !$0.isEmpty } }
+
     /// 부를 수 있는 곳도 우선순위도 바꾸지 않는다고 아는 속성.
     private static let harmlessAttributes: Set<String> = [
         "IBAction", "MainActor", "Sendable", "discardableResult", "frozen", "inlinable", "inline", "nonobjc", "objc",

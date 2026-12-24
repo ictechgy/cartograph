@@ -378,7 +378,7 @@ extension HTTPDeclarationSurface {
     }
 
     /// 두 주 선언이 같은 타입인지. 파일을 모르는 쪽은 사슬만 견준다.
-    private func isSame(_ type: HTTPDeclaredType, as other: HTTPDeclaredType) -> Bool {
+    func isSame(_ type: HTTPDeclaredType, as other: HTTPDeclaredType) -> Bool {
         type.chain == other.chain
             && isSameDeclaration(of: type.chain, recordedAt: type.path ?? "", seenFrom: other.path)
     }
