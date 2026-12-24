@@ -288,7 +288,8 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         guard isOwner else { return .none }
         let labels = HTTPSyntax.labels(node.arguments)
         if HTTPWrapperBinding.argumentIndex(for: declaration.pathArg, labels: labels) != nil {
-            return labelsCompatible(node, declaration) ? .match : unmatched(declaration, callee: callee, node: node)
+            return surface.acceptsLabels(labels, of: declaration, isReceiverKnown: true)
+                ? .match : unmatched(declaration, callee: callee, node: node)
         }
         return surface.acceptsOmittedPath(of: declaration, labels: labels)
             ? .defaultPath : unmatched(declaration, callee: callee, node: node)
@@ -308,14 +309,16 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     /// 그 밖의 수신자는 타입 표기나 생성자 바인딩으로 타입을 증명했을 때만 맞는다.
     private func functionMatch(_ declaration: HTTPWrapperDeclaration, callee: HTTPCallee, node: FunctionCallExprSyntax) -> HTTPWrapperMatch {
         let match = functionReceiverMatch(declaration, callee: callee, node: node)
-        let bindsPath = HTTPWrapperBinding.argumentIndex(for: declaration.pathArg, labels: HTTPSyntax.labels(node.arguments)) != nil
+        let labels = HTTPSyntax.labels(node.arguments)
+        guard surface.acceptsLabels(labels, of: declaration, isReceiverKnown: match == .match) else { return .none }
+        let bindsPath = HTTPWrapperBinding.argumentIndex(for: declaration.pathArg, labels: labels) != nil
         return match == .match && !bindsPath ? .missingPath : match
     }
 
     private func functionReceiverMatch(
         _ declaration: HTTPWrapperDeclaration, callee: HTTPCallee, node: FunctionCallExprSyntax
     ) -> HTTPWrapperMatch {
-        guard callee.name == declaration.name, labelsCompatible(node, declaration) else { return .none }
+        guard callee.name == declaration.name else { return .none }
         let isModuleFunction = surface.chains(matching: declaration).isEmpty
         switch callee {
         case .plain:
@@ -344,11 +347,6 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     /// 지금 타입이 같은 이름의 메서드를 선언했는지. 그렇다면 한정 없는 호출은 모듈 함수가 아니다.
     private func declaresMethod(named name: String) -> Bool {
         !chain.isEmpty && surface.functions[chain.joined(separator: ".") + "\0" + name] != nil
-    }
-
-    /// 호출의 인자 레이블이 선언된 시그니처 중 하나와 순서대로 맞는지. 기본값 있는 인자는 건너뛸 수 있다.
-    private func labelsCompatible(_ node: FunctionCallExprSyntax, _ declaration: HTTPWrapperDeclaration) -> Bool {
-        surface.acceptsLabels(HTTPSyntax.labels(node.arguments), of: declaration)
     }
 
     /// 수신자 식의 타입 이름. 파일 안에서 한 가지로만 표기됐거나 생성자로 묶였을 때만 안다.

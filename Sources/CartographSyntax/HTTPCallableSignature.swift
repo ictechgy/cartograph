@@ -71,13 +71,6 @@ enum HTTPParameterKind: Hashable, Sendable {
         return HTTPSyntax.typeBaseName(type).map(listNames.contains) == true
     }
 
-    /// 클로저를 받을 수 있는 타입인지. 별칭(`Completion`)과 제네릭일 수 있는 이름은 받을 수 있다고 본다.
-    static func mayBeClosure(_ type: TypeSyntax) -> Bool {
-        if type.is(FunctionTypeSyntax.self) { return true }
-        if let wrapped = wrapped(type) { return mayBeClosure(wrapped) }
-        return Self(type) == .unknown && !type.is(ArrayTypeSyntax.self)
-    }
-
     private static let listNames: Set<String> = ["Array", "ArraySlice", "ContiguousArray"]
 
     private var arrayKind: Self {
@@ -103,7 +96,7 @@ enum HTTPParameterKind: Hashable, Sendable {
     }
 
     /// 옵셔널·속성·`some`/`any`·한 겹 괄호 안의 타입. 벗길 것이 없으면 nil.
-    private static func wrapped(_ type: TypeSyntax) -> TypeSyntax? {
+    fileprivate static func wrapped(_ type: TypeSyntax) -> TypeSyntax? {
         if let optional = type.as(OptionalTypeSyntax.self) { return optional.wrappedType }
         if let forced = type.as(ImplicitlyUnwrappedOptionalTypeSyntax.self) { return forced.wrappedType }
         if let some = type.as(SomeOrAnyTypeSyntax.self) { return some.constraint }
@@ -113,6 +106,36 @@ enum HTTPParameterKind: Hashable, Sendable {
             return only.type
         }
         return nil
+    }
+}
+
+/// 매개변수 타입의 표기로 후행 클로저를 받을 수 없다고 아는지.
+///
+/// 경로 조각을 가르는 `HTTPParameterKind` 는 타입의 마지막 이름만 본다. 그것으로 후보를 빼면 `Handlers.Error` 가 클로저의
+/// 별칭일 때 실제로 불릴 오버로드가 사라진다. 클로저가 아니라고 증명되는 표기만 따로 가른다.
+enum HTTPClosureFit: Hashable, Sendable {
+    case possible
+    /// 배열·딕셔너리·튜플 표기.
+    case never
+    /// 한정 없는 표준 타입 이름. 별칭이나 제네릭 매개변수가 같은 이름을 쓰면 클로저일 수 있다.
+    case neverUnlessRedefined(String)
+
+    private static let standardNames: Set<String> = [
+        "Array", "Bool", "CGFloat", "Character", "Data", "Date", "Decimal", "Dictionary", "Double", "Float", "Int", "Int32",
+        "Int64", "Set", "StaticString", "String", "Substring", "TimeInterval", "UInt", "URL", "URLRequest", "UUID",
+    ]
+
+    init(_ type: TypeSyntax) {
+        if let wrapped = HTTPParameterKind.wrapped(type) {
+            self = Self(wrapped)
+        } else if type.is(ArrayTypeSyntax.self) || type.is(DictionaryTypeSyntax.self) || type.is(TupleTypeSyntax.self) {
+            self = .never
+        } else if let name = type.as(IdentifierTypeSyntax.self).map({ SyntaxIdentifiers.unescaped($0.name.text) }),
+                  Self.standardNames.contains(name) {
+            self = .neverUnlessRedefined(name)
+        } else {
+            self = .possible
+        }
     }
 }
 
@@ -172,8 +195,8 @@ struct HTTPCallableSignature: Hashable, Sendable {
     let shapes: [HTTPWrapperDeclaration.PathSuffix.ArgumentShape?]
     /// 매개변수마다 주석과 공백을 뺀 타입 표기.
     let typeTexts: [String]
-    /// 매개변수마다 후행 클로저를 받을 수 있는지.
-    let mayTakeClosure: [Bool]
+    /// 매개변수마다 표기로 본 후행 클로저를 받을 수 있는지. 이름이 다시 정의됐는지는 표면을 아는 쪽이 가린다.
+    let closureFits: [HTTPClosureFit]
     let traits: HTTPCallableTraits
     let shadowedTypeNames: Set<String>
     let isInExtension: Bool
@@ -190,7 +213,7 @@ struct HTTPCallableSignature: Hashable, Sendable {
         isVariadic = parameters.map { $0.ellipsis != nil || $0.type.is(PackExpansionTypeSyntax.self) }
         shapes = parameters.map(Self.shape)
         typeTexts = parameters.map { HTTPCallableTraits.text($0.type) }
-        mayTakeClosure = parameters.map { HTTPParameterKind.mayBeClosure($0.type) }
+        closureFits = parameters.map { HTTPClosureFit($0.type) }
         self.traits = traits
         self.shadowedTypeNames = shadowedTypeNames
         self.isInExtension = isInExtension
@@ -207,15 +230,11 @@ struct HTTPCallableSignature: Hashable, Sendable {
 
     /// 호출의 인자마다 매개변수 위치. 이 시그니처로 부를 수 없으면 nil.
     ///
-    /// 후행 클로저는 인자 목록에 없다. `trailingClosures` 를 주면 뒤에 남은 필수 매개변수를 모두 채우고, 남는 클로저도
-    /// 받을 매개변수가 있어야 한다.
+    /// 후행 클로저는 인자 목록에 없다. `trailingClosures` 를 주면 뒤에 남은 필수 매개변수를 그 수만큼 채운다. 그
+    /// 매개변수가 클로저를 받는 타입인지는 `HTTPViableSignature` 가 본다.
     func mapping(_ supplied: [String?], trailingClosures: Int = 0) -> [Int]? {
         guard let mapping = positions(of: supplied, skipping: canOmit) else { return nil }
-        let remaining = remainingParameters(after: mapping)
-        let required = remaining.filter { !canOmit(at: $0) }
-        guard required.count <= trailingClosures, required.allSatisfy({ mayTakeClosure[$0] }),
-              trailingClosures <= remaining.count(where: { mayTakeClosure[$0] }) else { return nil }
-        return mapping
+        return remainingParameters(after: mapping).count { !canOmit(at: $0) } <= trailingClosures ? mapping : nil
     }
 
     /// 후행 클로저가 채우는 매개변수들. 생략할 수 있는 매개변수가 대신 받을 수 있어 하나로 정해지지 않으면 nil.
@@ -224,7 +243,8 @@ struct HTTPCallableSignature: Hashable, Sendable {
         return required.count == trailingClosures ? required : nil
     }
 
-    private func remainingParameters(after mapping: [Int]) -> Range<Int> { (mapping.last.map { $0 + 1 } ?? 0)..<labels.count }
+    /// 넘긴 인자들 뒤에 남은 매개변수. 후행 클로저는 이 가운데 하나에 들어간다.
+    func remainingParameters(after mapping: [Int]) -> Range<Int> { (mapping.last.map { $0 + 1 } ?? 0)..<labels.count }
 
     /// 인자 레이블이 이 시그니처의 순서대로인지. 빠진 필수 인자는 보지 않는다.
     func accepts(_ supplied: [String?]) -> Bool { positions(of: supplied) { _ in true } != nil }

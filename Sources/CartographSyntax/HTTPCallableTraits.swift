@@ -20,7 +20,7 @@ struct HTTPCallableTraits: Hashable, Sendable {
     let isAsync: Bool
     /// 함수의 결과 타입 표기나, 실패할 수 있는 이니셜라이저의 `?`·`!`.
     let result: String
-    /// 제네릭 매개변수와 `where` 절. 감싸는 익스텐션의 `where` 절도 든다.
+    /// 제네릭 매개변수와 `where` 절. 감싸는 익스텐션의 `where` 절과 확장한 타입의 인자(`extension Endpoint<Int>`)도 든다.
     let generics: [String]
     /// 부를 수 있는 곳을 좁히거나 우선순위를 바꿀 수 있는 속성(`@available`, `@_disfavoredOverload` 등).
     let restrictions: Set<String>
@@ -58,7 +58,9 @@ struct HTTPCallableTraits: Hashable, Sendable {
         self.path = path
         conditions = Self.conditions(around: node)
         self.result = result
-        self.generics = (generics + [enclosing?.genericWhereClause.map(Self.text)]).map { $0 ?? "" }
+        self.generics = (generics + [
+            enclosing?.genericWhereClause.map(Self.text), enclosing.map { Self.boundArguments($0.extendedType) },
+        ]).map { $0 ?? "" }
         isStatic = !modifiers.isDisjoint(with: ["static", "class"])
         isMutating = modifiers.contains("mutating")
         isAsync = effects?.asyncSpecifier != nil
@@ -102,6 +104,13 @@ struct HTTPCallableTraits: Hashable, Sendable {
             current = syntax.parent
         }
         return nil
+    }
+
+    /// 확장한 타입에 직접 적은 제네릭 인자. `where T == Int` 와 같은 제약이다. `[Int]` 같은 표기는 통째로 제약이다.
+    private static func boundArguments(_ type: TypeSyntax) -> String {
+        if let identifier = type.as(IdentifierTypeSyntax.self) { return identifier.genericArgumentClause.map(text) ?? "" }
+        guard let member = type.as(MemberTypeSyntax.self) else { return text(type) }
+        return boundArguments(member.baseType) + (member.genericArgumentClause.map(text) ?? "")
     }
 
     private static func conditions(around node: some SyntaxProtocol) -> Set<Int> {

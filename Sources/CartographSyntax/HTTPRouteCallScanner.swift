@@ -59,8 +59,8 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     private var primaryTypeKinds: [String: Set<PrimaryTypeKind>] = [:]
     /// class 주 선언에 적힌 전체 상속 타입 사슬. 첫 타입이 superclass인지 확인한다.
     private var classInheritanceClauses: [String: Set<ClassInheritanceClause>] = [:]
-    /// 주 타입 본문이 직접 initializer를 선언한 소유자.
-    private(set) var primaryInitializerOwners: Set<String> = []
+    /// 본문에 언제나 컴파일되는 initializer가 없는 주 선언이 하나라도 있는 타입 사슬. `#if` 안의 것은 빌드에 따라 없다.
+    private var chainsWithoutInitializer: Set<String> = []
     /// 타입 사슬 → 소유 타입과 바깥 타입이 선언한 제네릭 매개변수 이름.
     private var genericParametersByType: [String: Set<String>] = [:]
     /// 타입 사슬의 마지막 구성 요소들. "프로젝트가 이 이름의 타입을 선언했는가"를 사슬 전체를 훑지 않고 답한다.
@@ -93,6 +93,8 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     var typeAliases: [String: [HTTPTypeAliasDeclaration]] = [:]
     /// 별칭 이름들. 상속 절의 이름이 별칭이면 무엇을 상속하는지 이름으로 알 수 없다.
     var typeAliasNames: Set<String> = []
+    /// 타입의 제네릭 매개변수와 연관 타입의 이름들. 표준 타입과 이름이 같으면 표기만으로 무슨 타입인지 모른다.
+    private(set) var placeholderTypeNames: Set<String> = []
     /// 타입 사슬 → 상속 절에 적힌 타입의 마지막 이름. `inheritedNames` 는 원문이라 `@unchecked Sendable` 과 합성이 남는다.
     var supertypeNames: [String: Set<String>] = [:]
     /// 상속 절에 이름으로 읽지 못한 타입이 있는 사슬.
@@ -111,7 +113,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         typeChains.formUnion(other.typeChains)
         primaryTypeKinds.merge(other.primaryTypeKinds) { $0.union($1) }
         classInheritanceClauses.merge(other.classInheritanceClauses) { $0.union($1) }
-        primaryInitializerOwners.formUnion(other.primaryInitializerOwners)
+        chainsWithoutInitializer.formUnion(other.chainsWithoutInitializer)
         genericParametersByType.merge(other.genericParametersByType) { $0.union($1) }
         typeLastNames.formUnion(other.typeLastNames)
         typeChainsByLastName.merge(other.typeChainsByLastName) { $0.union($1) }
@@ -123,6 +125,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         supertypeNames.merge(other.supertypeNames) { $0.union($1) }
         chainsWithUnreadableSupertypes.formUnion(other.chainsWithUnreadableSupertypes)
         typeAliasNames.formUnion(other.typeAliasNames)
+        placeholderTypeNames.formUnion(other.placeholderTypeNames)
         protocolChains.formUnion(other.protocolChains)
         // 같은 파일을 두 번 합치면(스캔이 이 파일의 표면을 다시 더한다) case 가 겹친다. 위치로 중복을 없앤다.
         // 경로 없이 만든 표면(임베더 기본값)은 위치만으로 파일을 가를 수 없어 중복으로 보지 않는다.
@@ -208,27 +211,28 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         }
     }
 
-    fileprivate mutating func addPrimaryClass(_ chain: [String], inheritance: InheritanceClauseSyntax?) {
-        addPrimaryType(chain, kind: .classType, inheritance: inheritance)
+    fileprivate mutating func addPrimaryClass(_ chain: [String], _ node: ClassDeclSyntax) {
+        addPrimaryType(chain, kind: .classType, members: node.memberBlock, inheritance: node.inheritanceClause)
     }
 
-    fileprivate mutating func addPrimaryStruct(_ chain: [String]) {
-        addPrimaryType(chain, kind: .structType, inheritance: nil)
+    fileprivate mutating func addPrimaryStruct(_ chain: [String], _ node: StructDeclSyntax) {
+        addPrimaryType(chain, kind: .structType, members: node.memberBlock)
     }
 
-    fileprivate mutating func addPrimaryEnum(_ chain: [String]) {
-        addPrimaryType(chain, kind: .enumType, inheritance: nil)
+    fileprivate mutating func addPrimaryEnum(_ chain: [String], _ node: EnumDeclSyntax) {
+        addPrimaryType(chain, kind: .enumType, members: node.memberBlock)
     }
 
-    fileprivate mutating func addPrimaryActor(_ chain: [String]) {
-        addPrimaryType(chain, kind: .actor, inheritance: nil)
+    fileprivate mutating func addPrimaryActor(_ chain: [String], _ node: ActorDeclSyntax) {
+        addPrimaryType(chain, kind: .actor, members: node.memberBlock)
     }
 
     private mutating func addPrimaryType(
-        _ chain: [String], kind: PrimaryTypeKind, inheritance: InheritanceClauseSyntax?
+        _ chain: [String], kind: PrimaryTypeKind, members: MemberBlockSyntax, inheritance: InheritanceClauseSyntax? = nil
     ) {
         let key = chain.joined(separator: ".")
         primaryTypeKinds[key, default: []].insert(kind)
+        if !members.members.contains(where: { $0.decl.is(InitializerDeclSyntax.self) }) { chainsWithoutInitializer.insert(key) }
         guard kind == .classType else { return }
         let types = inheritance?.inheritedTypes.map {
             InheritedType(components: HTTPSyntax.typeComponents($0.type))
@@ -244,15 +248,22 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
 
     /// 컴파일러가 만든 멤버와이즈 이니셜라이저를 쓸 수 있는 타입인지. 그 매개변수는 여기서 읽지 않는다.
     func hasMemberwiseInitializer(_ chain: String) -> Bool {
-        primaryTypeKinds[chain, default: []].contains(.structType) && !primaryInitializerOwners.contains(chain)
+        primaryTypeKinds[chain, default: []].contains(.structType) && chainsWithoutInitializer.contains(chain)
+    }
+
+    /// 주 선언의 본문이 어느 빌드에서나 이니셜라이저를 선언하는지.
+    func alwaysDeclaresInitializer(_ chain: String) -> Bool {
+        isConcreteType(chain) && !chainsWithoutInitializer.contains(chain)
     }
 
     mutating func addGenericParameters(_ names: Set<String>, to chain: [String]) {
         genericParametersByType[chain.joined(separator: "."), default: []].formUnion(names)
+        placeholderTypeNames.formUnion(names)
     }
 
     mutating func addAssociatedType(_ chain: String, name: String, isConditional: Bool) {
         associatedTypes[chain, default: []].append(.init(name: name, isConditional: isConditional))
+        placeholderTypeNames.insert(name)
     }
 
     mutating func addFunction(chain: [String], name: String, signature: HTTPCallableSignature) {
@@ -265,7 +276,6 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         let owner = chain.joined(separator: ".")
         initializers[owner, default: []].append(signature.labels)
         initializerSignatures[owner, default: []].append(signature)
-        if !signature.isInExtension { primaryInitializerOwners.insert(owner) }
     }
 
     /// 실행 가능한 오버로드의 경로 타입을 유일하게 찾는다. 모호하면 해석하지 않는다.
@@ -306,7 +316,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
             let hasApplicableExtensionInitializer = initializerSignatures[owner, default: []].contains {
                 $0.isInExtension && $0.mapping(suppliedLabels) != nil
             }
-            return !hasApplicableExtensionInitializer || primaryInitializerOwners.contains(owner)
+            return !hasApplicableExtensionInitializer || !hasMemberwiseInitializer(owner)
         case .classType:
             guard let clauses = classInheritanceClauses[owner], clauses.count == 1,
                   let clause = clauses.first else { return false }
@@ -567,7 +577,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             node.name.text, node, inheritance: node.inheritanceClause,
             genericParameters: node.genericParameterClause
         )
-        surface.addPrimaryClass(chain, inheritance: node.inheritanceClause)
+        surface.addPrimaryClass(chain, node)
         return result
     }
     override func visitPost(_: ClassDeclSyntax) { pop() }
@@ -576,7 +586,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             node.name.text, node, inheritance: node.inheritanceClause,
             genericParameters: node.genericParameterClause
         )
-        surface.addPrimaryStruct(chain)
+        surface.addPrimaryStruct(chain, node)
         return result
     }
     override func visitPost(_: StructDeclSyntax) { pop() }
@@ -586,7 +596,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             genericParameters: node.genericParameterClause,
             isStringBacked: HTTPRouterSurfaceRecorder.isStringBacked(node.inheritanceClause)
         )
-        surface.addPrimaryEnum(chain)
+        surface.addPrimaryEnum(chain, node)
         return result
     }
     override func visitPost(_: EnumDeclSyntax) { pop() }
@@ -595,7 +605,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             node.name.text, node, inheritance: node.inheritanceClause,
             genericParameters: node.genericParameterClause
         )
-        surface.addPrimaryActor(chain)
+        surface.addPrimaryActor(chain, node)
         return result
     }
     override func visitPost(_: ActorDeclSyntax) { pop() }

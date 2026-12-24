@@ -17,6 +17,8 @@ struct HTTPCallableCandidate {
     /// 같은 이름의 타입이 여러 번 선언됐는지(타깃마다 따로 두는 동명 타입 등).
     let isOwnerDeclaredRepeatedly: Bool
     let signature: HTTPCallableSignature
+    /// 매개변수마다 후행 클로저를 받을 수 있는지. 받을 수 없다고 증명한 것만 false 다.
+    let mayTakeClosure: [Bool]
 }
 
 /// 호출과 맞는 시그니처 하나.
@@ -29,12 +31,16 @@ struct HTTPViableSignature {
 
     var signature: HTTPCallableSignature { candidate.signature }
 
-    /// 레이블이나 후행 클로저 수가 시그니처와 맞지 않으면 nil.
+    /// 레이블이 맞지 않거나 후행 클로저를 모두 받을 수 없는 시그니처면 nil.
     init?(_ candidate: HTTPCallableCandidate, labels: [String?], trailingClosures: Int) {
-        guard let mapping = candidate.signature.mapping(labels, trailingClosures: trailingClosures) else { return nil }
+        let signature = candidate.signature
+        guard let mapping = signature.mapping(labels, trailingClosures: trailingClosures) else { return nil }
+        let remaining = signature.remainingParameters(after: mapping)
+        guard remaining.allSatisfy({ signature.canOmit(at: $0) || candidate.mayTakeClosure[$0] }),
+              trailingClosures <= remaining.count(where: { candidate.mayTakeClosure[$0] }) else { return nil }
         self.candidate = candidate
         self.mapping = mapping
-        closures = candidate.signature.closureParameters(after: mapping, trailingClosures: trailingClosures)
+        closures = signature.closureParameters(after: mapping, trailingClosures: trailingClosures)
     }
 
     /// 호출이 쓰지 않은 인자를 기본값이나 0개로 채운 매개변수가 하나도 없는지.
@@ -134,7 +140,21 @@ extension HTTPDeclarationSurface {
         case .function: functionSignatures[chain + "\0" + declaration.name]
         }
         let isRepeated = isDeclaredRepeatedly(chain)
-        return (signatures ?? []).map { .init(owner: chain, isOwnerDeclaredRepeatedly: isRepeated, signature: $0) }
+        return (signatures ?? []).map { signature in
+            HTTPCallableCandidate(
+                owner: chain, isOwnerDeclaredRepeatedly: isRepeated, signature: signature,
+                mayTakeClosure: signature.closureFits.map { mayTakeClosure($0, shadowedBy: signature.shadowedTypeNames) }
+            )
+        }
+    }
+
+    private func mayTakeClosure(_ fit: HTTPClosureFit, shadowedBy generics: Set<String>) -> Bool {
+        switch fit {
+        case .possible: true
+        case .never: false
+        case let .neverUnlessRedefined(name):
+            generics.contains(name) || typeAliasNames.contains(name) || placeholderTypeNames.contains(name)
+        }
     }
 
     /// 타입이 선언하거나 물려받는 시그니처를 소스에서 모두 볼 수 있는지.
@@ -150,12 +170,16 @@ extension HTTPDeclarationSurface {
 
     /// 호출의 레이블이 선언이 가리키는 심볼의 시그니처와 순서대로 맞을 수 있는지. 시그니처를 모르면 검사하지 않는다.
     ///
-    /// 보지 못한 시그니처가 있을 수 있으면 경로 레이블을 단 호출은 버리지 않는다. 버리면 한계에도 남지 않는다.
-    func acceptsLabels(_ labels: [String?], of declaration: HTTPWrapperDeclaration) -> Bool {
+    /// 보지 못한 시그니처가 있을 수 있으면 경로 인자를 넘긴 호출은 버리지 않는다. 버리면 한계에도 남지 않는다.
+    ///
+    /// - Parameter isReceiverKnown: 소유 타입의 호출이라고 증명했는지. 모르면 경로를 위치로만 넘긴 호출은 근거가 아니다.
+    ///   `subject.send(value)` 같은 동명 호출이 모두 맞는다.
+    func acceptsLabels(_ labels: [String?], of declaration: HTTPWrapperDeclaration, isReceiverKnown: Bool) -> Bool {
         let candidates = candidates(of: declaration)
         if candidates.all.isEmpty || candidates.all.contains(where: { $0.signature.accepts(labels) }) { return true }
-        guard candidates.coverage == .partial, let path = declaration.pathArg.label else { return false }
-        return labels.contains(path)
+        guard candidates.coverage == .partial,
+              let path = HTTPWrapperBinding.argumentIndex(for: declaration.pathArg, labels: labels) else { return false }
+        return isReceiverKnown || labels[path] != nil
     }
 
     /// 선언이 가리키는 심볼의 시그니처를 하나라도 아는지.
@@ -167,7 +191,7 @@ extension HTTPDeclarationSurface {
     func cannotConstruct(_ declaration: HTTPWrapperDeclaration, labels: [String?], trailingClosures: Int) -> Bool {
         let owners = chains(matching: declaration)
         let candidates = candidates(of: declaration)
-        return !owners.isEmpty && owners.allSatisfy(primaryInitializerOwners.contains) && candidates.coverage == .complete
+        return !owners.isEmpty && owners.allSatisfy(alwaysDeclaresInitializer) && candidates.coverage == .complete
             && candidates.viable(labels, trailingClosures: trailingClosures).isEmpty
     }
 

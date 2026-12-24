@@ -114,6 +114,54 @@ struct HTTPWrapperSelectionTests {
         }
     }
 
+    @Test("확장한 타입에 직접 적은 제네릭 인자도 부를 수 있는 곳을 좁힌다")
+    func preferenceComparesBoundGenericArguments() {
+        let long = "(path: String, suffix: String = \"details\")"
+        for (constraint, expected) in [
+            ("Endpoint<Int>", "GET ?/items"), ("Endpoint where T == Int", "GET ?/items"), ("App.Endpoint<Int>", "GET ?/items"),
+            // 인자를 적지 않은 익스텐션은 아무것도 좁히지 않는다.
+            ("Endpoint", "GET /items"), ("App.Endpoint", "GET /items"),
+        ] {
+            for (name, wrappers) in [
+                ("init", [Self.constructor(), Self.constructor(Self.scalar)]),
+                ("func send", [Self.function(), Self.function(Self.scalar)]),
+            ] {
+                let primary = "enum App { struct Endpoint<T> { \(name)\(long) {} } }"
+                let bound = "extension \(constraint) { \(name)(path: String) {} }"
+                for types in [[primary, bound], [bound, primary]] {
+                    let source = (constraint.hasPrefix("App.") ? types : types.map {
+                        $0.replacing("enum App { ", with: "").replacing("} } }", with: "} }")
+                    }).joined(separator: "\n") + """
+
+                        func load(api: Endpoint<String>) {
+                            CALL(path: "/items")
+                            CALL(path: "/orders", suffix: "list")
+                        }
+                        """.replacing("CALL", with: name == "init" ? "_ = Endpoint" : "api.send")
+                    let result = Self.inBothOrders(source, wrappers, "\(source)")
+                    #expect(Self.routes(result) == [expected, "GET /orders/list"], "\(source)")
+                }
+            }
+        }
+        // 바깥 타입에 적은 인자도 제약이다.
+        let nested = """
+            enum App<T> { struct Endpoint { init\(long) {} } }
+            extension App<Int>.Endpoint { init(path: String) {} }
+            func load() { _ = App<String>.Endpoint(path: "/items") }
+            """
+        #expect(Self.routes(Self.inBothOrders(nested, [Self.constructor(), Self.constructor(Self.scalar)])) == ["GET ?/items"])
+        // 같은 인자로 확장한 자리의 오버로드끼리는 그대로 우선한다.
+        let source = """
+            struct Endpoint<T> {}
+            extension Endpoint<Int> { init(path: String) {} }
+            extension Endpoint<Int> { init\(long) {} }
+            func load() { let api: Endpoint<Int> = Endpoint(path: "/items") }
+            """
+        #expect(Self.routes(Self.inBothOrders(source, [Self.constructor(), Self.constructor(Self.scalar)])) == ["GET ?/items"])
+        let explicit = source.replacing("struct Endpoint<T> {}", with: "struct Endpoint<T> { init() {} }")
+        #expect(Self.routes(Self.inBothOrders(explicit, [Self.constructor(), Self.constructor(Self.scalar)])) == ["GET /items"])
+    }
+
     @Test("함수의 종류·결과·접근 수준이 갈리면 기본값 없는 오버로드를 우선하지 않는다")
     func preferenceComparesFunctionTraits() {
         let long = "func send(path: String, suffix: String = \"details\")"
@@ -182,6 +230,75 @@ struct HTTPWrapperSelectionTests {
             let result = Self.inBothOrders(source, [Self.constructor(), Self.constructor(Self.scalar)], "\(members)")
             #expect(Self.routes(result) == [expected], "\(members)")
             #expect(result.counts == RouteCallScanCounts(), "\(members)")
+        }
+    }
+
+    @Test("표준 타입과 이름이 같은 별칭·제네릭·연관 타입은 클로저일 수 있어 후보에서 빼지 않는다")
+    func redefinedTypeNamesMayBeClosures() {
+        let members = """
+            init(path: String, completion: (Int) -> Void) {}
+            init(path: String, suffix: String = "details", completion: TYPE) {}
+            """
+        for (types, type, expected) in [
+            ("enum Handlers { typealias Error = (Swift.Error) -> Void }\nstruct Endpoint { MEMBERS }", "Handlers.Error", "GET ?/items"),
+            ("enum Handlers { typealias Failure = (Swift.Error) -> Void }\nstruct Endpoint { MEMBERS }", "Handlers.Failure", "GET ?/items"),
+            ("import Kit\nstruct Endpoint { MEMBERS }", "Handlers.Data", "GET ?/items"),
+            ("struct Endpoint { typealias Data = (Swift.Error) -> Void\nMEMBERS }", "Data", "GET ?/items"),
+            ("struct Endpoint { typealias Data = (Swift.Error) -> Void\nMEMBERS }", "@escaping Data", "GET ?/items"),
+            ("struct Endpoint { typealias Data = (Swift.Error) -> Void\nMEMBERS }", "Data?", "GET ?/items"),
+            ("struct Endpoint<Data> { MEMBERS }", "Data", "GET ?/items"),
+            ("protocol Request { associatedtype Data }\nstruct Endpoint: Request { MEMBERS }", "Data", "GET ?/items"),
+            // 아무도 다시 정의하지 않은 표준 타입과 배열·딕셔너리·튜플은 클로저를 받지 못한다.
+            ("struct Endpoint { MEMBERS }", "Data", "GET /items"), ("struct Endpoint { MEMBERS }", "Data?", "GET /items"),
+            ("struct Endpoint { MEMBERS }", "[Handlers.Error]", "GET /items"),
+            ("struct Endpoint { MEMBERS }", "[String: Handlers.Error]", "GET /items"),
+            ("struct Endpoint { MEMBERS }", "(Int, Handlers.Error)", "GET /items"),
+        ] {
+            let source = types.replacing("MEMBERS", with: "\n" + members.replacing("TYPE", with: type) + "\n") + """
+
+                func load() {
+                    _ = Endpoint(path: "/items") { (error: Swift.Error) in print(error) }
+                    _ = Endpoint(path: "/users", suffix: "list") { _ in }
+                }
+                """
+            // 클로저를 받지 못하는 타입이면 둘째 호출은 성립하지 않는다. 첫 호출만 견준다.
+            let result = Self.scan(source, [Self.constructor(Self.scalar)])
+            #expect(Self.routes(result).first == expected, "\(source)")
+            if expected == "GET ?/items" {
+                #expect(Self.routes(result) == [expected, "GET /users/list"], "\(source)")
+                #expect(result.counts.wrapperSuffixUnresolvedSites.map(\.names) == [["suffix"]], "\(source)")
+            }
+        }
+        // 함수 자신의 제네릭 매개변수.
+        let generic = """
+            struct Endpoint {
+                init(path: String, completion: (Int) -> Void) {}
+                init<Data>(path: String, suffix: String = "details", completion: Data) {}
+            }
+            func load() { _ = Endpoint(path: "/items") { (error: Swift.Error) in print(error) } }
+            """
+        #expect(Self.routes(Self.scan(generic, [Self.constructor(Self.scalar)])) == ["GET ?/items"])
+    }
+
+    @Test("다른 파일의 별칭이 표준 타입 이름을 다시 정의해도 클로저 후보를 빼지 않는다")
+    func redefinedTypeNamesAcrossFiles() {
+        let main = """
+            struct Endpoint {
+                init(path: String, completion: (Int) -> Void) {}
+                init(path: String, suffix: String = "details", completion: Data) {}
+            }
+            func load() { _ = Endpoint(path: "/items") { (error: Swift.Error) in print(error) } }
+            """
+        for (other, expected) in [
+            ("typealias Data = (Swift.Error) -> Void", "GET ?/items"), ("typealias Payload = (Swift.Error) -> Void", "GET /items"),
+            ("extension Endpoint { typealias Data = (Swift.Error) -> Void }", "GET ?/items"),
+            ("struct Box<Data> {}", "GET ?/items"), ("protocol Sink { associatedtype Data }", "GET ?/items"),
+        ] {
+            var surface = HTTPRouteCallScanner.declarations(source: main, path: "/p/Main.swift")
+            surface.merge(HTTPRouteCallScanner.declarations(source: other, path: "/p/Other.swift"))
+            let result = HTTPRouteCallScanner(wrappers: [Self.constructor(Self.scalar)], surface: surface)
+                .scan(source: main, path: "/p/Main.swift")
+            #expect(Self.routes(result) == [expected], "\(other)")
         }
     }
 
@@ -344,6 +461,56 @@ struct HTTPWrapperSelectionTests {
         }
     }
 
+    @Test("조건부로만 컴파일되는 생성자는 멤버와이즈 생성자를 가리지 않는다")
+    func conditionalInitializersKeepTheMemberwiseOne() {
+        let request = """
+            protocol Request { var path: String { get set }; var suffix: String { get set }; init() }
+            extension Request {
+                init(path: String, suffix: String = "details") {
+                    self.init()
+                    self.path = path
+                    self.suffix = suffix
+                }
+            }
+
+            """
+        let stored = "var path = \"/\"\nvar suffix = \"actual\""
+        for (type, expected) in [
+            ("struct Endpoint: Request {\n\(stored)\n#if DEBUG\ninit() {}\n#endif\n}", "GET ?/items"),
+            ("struct Endpoint: Request {\n\(stored)\n#if os(iOS)\n#if DEBUG\ninit() {}\n#endif\n#endif\n}", "GET ?/items"),
+            ("struct Endpoint: Request {\n\(stored)\n#if DEBUG\nstatic let debug = true\n#else\ninit() {}\n#endif\n}", "GET ?/items"),
+            // 익스텐션의 생성자도 멤버와이즈 생성자를 가리지 않는다.
+            ("struct Endpoint: Request {\n\(stored)\n}\nextension Endpoint { init() {} }", "GET ?/items"),
+            // 본문에 언제나 있거나, 타입째로 조건부면 타입이 있는 빌드에는 생성자도 있다.
+            ("struct Endpoint: Request {\n\(stored)\ninit() {}\n}", "GET /items/details"),
+            ("struct Endpoint: Request {\n\(stored)\ninit() {}\n#if DEBUG\ninit(debug: Bool) {}\n#endif\n}", "GET /items/details"),
+            ("#if DEBUG\nstruct Endpoint: Request {\n\(stored)\ninit() {}\n}\n#endif", "GET /items/details"),
+            // 멤버와이즈 생성자는 struct 에만 있다.
+            ("final class Endpoint: Request {\n\(stored)\n#if DEBUG\ninit() {}\n#else\ninit() {}\n#endif\n}", "GET /items/details"),
+        ] {
+            let source = request + type + "\nfunc load() {\n_ = Endpoint(path: \"/items\")\n_ = Endpoint(path: \"/users\", suffix: \"list\")\n}"
+            let result = Self.scan(source, [Self.constructor(Self.scalar)])
+            #expect(Self.routes(result) == [expected, "GET /users/list"], "\(type)")
+            let unresolved = expected == "GET ?/items" ? [["suffix"]] : []
+            #expect(result.counts.wrapperSuffixUnresolvedSites.map(\.names) == unresolved, "\(type)")
+        }
+    }
+
+    @Test("조건부 생성자만 보고 컴파일러가 만든 생성자로 부르는 호출을 다른 타입의 것이라 하지 않는다")
+    func conditionalInitializersDoNotRejectCalls() {
+        for (type, call, unmatched) in [
+            ("struct Endpoint {\nvar id = 0\n#if DEBUG\ninit(path: String) {}\n#endif\n}", "Endpoint(id: 3)", 1),
+            ("struct Endpoint {\nvar id = 0\ninit(path: String) {}\n}", "Endpoint(id: 3)", 0),
+            // 생성자를 선언하지 않은 class 에는 `init()` 이 있다.
+            ("final class Endpoint {\n#if DEBUG\ninit(path: String) {}\n#endif\n}", "Endpoint()", 1),
+            ("final class Endpoint {\ninit(path: String) {}\n}", "Endpoint()", 0),
+        ] {
+            let result = Self.scan("\(type)\nfunc load() { _ = \(call) }", [Self.constructor()])
+            #expect(Self.routes(result).isEmpty, "\(type)")
+            #expect(result.counts.unmatchedConstructorSites.count == unmatched, "\(type)")
+        }
+    }
+
     @Test("보지 못한 후보가 있어도 호출이 넘긴 suffix 를 모르는 선언은 근거로 삼지 않는다")
     func unseenCandidatesOnlyFollowMatchingDeclarations() {
         let suffixes: [Suffix] = [.argument(.init(label: "suffixes"), shape: .array)]
@@ -396,6 +563,68 @@ struct HTTPWrapperSelectionTests {
         // 후보를 모두 봤으면 레이블이 맞지 않는 호출은 같은 이름의 다른 함수다.
         let known = Self.scan("final class Endpoint \(child)", [Self.function(Self.scalar)])
         #expect(Self.routes(known) == ["GET /users/more"])
+    }
+
+    @Test("위치로 선언한 경로도 보지 못한 시그니처가 있으면 호출을 버리지 않고, 수신자를 모르는 동명 호출은 세지 않는다")
+    func positionalPathsOfUnseenFunctionsAreAccepted() {
+        let wrapper = HTTPWrapperDeclaration(
+            language: "swift", kind: .function, owner: "Endpoint", name: "send", methodArg: nil,
+            pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root, pathSuffix: Self.scalar
+        )
+        let members = """
+            func send(_ path: String, suffix: String) {}
+                func load() {
+                    send("/items", secure: true)
+                    self.send("/orders", secure: true)
+                    send("/users", suffix: "more")
+                }
+            """
+        let base = "class Base { func send(_ path: String, suffix: String = \"details\", secure: Bool) {} }\n"
+        for types in [
+            base + "typealias Parent = Base\nfinal class Endpoint: Parent {\n    \(members)\n}",
+            "import Kit\nfinal class Endpoint: KitClient {\n    \(members)\n}",
+        ] {
+            let source = types + """
+
+                func run(api: Endpoint, subject: PassthroughSubject<String, Never>) {
+                    api.send("/carts", secure: true)
+                    subject.send("/unknown", secure: true)
+                    makeClient().send("/unknown", secure: true)
+                }
+                """
+            let result = Self.scan(source, [wrapper])
+            #expect(Self.routes(result) == ["GET ?/items", "GET ?/orders", "GET /users/more", "GET ?/carts"], "\(types)")
+            #expect(result.counts.wrapperSuffixUnresolvedSites.map(\.names) == [["suffix"], ["suffix"], ["suffix"]], "\(types)")
+            #expect(result.counts.unprovenReceiverSites.isEmpty, "\(types)")
+            #expect(result.callsByWrapper == [0: 4], "\(types)")
+        }
+        // 후보를 모두 봤으면 레이블이 맞지 않는 호출은 같은 이름의 다른 함수다.
+        let known = Self.scan("final class Endpoint {\n    \(members)\n}", [wrapper])
+        #expect(Self.routes(known) == ["GET /users/more"])
+        #expect(known.counts == RouteCallScanCounts())
+    }
+
+    @Test("위치로 선언한 경로의 생성자 호출도 보지 못한 시그니처가 있으면 사실로 남긴다")
+    func positionalPathsOfUnseenInitializersAreAccepted() {
+        let wrapper = HTTPWrapperDeclaration(
+            language: "swift", kind: .constructor, owner: "Endpoint", name: "init", methodArg: nil,
+            pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root, pathSuffix: Self.scalar
+        )
+        let source = """
+            class Base { init(_ path: String, suffix: String = "details", secure: Bool) {} }
+            typealias Parent = Base
+            final class Endpoint: Parent {}
+            extension Endpoint { convenience init(_ path: String, suffix: String) { self.init(path, suffix: suffix, secure: true) } }
+            func load() {
+                _ = Endpoint("/items", secure: true)
+                _ = Endpoint("/users", suffix: "more")
+                _ = Other("/unknown", secure: true)
+            }
+            """
+        let result = Self.scan(source, [wrapper])
+        #expect(Self.routes(result) == ["GET ?/items", "GET /users/more"])
+        #expect(result.counts.wrapperSuffixUnresolvedSites.map(\.names) == [["suffix"]])
+        #expect(result.counts.unmatchedConstructorSites.isEmpty)
     }
 
     @Test("suffix 인자가 상속한 시그니처에만 있으면 레이블을 잘못 적은 선언이 아니다")
