@@ -9,6 +9,7 @@ public final class InMemoryFileSystem: FileSystem, @unchecked Sendable {
     private let lock = NSLock()
     private var files: [String: Data] = [:]
     private var readErrors: [String: CocoaError.Code] = [:]
+    private var savesAfterNextRead: [String: Data] = [:]
     public let currentDirectoryPath: String
 
     /// 메모리 파일 시스템은 링크를 모델링하지 않으며 절대 경로를 키로 사용한다.
@@ -47,8 +48,15 @@ public final class InMemoryFileSystem: FileSystem, @unchecked Sendable {
         try lock.withLock {
             if let code = readErrors[path] { throw CocoaError(code) }
             guard let data = files[path] else { throw CocoaError(.fileNoSuchFile) }
+            if let saved = savesAfterNextRead.removeValue(forKey: path) { files[path] = saved }
             return data
         }
+    }
+
+    /// 다음 읽기가 끝나자마자 이 내용으로 저장한다. 읽기와 쓰기 사이에 편집기가 저장하는 경쟁을 시간에 기대지 않고
+    /// 재현한다.
+    public func saveAfterNextRead(of path: String, contents: String) {
+        lock.withLock { savesAfterNextRead[path] = Data(contents.utf8) }
     }
 
     /// 파일의 존재와 독립적으로 읽기 실패를 주입해 권한 오류를 삭제로 오인하는 경로를 검증한다.

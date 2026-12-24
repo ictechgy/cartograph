@@ -25,10 +25,11 @@ spec.loader.exec_module(shared)
 run, require, compare = shared.run, shared.require, shared.compare
 
 CORPUS = Path(__file__).resolve().parents[1] / "Fixtures/IgnoredSourceCorpus"
-# 템플릿 → 사본 안의 무시 경로. 앞의 둘은 SwiftPM 이 컴파일하고, 마지막은 타깃 밖이라 컴파일되지 않는다.
+# 템플릿 → 사본 안의 무시 경로. 앞의 셋은 SwiftPM 이 컴파일하고, 마지막은 타깃 밖이라 컴파일되지 않는다.
 IGNORED_FILES = {
     "GeneratedAccessors.swift.txt": "Sources/IgnoredSources/GeneratedAccessors.swift",
     "R.generated.swift.txt": "Sources/IgnoredSources/R.generated.swift",
+    "GeneratedClient.swift.txt": "Sources/Client/GeneratedClient.swift",
     "WorktreeCaller.swift.txt": ".claude/worktrees/copy/Sources/IgnoredSources/WorktreeCaller.swift",
 }
 # 무시된 링크 → 추적 파일. 링크를 무시 소스로 다시 읽으면 추적된 죽은 코드가 부르는 선언이 살아남는다.
@@ -50,10 +51,20 @@ EXPECTED_STATES = {
     "usedByGenerated": ("retained", "ignoredSourceReference"),
     "fallbackTitle": ("retained", "ignoredSourceReference"),
     "AdoptedByGenerated": ("retained", "ignoredSourceReference"),
+    # 케이스에는 소유 열거형이 살아야 성립하는 근거도 있다. 직접 쓴 표식이 그 조건을 이겨야 열거형까지 남는다.
+    "fastByGenerated": ("retained", "ignoredSourceReference"),
+    "activeByGenerated": ("retained", "ignoredSourceReference"),
+    "slowMode": ("retained", "rawRepresentableEnumCase"),
+    "inactiveFlag": ("retained", "caseIterableEnumCase"),
+    # 규약 근거도 있지만 대표 사유는 무시 소스다. redundant-public 은 사유가 아니라 표식을 보고 침묵해야 한다.
+    "PublicAdder.dynamicallyCall(withArguments:)": ("retained", "ignoredSourceReference"),
+    # 무시 파일과 무관하다. 속성은 상위 클래스에만 있어 상속 관계로만 규약을 알아볼 수 있다.
+    "Named.dynamicallyCall(withKeywordArguments:)": ("retained", "dynamicCallableRequirement"),
     "neverCalled": ("unreachable", None),
     "usedOnlyByUncompiledCopy": ("unreachable", None),
     "usedOnlyByExcludedGenerated": ("unreachable", None),
     "ExtendedOnly": ("unreachable", None),
+    "ExtendedOnlyMode": ("unreachable", None),
     "DeadCallee": ("unreachable", None),
 }
 
@@ -110,8 +121,12 @@ def materialize(project: Path, output: Path) -> list[str]:
     return ignored
 
 
+def messages(document: dict, rule: str) -> list[str]:
+    return sorted(row["message"] for row in document["diagnostics"] if row["ruleIdentifier"] == rule)
+
+
 def unused_messages(document: dict) -> list[str]:
-    return sorted(row["message"] for row in document["diagnostics"] if row["ruleIdentifier"] == "unused-symbol")
+    return messages(document, "unused-symbol")
 
 
 def exclusion_limitation(document: dict) -> str:
@@ -121,10 +136,13 @@ def exclusion_limitation(document: dict) -> str:
 
 
 def verify_findings(harness: shared.Harness, project: Path, ignored: list[str]) -> None:
-    """미사용 목록 전체와, 무시 파일에서 나온 진단·정점이 없는지 본다."""
+    """미사용·redundant-public 목록 전체와, 무시 파일에서 나온 진단·정점이 없는지 본다."""
     dead = harness.document("dead", ["dead", "--report-format", "json"])
     expected = (project / "expected-unused.txt").read_text().splitlines()
     compare(unused_messages(dead), expected, "complete unused-symbol inventory")
+    # 무시 파일이 쓰는 공개 선언에 internal 을 권하면 그 호출자나 다른 모듈의 `value(1)` 이 컴파일되지 않는다.
+    expected_public = (project / "expected-redundant-public.txt").read_text().splitlines()
+    compare(messages(dead, "redundant-public"), expected_public, "complete redundant-public inventory")
     paths = {row["location"]["path"] for row in dead["diagnostics"] if row.get("location")}
     require(not any(path.endswith(tuple(ignored)) for path in paths), f"Ignored file produced findings: {paths}")
     limitation = exclusion_limitation(dead)

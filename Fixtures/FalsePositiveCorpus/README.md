@@ -21,6 +21,7 @@ nothing. Building against SwiftUI measured at 7 seconds, so fidelity won.
 | File | Pattern | Was reported as unused |
 |---|---|---|
 | `PropertyWrappers.swift` | a property read only through `$projected` | the wrapped property |
+| `PropertyWrappers.swift` | a wrapper on a class property, which the compiler reads and writes through `static subscript(_enclosingInstance:wrapped:storage:)`, and a call through a `@dynamicCallable` value; found in the 2026-12 parallel review of cartograph 0.30.0 (`e69bfc5`) | the subscript and everything only it calls, and `dynamicallyCall(withArguments:)`; an ordinary subscript and method beside them, members that only share the `dynamicallyCall` name (another label, `static`, a property) and a `@dynamicCallable` type nobody creates stay reported |
 | `Accessors.swift` | calls inside a getter and a `willSet` | the callee |
 | `Enums.swift` | a case consumed only through `allCases` | the case |
 | `Names.swift` | `` `default` ``, `init?(rawValue:)` | analysed as internal, then unused |
@@ -67,8 +68,15 @@ apart, an `Equatable` enum nobody constructs (HealthMap's `HealthMapListSectionS
 cases used to be reported one by one while the enum itself was not), and a struct kept alive only by
 its synthesized memberwise initializer (`NotificationPreferencesController`).
 
+Also reported on purpose, from the 2026-12 parallel review of cartograph 0.30.0 (`e69bfc5`): a raw-value
+enum and a `CaseIterable` enum nothing refers to. `init(rawValue:)` and `allCases` used to keep the cases,
+and the cases kept the enum, so neither was ever reported.
+
 Retained on purpose, in the same file: a view used only inside another view's body, a struct built
-only through its memberwise initializer, and a type used only as an enum case's associated value.
+only through its memberwise initializer, and a type used only as an enum case's associated value. So are
+the cases of an enum created only through `init(rawValue:)`, and `CodingKeys` whose conformance is written
+through a type alias or a project protocol: synthesized coding leaves no reference to them, so treating
+them as plain raw-value cases would report the keys of a live type.
 The users live in `exerciseRetentionShapes()` inside the module rather than in `main.swift`, because
 a synthesized initializer is internal and giving these types an explicit `public init` would delete
 the very shape the case exists to test.

@@ -20,6 +20,8 @@ public enum SymbolAttribute: String, Codable, Sendable, CaseIterable {
     case dynamicReplacement
     /// `subscript(dynamicMember:)`.
     case dynamicMemberLookup
+    /// `@dynamicCallable` 타입. 값을 함수처럼 부르는 자리를 컴파일러가 `dynamicallyCall` 호출로 바꾼다.
+    case dynamicCallable
     /// `@IBOutlet`.
     case interfaceBuilderOutlet
     /// `@IBAction`.

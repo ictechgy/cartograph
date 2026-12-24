@@ -357,11 +357,11 @@ Sources/Net/Client.swift:12:12: warning: class 'Net.Client' is referenced only w
 
 모듈 자신이 유일한 사용자인 public 선언은 public일 필요가 없습니다. 판정은 보수적인 두
 질문입니다. 다른 모듈에서 온 참조가 있는가? 출처 모듈이 선언 모듈임을 증명할 수 없는 참조가
-있으면 보고하지 않습니다. 다른 공개 선언의 인터페이스가 이 선언을 참조하는가? 시그니처·상속
-절·제네릭 제약·기본값의 타입 표기는 대상을 public으로 유지하고, 함수나 접근자 본문 안의
-사용은 그렇지 않습니다 — 구문 분석이 참조마다 어느 쪽인지 분류하고, 자리를 판단하지 못한
-참조는 인터페이스 사용으로 셉니다. 오버라이드, 프로토콜 요구사항, 프로토콜 증인, 열거형
-케이스, `@objc`/`@objcMembers`/`@IBOutlet`/`dynamic`/`@NSManaged` 표식이 이미 붙은 선언은
+있거나 컴파일러가 색인한 Git 무시 소스가 쓰면 보고하지 않습니다. 다른 공개 선언의
+인터페이스가 이 선언을 참조하는가? 시그니처·상속 절·제네릭 제약·기본값의 타입 표기는
+대상을 public으로 유지하고, 함수나 접근자 본문 안의 사용은 그렇지 않습니다 — 구문 분석이
+참조마다 어느 쪽인지 분류하고, 자리를 판단하지 못한 참조는 인터페이스 사용으로 셉니다.
+오버라이드, 프로토콜 요구사항, 프로토콜 증인, 열거형 케이스, `@objc`/`@objcMembers`/`@IBOutlet`/`dynamic`/`@NSManaged` 표식이 이미 붙은 선언은
 보고하지 않습니다. 참조가 아예 없는 선언도 보고하지 않습니다 — 미사용 여부는
 `unused-symbol`이 따로 답합니다. `retain_public`이 켜져 있으면 이 규칙은 침묵합니다 — 그
 설정은 공개 표면이 의도적이라고 선언한 것이고, 모듈이 자기 공개 API를 읽는다는 이유로 표면
@@ -412,13 +412,16 @@ cartograph fix --apply --verify-command '["swift","build","--build-tests"]'
 
 기계적으로 고칠 수 있는 경고는 딱 두 종류입니다. `unused-import`는 import 선언을 지우고,
 `unused-parameter`는 파라미터의 내부 이름을 없애되 인자 레이블은 유지합니다
-(`func f(retry:)`는 `func f(retry _:)`가 됩니다 — 레이블은 절대 떨어지지 않습니다).
+(`func f(retry:)`는 `func f(retry _:)`가 됩니다 — 레이블은 절대 떨어지지 않습니다). 첨자의 홑이름은
+레이블이 아니므로 `subscript(index: Int)`는 `subscript(_: Int)`가 됩니다.
 `dead`가 보고하는 나머지는 사람의 판단이 필요합니다.
 
 기본은 드라이런입니다. 편집은 위치로 밀어 넣지 않고 **지금 소스**에서 다시 찾습니다:
 기록된 자리의 선언이 요청과 일치해야 하고, import 줄에 다른 코드가 없어야 하며,
-고쳐 쓴 파일이 다시 파싱되어야 씁니다. 이 검사를 통과하지 못한 편집은 추측하지 않고
-이유와 함께 건너뜁니다. 쓰기는 파일 단위로 원자적이고, 베이스라인이 이미 받아들였거나
+고쳐 쓴 파일이 다시 파싱되어야 씁니다. 파일의 바이트도 분석이 읽은 것과 같아야 합니다. `fix`가 도는
+동안 저장한 파일은 `sourceChanged`로 건너뛰며, 다시 읽을 때와 쓰기 직전에 확인합니다. 이 검사를 통과하지
+못한 편집은 추측하지 않고 이유와 함께 건너뜁니다. 쓰기는 파일 단위로 원자적이지만 파일을 잠그지는
+않으므로 적용하는 동안에는 다른 편집을 멈추세요. 베이스라인이 이미 받아들였거나
 (`baseline`이 두 종류를 모두 기록합니다) `--since` 범위 밖인 발견은 건드리지 않습니다.
 `--apply` 없이 `--strict`를 주면 계획이 남아 있는 동안 실패하고, `--apply`와 함께면 건너뛴
 편집이 있을 때만 실패합니다.
@@ -431,7 +434,8 @@ Sources/Net/Client.swift:42:30: parameter 'retry' of 'Net.fetch(_:retry:)' is ne
 ```
 
 새로 빌드한 인덱스에서 돌리세요. 계획은 `dead`가 읽는 같은 인덱스에서 나오고, 인덱스가
-낡으면 편집이 잘못된 자리에 가지 않고 건너뛰어집니다. `--format json`은 각 편집의 파일·위치·
+낡으면 편집이 잘못된 자리에 가지 않고 건너뛰어집니다. 인덱스 유닛이 쓰인 뒤에 고친 파일은 다시 빌드할
+때까지 `unused-import`를 내지 않습니다. 그 뒤에 더한 사용처를 인덱스가 볼 수 없기 때문입니다. `--format json`은 각 편집의 파일·위치·
 규칙·대체 텍스트를 담은 `mechanical-fixes` 문서를 돌려줍니다.
 
 `--verify-command`는 JSON argv 배열이며 실제 프로젝트 루트에서 상속한 환경으로 직접 실행합니다.
@@ -1684,11 +1688,12 @@ cartograph baseline --write .cartograph-baseline.json
 ```
 
 지금 있는 발견을 기록해 두고 *새로 생긴* 것만 빌드를 실패시킵니다. 지문은 USR 기반이라
-코드를 파일 안에서 위아래로 옮겨도 억제한 발견이 되살아나지 않습니다. `fix`가 다루는
-`unused-import`·`unused-parameter` 경고도 기록하므로 드라이런 `fix --strict`는 새로 생긴
-것으로만 실패하고, `dead`는 그 경고를 억제한 수로 셉니다. import에는 USR이 없어 파일과
-가져오는 이름으로 식별하며, 파일은 프로젝트 루트 기준 상대 경로로 적습니다 — 커밋한
-베이스라인이 다른 경로의 체크아웃에서도 맞습니다. 프로젝트 루트 밖 파일은 절대 경로 그대로입니다.
+코드를 파일 안에서 위아래로 옮겨도 억제한 발견이 되살아나지 않습니다. `dead`가 내는 경고
+(`unused-import`·`unused-parameter`·`assign-only`·`superfluous-ignore`·`redundant-public`)를 전부
+기록하므로 `dead`는 받아들인 경고를 억제한 수로 세고, 드라이런 `fix --strict`는 새로 생긴 것으로만
+실패합니다. import와 파일 범위 `cartograph:ignore:all` 주석에는 USR이 없어 파일로 식별하며(import는
+가져오는 이름도 함께), 파일은 프로젝트 루트 기준 상대 경로로 적습니다 — 커밋한 베이스라인이 다른
+경로의 체크아웃에서도 맞습니다. 프로젝트 루트 밖 파일은 절대 경로 그대로입니다.
 순환은 대표 경로의 정점들로 식별하므로, 대표가 바뀐 요소는 — 요소 안을 고쳤거나 릴리스가 다른 대표를
 고르게 됐을 때(CHANGELOG 가 알립니다) — 새 발견으로 보고되고 예전 항목은 더 이상 맞지 않습니다.
 확인한 뒤 베이스라인을 다시 쓰세요.
@@ -1851,14 +1856,15 @@ Interface Builder 연결, 원시값 열거형의 동적 생성은 전부 보이�
 | `@objc`, `@objcMembers`(멤버로 전파), Clang `c:` USR | Objective-C 런타임 |
 | `@IBOutlet`, `@IBAction`, `@IBInspectable`, `@IBSegueAction` | Interface Builder |
 | `.xib`/`.storyboard`의 `customClass`로 지정된 타입 | Interface Builder만 참조 |
-| 원시값 열거형의 케이스 | `init(rawValue:)`가 동적 |
+| 원시값·`CaseIterable` 열거형의 케이스 | `init(rawValue:)`와 `allCases`가 동적. 열거형 자체가 도달 가능할 때만 |
 | `CodingKeys` 케이스 | 합성된 `Codable` |
-| `@propertyWrapper`의 `wrappedValue`, `projectedValue` | 래퍼 규약 |
+| `@propertyWrapper`의 `wrappedValue`, `projectedValue`, 이니셜라이저, `static subscript(_enclosingInstance:…)` | 래퍼 규약 |
 | `@resultBuilder`의 `build*` | 빌더 규약 |
 | `Codable` 타입의 저장 프로퍼티 | 합성된 인코딩이 참조를 남기지 않음 |
 | 원시값 없는 `Codable` 열거형의 케이스(`retain_codable_properties`) | 합성 디코딩이 케이스 이름으로 만듦 |
 | `Equatable`/`Hashable`(그리고 `Comparable`) 타입의 저장 프로퍼티 | 합성된 `==`/`hash(into:)`가 참조를 남기지 않음 |
 | 분석 범위 밖 선언을 오버라이드하거나 준수하는 **멤버** | 프레임워크가 호출. 이 규칙만으로 소유 타입까지 살리지는 않음 |
+| `@dynamicCallable` 타입, 그 속성을 상위 클래스나 프로토콜에서 물려받은 타입, 이 타입들에 메서드를 물려주는 상위 클래스와 프로토콜의 인스턴스 메서드 `dynamicallyCall(withArguments:)`, `dynamicallyCall(withKeywordArguments:)` | 컴파일러가 `value(1)` 자리에서 호출. 메서드를 선언한 타입 자체가 도달 가능할 때만 |
 | `subscript(dynamicMember:)`, `@_dynamicReplacement`, `dynamic` | 동적 디스패치 |
 | 컴파일러 합성 선언 | 지울 수 없음. 그것을 담은 타입까지 살리지도 않음 |
 | `// cartograph:ignore`, `// cartograph:ignore:all` | 사용자가 지정 |
@@ -1884,6 +1890,12 @@ Periphery는 둘 다 꺼져 있습니다. 합성된 `==`나 `hash(into:)`만 읽
 끄세요. 이 두 보존 이유는 소유 타입이 도달 가능한 경우에만 적용됩니다. 생성되지 않는
 중첩 `Equatable`/`Hashable` 타입의 저장 프로퍼티가 미사용 바깥 타입을 보존하지 않습니다.
 `Codable`과 명시적 보존 규칙은 별도로 유지됩니다.
+
+**열거형 케이스는 자기 열거형을 살리지 않습니다.** `init(rawValue:)`, `allCases`, 합성 디코딩은 아무도
+이름으로 부르지 않은 케이스를 만들지만, 그 열거형을 이름으로 부르는 코드가 있을 때만 그렇습니다. 그래서
+아무도 참조하지 않는 열거형은 열거형 한 건으로 보고합니다. 이름으로 부른 케이스는 자기 열거형을 살립니다.
+컴파일러가 색인한 Git 무시 소스에서만 불러도 마찬가지입니다. `CodingKeys`는 무조건 보존합니다. 합성
+코딩이 참조를 남기지 않아 그 소유자가 도달 가능해 보이는 일이 없기 때문입니다.
 
 이 준수들은 상속 절뿐 아니라 컴파일러 인덱스에서도 읽습니다. 그래서 `Swift.Codable`, 조합
 (`Codable & Hashable`), 타입 별칭(`typealias Model = Codable & Hashable`), 프로젝트 프로토콜 경유
@@ -1959,7 +1971,10 @@ Periphery는 둘 다 꺼져 있습니다. 합성된 `==`나 `hash(into:)`만 읽
   `fsmonitor`, 커밋 서명 표시, 서브모듈 설정을 끄고, 작업 트리를 필터로 다시 읽지 않습니다.
   partial clone의 promisor 원격에서 빠진 객체를 받아 오지도 않습니다(`GIT_NO_LAZY_FETCH=1`). 그
   fetch는 저장소 설정이 고른 명령(`remote.<이름>.uploadpack`, `core.sshCommand`, `ext::` URL)을
-  실행하기 때문입니다. 그 결과 내용은 같고 stat만 바뀐 추적 파일(git이 인덱스를 갱신하기 전의 복사한
+  실행하기 때문입니다. 이 변수를 모르는 git을 위해 빈 `GIT_ALLOW_PROTOCOL`도 함께 줍니다. 물려받은
+  `GIT_*` 변수는 먼저 전부 지웁니다. git 훅 안에서는 `GIT_DIR` 때문에 다른 저장소의 답이 나올 수 있기
+  때문입니다. `GIT_CONFIG_*`도 지우므로 `safe.directory` 같은 설정은 git 설정 파일에 두세요. 300초 안에
+  끝나지 않는 조회는 멈추고 실패로 다룹니다. 그 결과 내용은 같고 stat만 바뀐 추적 파일(git이 인덱스를 갱신하기 전의 복사한
   작업 트리 등)도 변경으로 보고되고, git-lfs처럼 필터로 정규화되던 파일은 변경으로 보여 순회가
   `HEAD` revision을 싣지 않으며, 서브모듈이 있으면 순회가 revision을 생략하고, `-c`로 끌 수 없는
   필터 이름이 있거나 조회에 필요한 객체가 클론에 없으면(treeless 클론 `--filter=tree:0`의 옛 트리

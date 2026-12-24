@@ -16,6 +16,11 @@ public struct SnapshotEnricher: Sendable {
         public let unresolvedLocalFunctionsByPath: [String: Int]
         /// 개수만으로 알 수 없는 함수별 제외 원인을 보존한다.
         public let localFunctionDiagnostics: [LocalFunctionDiagnostic]
+        /// 경로마다 구문 사실을 만든 소스 바이트의 SHA-256. 구문을 읽지 못한 파일은 없다.
+        ///
+        /// 결과의 위치와 사용 여부는 이 바이트에 대해서만 참이다. 파일을 다시 읽어 고치는 호출자가 그 사이의
+        /// 저장을 알아보게 한다.
+        public let sourceDigests: [String: String]
     }
 
     private let fileSystem: any FileSystem
@@ -154,7 +159,8 @@ public struct SnapshotEnricher: Sendable {
         let unresolved = Dictionary(grouping: refinement.diagnostics, by: { $0.location.path }).mapValues(\.count)
         return Result(snapshot: enriched, missingSourcePaths: missing, unreadableSourcePaths: unreadable,
             runtimeFiles: facts.values.compactMap(\.runtimeFacts).sorted { $0.path < $1.path },
-            unresolvedLocalFunctionsByPath: unresolved, localFunctionDiagnostics: refinement.diagnostics)
+            unresolvedLocalFunctionsByPath: unresolved, localFunctionDiagnostics: refinement.diagnostics,
+            sourceDigests: facts.compactMapValues(\.sourceDigest))
     }
 
     private static func isMissingFile(_ error: any Error) -> Bool {
@@ -270,7 +276,12 @@ public struct SnapshotEnricher: Sendable {
         // import는 인덱스가 모듈 심볼 표식(`c:@M@…`)만 남기고 속성·`#if` 여부를
         // 모르므로 구문 사실이 유일한 출처다. 사실을 못 얻은 파일은 목록에
         // 나타나지 않고, 그 파일의 import는 미사용으로 보고되지 않는다.
-        enriched.imports = facts.keys.sorted().flatMap { facts[$0]?.imports ?? [] }
+        // 소스가 인덱스보다 새로운 파일은 그 사실을 import에 실어 보낸다. 사용 근거가 예전
+        // 소스의 것이라 "안 쓴다"를 증명하지 못한다.
+        enriched.imports = facts.keys.sorted().flatMap { path in
+            let imports = facts[path]?.imports ?? []
+            return freshnessFailures[path] == .sourceNotFresh ? imports.map { $0.inSourceNewerThanIndex() } : imports
+        }
         let bound = LocalFunctionBinder.enrichWithDiagnostics(enriched,
             scopes: facts.keys.sorted().flatMap { facts[$0]?.localFunctionScopes ?? [] },
             freshPaths: freshSourcePaths, edgeKinds: edgeKinds, freshnessFailures: freshnessFailures)

@@ -80,6 +80,253 @@ struct SynthesizedPropertyOwnerTests {
         }
     }
 
+    @Test("쓰이지 않는 원시값·CaseIterable 열거형은 자기 케이스 때문에 살아남지 않는다",
+        arguments: [(SymbolAttribute.rawRepresentable, RetentionReason.rawRepresentableEnumCase),
+                    (.caseIterable, .caseIterableEnumCase)])
+    func enumCasesNeedAReachableEnum(attribute: SymbolAttribute, reason: RetentionReason) {
+        // `init(rawValue:)` 와 `allCases` 는 그 열거형을 이름으로 부르는 코드가 있어야 케이스를 만든다.
+        for live in [false, true] {
+            var builder = SnapshotBuilder()
+            builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+            builder.symbol("Outer", kind: .structType)
+            builder.symbol("Status", kind: .enumType, parent: "Outer", attributes: [attribute])
+            builder.symbol("active", kind: .enumCase, parent: "Status")
+            if live {
+                builder.reference(from: "App", to: "Outer", kind: .reference)
+                builder.reference(from: "App", to: "Status", kind: .reference)
+            }
+            let report = analyze(builder.build())
+            #expect(report.unused.map(\.name) == (live ? [] : ["Outer"]))
+            #expect(report.retentions["active"] == (live ? reason : nil))
+        }
+    }
+
+    @Test("이름으로 부른 케이스 하나가 원시값 열거형과 나머지 케이스를 함께 살린다")
+    func referencedCaseKeepsTheWholeRawValueEnum() {
+        // `take(.on)` 의 `take` 를 선언한 파일을 분석에서 뺐다면 열거형 이름을 부르는 참조가 남지 않는다.
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Status", kind: .enumType, attributes: [.rawRepresentable])
+        builder.symbol("on", kind: .enumCase, parent: "Status")
+        builder.symbol("off", kind: .enumCase, parent: "Status")
+        builder.reference(from: "App", to: "on", kind: .reference)
+        #expect(analyze(builder.build()).unused.isEmpty)
+    }
+
+    /// 무시된 생성 소스가 쓰는 선언은 간선 없이 표식으로만 들어온다.
+    private func markedEnum(_ attribute: SymbolAttribute, usedByIgnoredSource: Bool) -> IndexSnapshot {
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Mode", kind: .enumType, attributes: [attribute])
+        builder.symbol("fast", kind: .enumCase, parent: "Mode",
+            attributes: usedByIgnoredSource ? [.referencedFromIgnoredSource] : [])
+        builder.symbol("slow", kind: .enumCase, parent: "Mode")
+        return builder.build()
+    }
+
+    @Test("무시된 소스가 케이스 하나를 이름으로 부르면 간선이 없어도 열거형과 나머지 케이스를 살린다",
+        arguments: [(SymbolAttribute.rawRepresentable, RetentionReason.rawRepresentableEnumCase),
+                    (.caseIterable, .caseIterableEnumCase), (.codable, .codableEnumCase)])
+    func caseUsedOnlyByIgnoredSourceKeepsItsEnum(attribute: SymbolAttribute, reason: RetentionReason) {
+        // `extension Mode { static var selected: Self { .fast } }` 를 .gitignore 한 파일이 선언한다. 열거형을 지우면
+        // 함께 컴파일되는 그 파일이 깨진다. 익스텐션은 사용으로 세지 않으므로 표식은 케이스에만 있다.
+        let report = analyze(markedEnum(attribute, usedByIgnoredSource: true))
+        #expect(report.unused.isEmpty)
+        #expect(report.retentions["fast"] == .ignoredSourceReference)
+        #expect(report.retentions["slow"] == reason)
+        #expect(report.inheritedRetentions["Mode"]?.reason == .ignoredSourceReference)
+        #expect(report.inheritedRetentions["Mode"]?.member == "fast")
+
+        // 표식이 없으면 같은 열거형을 보고한다. 위 결과가 케이스 근거에서 온 것이 아니다.
+        let control = analyze(markedEnum(attribute, usedByIgnoredSource: false))
+        #expect(control.unused.map(\.name) == ["Mode"])
+    }
+
+    @Test("무시된 소스가 직접 읽는 합성 프로퍼티와 외부 증인도 소유 타입을 살린다")
+    func conditionalMembersUsedByIgnoredSourceKeepTheirOwner() {
+        for attribute in [SymbolAttribute.equatable, .hashable] {
+            var builder = SnapshotBuilder()
+            builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+            builder.symbol("State", kind: .structType, attributes: [attribute])
+            builder.symbol("value", kind: .property, parent: "State", attributes: [.referencedFromIgnoredSource])
+            let report = analyze(builder.build())
+            #expect(report.unused.isEmpty)
+            #expect(report.retentions["value"] == .ignoredSourceReference)
+        }
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Screen", kind: .structType)
+        builder.symbol("body", kind: .property, parent: "Screen", attributes: [.referencedFromIgnoredSource])
+        builder.reference(from: "body", to: "external.body", kind: .overrides)
+        let report = analyze(builder.build())
+        #expect(report.unused.isEmpty)
+        #expect(report.retentions["body"] == .ignoredSourceReference)
+    }
+
+    /// `@dynamicCallable` 타입 하나와, 규약 메서드·이름만 같은 멤버들.
+    private func dynamicCallable(live: Bool, inExtension: Bool = false) -> IndexSnapshot {
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Callable", kind: .structType, attributes: [.dynamicCallable])
+        if inExtension {
+            builder.symbol("Ext", kind: .extensionDeclaration)
+            builder.reference(from: "Ext", to: "Callable", kind: .extends)
+        }
+        let parent = inExtension ? "Ext" : "Callable"
+        builder.symbol("s:4Main8CallableV15dynamicallyCall13withArgumentsSiSaySiG_tF",
+            name: "dynamicallyCall(withArguments:)", kind: .method, parent: parent)
+        builder.symbol("s:4Main8CallableV15dynamicallyCall20withKeywordArgumentsSiSaySiG_tF",
+            name: "dynamicallyCall(withKeywordArguments:)", kind: .method, parent: parent)
+        builder.symbol("s:4Main8CallableV15dynamicallyCall13withArgumentsSiSaySiG_tFZ",
+            name: "dynamicallyCall(withArguments:)", kind: .method, parent: parent)
+        builder.symbol("s:4Main8CallableV15dynamicallyCallyySSF",
+            name: "dynamicallyCall(_:)", kind: .method, parent: parent)
+        builder.symbol("s:4Main8CallableV15dynamicallyCallSSvp",
+            name: "dynamicallyCall", kind: .property, parent: parent)
+        builder.symbol("helper", name: "helper()", kind: .function)
+        builder.reference(from: "s:4Main8CallableV15dynamicallyCall13withArgumentsSiSaySiG_tF", to: "helper",
+            kind: .call)
+        if live { builder.reference(from: "App", to: "Callable", kind: .reference) }
+        return builder.build()
+    }
+
+    @Test("쓰이는 @dynamicCallable 타입은 규약 메서드만 살고 이름이 같은 다른 멤버는 보고한다",
+        arguments: [false, true])
+    func liveDynamicCallableKeepsOnlyTheContractMethods(inExtension: Bool) {
+        let report = analyze(dynamicCallable(live: true, inExtension: inExtension))
+        #expect(Set(report.unused.compactMap(\.usr)) == [
+            "s:4Main8CallableV15dynamicallyCall13withArgumentsSiSaySiG_tFZ",
+            "s:4Main8CallableV15dynamicallyCallyySSF",
+            "s:4Main8CallableV15dynamicallyCallSSvp",
+        ])
+        #expect(report.retentions["s:4Main8CallableV15dynamicallyCall13withArgumentsSiSaySiG_tF"]
+            == .dynamicCallableRequirement)
+        #expect(report.retentions["s:4Main8CallableV15dynamicallyCall20withKeywordArgumentsSiSaySiG_tF"]
+            == .dynamicCallableRequirement)
+    }
+
+    @Test("쓰이지 않는 @dynamicCallable 타입은 자기 규약 메서드 때문에 살아남지 않는다", arguments: [false, true])
+    func unusedDynamicCallableIsReported(inExtension: Bool) {
+        // 값을 만드는 코드가 없으면 그 값을 부르는 자리도 없다. 메서드가 부르는 도우미도 함께 죽는다.
+        let report = analyze(dynamicCallable(live: false, inExtension: inExtension))
+        #expect(report.unused.map(\.name) == ["Callable", "helper()"])
+        #expect(report.retentions.keys.allSatisfy { $0 == "App" })
+        #expect(report.inheritedRetentions["Callable"] == nil)
+    }
+
+    private static let positional = "dynamicallyCall(withArguments:)"
+    private static let keyword = "dynamicallyCall(withKeywordArguments:)"
+
+    @Test("상위 클래스에서 물려받은 @dynamicCallable 도 하위 클래스가 더한 규약 메서드를 지킨다",
+        arguments: [false, true])
+    func inheritedDynamicCallableKeepsMethodsAddedBySubclasses(live: Bool) {
+        // 하위 클래스가 다른 레이블로 더한 메서드에는 오버라이드 관계도 호출 간선도 없다. 상속 관계뿐이다.
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Command", kind: .classType, attributes: [.dynamicCallable])
+        builder.symbol("Command.call", name: Self.positional, kind: .method, parent: "Command")
+        builder.symbol("Middle", kind: .classType)
+        builder.reference(from: "Middle", to: "Command", kind: .inheritance)
+        builder.symbol("Named", kind: .classType, parent: "Command")
+        builder.reference(from: "Named", to: "Middle", kind: .inheritance)
+        builder.symbol("Named.call", name: Self.keyword, kind: .method, parent: "Named")
+        builder.symbol("Named.unused", name: "unused()", kind: .method, parent: "Named")
+        builder.symbol("Named.same", name: "dynamicallyCall(_:)", kind: .method, parent: "Named")
+        // 부를 수 있는 타입 안에 있을 뿐 상속하지 않는다. 표식이 포함 관계로 번지면 침묵한다.
+        builder.symbol("Nested", kind: .classType, parent: "Command")
+        builder.symbol("Nested.call", name: Self.keyword, kind: .method, parent: "Nested")
+        builder.reference(from: "App", to: "Command", kind: .reference)
+        builder.reference(from: "App", to: "Nested", kind: .reference)
+        if live { builder.reference(from: "App", to: "Named", kind: .reference) }
+
+        let report = analyze(builder.build())
+        let named = live ? ["Named.same", "Named.unused"] : ["Middle", "Named"]
+        #expect(Set(report.unused.compactMap(\.usr)) == Set(named + ["Nested.call"]))
+        #expect(report.retentions["Named.call"] == (live ? .dynamicCallableRequirement : nil))
+        #expect(report.inheritedRetentions["Named"] == nil)
+    }
+
+    @Test("준수하는 프로토콜에 적힌 @dynamicCallable 도 요구사항에 없는 규약 메서드를 지킨다")
+    func protocolDynamicCallableKeepsMethodsAddedByConformers() {
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Callable", kind: .protocolType, attributes: [.dynamicCallable])
+        builder.symbol("Refined", kind: .protocolType)
+        builder.reference(from: "Refined", to: "Callable", kind: .conformance)
+        for type in ["Direct", "ThroughExtension", "Unrelated"] {
+            builder.symbol(type, kind: .structType)
+            builder.symbol("\(type).call", name: Self.keyword, kind: .method, parent: type)
+            builder.reference(from: "App", to: type, kind: .reference)
+        }
+        builder.reference(from: "Direct", to: "Callable", kind: .conformance)
+        builder.symbol("Ext", name: "ThroughExtension", kind: .extensionDeclaration)
+        builder.reference(from: "Ext", to: "ThroughExtension", kind: .extends)
+        builder.reference(from: "Ext", to: "Refined", kind: .conformance)
+        builder.reference(from: "App", to: "Refined", kind: .reference)
+
+        let report = analyze(builder.build())
+        #expect(report.unused.compactMap(\.usr) == ["Unrelated.call"])
+        #expect(report.retentions["Direct.call"] == .dynamicCallableRequirement)
+        #expect(report.retentions["ThroughExtension.call"] == .dynamicCallableRequirement)
+    }
+
+    @Test("@dynamicCallable 타입이 물려받은 규약 메서드는 속성 없는 조상에 있어도 지킨다")
+    func dynamicCallableKeepsMethodsInheritedFromPlainAncestors() {
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Base", kind: .classType)
+        builder.symbol("Base.call", name: Self.positional, kind: .method, parent: "Base")
+        builder.symbol("Default", kind: .protocolType)
+        builder.symbol("Ext", name: "Default", kind: .extensionDeclaration)
+        builder.reference(from: "Ext", to: "Default", kind: .extends)
+        builder.symbol("Default.call", name: Self.positional, kind: .method, parent: "Ext")
+        builder.symbol("Callable", kind: .classType, attributes: [.dynamicCallable])
+        builder.reference(from: "Callable", to: "Base", kind: .inheritance)
+        builder.reference(from: "Callable", to: "Default", kind: .conformance)
+        // 같은 조상의 다른 자손은 부를 수 없다. 거기 더한 메서드는 소스가 직접 불러야 한다.
+        builder.symbol("Sibling", kind: .classType)
+        builder.reference(from: "Sibling", to: "Base", kind: .inheritance)
+        builder.symbol("Sibling.call", name: Self.keyword, kind: .method, parent: "Sibling")
+        builder.reference(from: "App", to: "Callable", kind: .reference)
+        builder.reference(from: "App", to: "Sibling", kind: .reference)
+
+        let report = analyze(builder.build())
+        #expect(report.unused.compactMap(\.usr) == ["Sibling.call"])
+        #expect(report.retentions["Base.call"] == .dynamicCallableRequirement)
+        #expect(report.retentions["Default.call"] == .dynamicCallableRequirement)
+    }
+
+    @Test("상속 간선을 걸러도 물려받은 @dynamicCallable 을 알아본다")
+    func inheritedDynamicCallableIgnoresEdgeFilters() {
+        var builder = SnapshotBuilder()
+        builder.symbol("Command", kind: .classType, attributes: [.dynamicCallable])
+        builder.symbol("Named", kind: .classType)
+        builder.reference(from: "Named", to: "Command", kind: .inheritance)
+        builder.symbol("Named.call", name: Self.keyword, kind: .method, parent: "Named")
+        let snapshot = builder.build()
+        let graph = GraphBuilder(options: .init(level: .symbol, edgeKinds: [.call, .reference, .member]))
+            .build(from: snapshot)
+        #expect(RetentionPolicy().retainedNodes(in: graph, snapshot: snapshot)["Named.call"]
+            == .dynamicCallableRequirement)
+        #expect(RetentionPolicy().reviewReasons(in: graph, snapshot: snapshot)["Named.call"]
+            == [.dynamicCallableRequirement])
+    }
+
+    @Test("CodingKeys 는 소유 타입을 부르는 참조가 없어도 보고하지 않는다")
+    func codingKeysStayUnconditional() {
+        // 합성 코딩은 `CodingKeys` 를 참조로 남기지 않는다. 케이스를 조건부로 바꾸면 그 소유자인 열거형이
+        // 살아 있는 Codable 타입 안에서 죽은 선언으로 보고된다.
+        #expect(!RetentionReason.codingKey.needsReachableOwner)
+        #expect(RetentionReason.codingKey.retainsContainingType)
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("User", kind: .structType, attributes: [.codable])
+        builder.symbol("CodingKeys", kind: .enumType, parent: "User", attributes: [.codingKey, .rawRepresentable])
+        builder.symbol("name", kind: .enumCase, parent: "CodingKeys")
+        builder.reference(from: "App", to: "User", kind: .reference)
+        #expect(analyze(builder.build()).unused.isEmpty)
+    }
+
     @Test("명시적 보존과 Codable의 기존 조상 전파는 바꾸지 않는다")
     func unrelatedRetentionReasonsRemainUnchanged() {
         for reason in [RetentionReason.interfaceBuilder, .userConfigured, .codableProperty] {

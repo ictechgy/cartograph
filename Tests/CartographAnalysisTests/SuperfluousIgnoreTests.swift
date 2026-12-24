@@ -459,6 +459,30 @@ struct SuperfluousIgnoreTests {
         #expect(report.superfluousIgnores.isEmpty)
     }
 
+    @Test("인덱스보다 새로운 파일의 import 를 덮은 ignore:all 은 불필요하다고 단정하지 않는다")
+    func fileIgnoreCoveringAStaleImportIsNotSuperfluous() {
+        // 낡은 파일의 import 는 보고하지 않는다. 그 침묵을 "주석이 없어도 조용하다"로 읽으면, 주석을 지우고
+        // 다시 빌드한 뒤 import 발견이 새로 생긴다.
+        for stale in [true, false] {
+            var builder = SnapshotBuilder()
+            builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+            builder.symbol(
+                "Used", kind: .structType,
+                path: "/project/Sources/App/Other.swift",
+                attributes: [.ignoreComment, .ignoreAllComment]
+            )
+            builder.reference(from: "App", to: "Used", kind: .reference)
+            builder.importDecl(
+                "UsedModule", path: "/project/Sources/App/Other.swift",
+                isIgnored: true, isIgnoredOnlyByFileComment: true, sourceIsNewerThanIndex: stale
+            )
+            builder.fileModuleUsage(
+                path: "/project/Sources/App/Other.swift",
+                owningModule: "App", referencedModules: ["UsedModule"])
+            #expect(analyze(builder.build()).superfluousIgnores.isEmpty == stale)
+        }
+    }
+
     @Test("ignore:all 파일의 import 가 쓰이면 파일 주석은 불필요다")
     func fileIgnoreWithUsedImportIsSuperfluous() {
         var builder = SnapshotBuilder()

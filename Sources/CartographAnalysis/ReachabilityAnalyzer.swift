@@ -457,7 +457,9 @@ public struct ReachabilityAnalyzer: Sendable {
         }
         // 프로젝트 프로토콜을 거친 준수(`protocol APIRequest: Encodable` 뒤의 `struct Login: APIRequest`)도
         // 합성 구현이 저장 프로퍼티를 읽는다. 보존 판정과 같은 폐포를 써서 assign-only 판정이 어긋나지 않게 한다.
-        for usr in RetentionPolicy.synthesizedConformances(in: snapshot).keys {
+        // 폐포에는 읽기를 합성하지 않는 준수(`CodingKey`)도 있으므로 표식까지 본다.
+        for (usr, attributes) in RetentionPolicy.synthesizedConformances(in: snapshot)
+        where !attributes.isDisjoint(with: Self.synthesizedReaderAttributes) {
             hidden.insert(NodeID(usr))
         }
         for node in graph.sortedNodes {
@@ -487,6 +489,9 @@ public struct ReachabilityAnalyzer: Sendable {
         "s:SE",  // Encodable
         "s:Se",  // Decodable
     ]
+
+    /// 합성 구현이 저장 프로퍼티를 읽는다는 뜻의 준수 표식.
+    static let synthesizedReaderAttributes: Set<SymbolAttribute> = [.codable, .equatable, .hashable]
 
     /// 테스트·프리뷰만 붙잡고 있는 선언.
     ///
@@ -791,6 +796,12 @@ public struct ReachabilityAnalyzer: Sendable {
                     // 살아 있는 타입의 deinit 은 런타임이 부른다. 코드 어디에도 참조가 없다.
                     visit(edge.target, from: current)
                 }
+            }
+
+            // 쓰인 케이스의 열거형은 지울 수 없다. 타입 이름을 부르는 자리가 분석 범위 밖(제외한 파일 등)이면
+            // 케이스만 도달하는데, 케이스 근거가 더는 열거형을 살리지 않으므로 여기서 잇는다.
+            if graph.node(current)?.kind == .enumCase, let owner = owningType(of: current, in: graph) {
+                visit(owner, from: current)
             }
 
             if options.followOverridesInReverse {
@@ -1186,28 +1197,17 @@ public struct ReachabilityAnalyzer: Sendable {
         in snapshot: IndexSnapshot,
         reportedLocations: Set<SourceLocation>
     ) -> Bool {
-        guard unit.coversWholeFile,
-              let path = unit.anchor.location?.path,
-              snapshot.imports.contains(where: {
-                  $0.location.path == path && $0.isIgnoredOnlyByFileComment
-              })
-        else { return false }
+        guard unit.coversWholeFile, let path = unit.anchor.location?.path else { return false }
+        let fileIgnored = snapshot.imports.filter { $0.location.path == path && $0.isIgnoredOnlyByFileComment }
+        guard !fileIgnored.isEmpty else { return false }
+        // 소스가 인덱스보다 새로우면 그 import 가 보고될지 알 수 없다. 보고되지 않는다고 읽으면
+        // 다시 빌드한 뒤 필요해질 주석을 "불필요"라고 말하게 된다.
+        if fileIgnored.contains(where: { $0.sourceIsNewerThanIndex == true }) { return true }
         var unignored = snapshot
+        // 자기 `ignore` 주석이 있는 import 는 파일 주석을 떼어도 무시가 남는다 —
+        // 파일 지시로만 무시된 import 만 푼다.
         unignored.imports = snapshot.imports.map { fact in
-            // 자기 `ignore` 주석이 있는 import 는 파일 주석을 떼어도
-            // 무시가 남는다 — 파일 지시로만 무시된 import 만 푼다.
-            guard fact.location.path == path, fact.isIgnoredOnlyByFileComment
-            else { return fact }
-            return IndexedImport(
-                modulePath: fact.modulePath,
-                scopedKind: fact.scopedKind,
-                isConditional: fact.isConditional,
-                isReexported: fact.isReexported,
-                isIgnored: false,
-                isIgnoredOnlyByFileComment: false,
-                fileHasConditionalCompilation: fact.fileHasConditionalCompilation,
-                location: fact.location
-            )
+            fact.location.path == path ? fact.withoutFileCommentIgnore() : fact
         }
         return UnusedImportAnalyzer.analyze(unignored).contains {
             $0.location.path == path && !reportedLocations.contains($0.location)

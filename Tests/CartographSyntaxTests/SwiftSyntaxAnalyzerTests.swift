@@ -171,6 +171,18 @@ struct SwiftSyntaxAnalyzerTests {
         #expect(facts.declaration(named: "subscript")?.attributes.contains(.dynamicMemberLookup) == true)
     }
 
+    @Test("@dynamicCallable 타입을 알아본다")
+    func recognizesDynamicCallable() {
+        let facts = analyze("""
+            @dynamicCallable struct Callable {
+                func dynamicallyCall(withArguments values: [Int]) -> Int { values.count }
+            }
+            struct Plain {}
+            """)
+        #expect(facts.declaration(named: "Callable")?.attributes.contains(.dynamicCallable) == true)
+        #expect(facts.declaration(named: "Plain")?.attributes.contains(.dynamicCallable) == false)
+    }
+
     @Test("무시 주석은 선언과 그 하위에 적용된다")
     func ignoreCommentAppliesToDescendants() {
         let facts = analyze("""

@@ -44,6 +44,36 @@ struct DynamicDispatchBindingTests {
         #expect(!enrich(source, name: "idle()", line: 3, column: 6).attributes.contains(.dynamicDispatch))
     }
 
+    @Test("@dynamicCallable 비최종 클래스의 멤버는 인덱스 dynamic을 정규화한다")
+    func normalizesIndexDispatchRoleInsideDynamicCallableClass() {
+        let source = """
+            @dynamicCallable
+            class Adder {
+                func dynamicallyCall(withArguments values: [Int]) -> Int { values.count }
+                func unrelated() {}
+                dynamic func live() {}
+                @CustomPeerMacro func generated() {}
+            }
+            """
+        let facts = SwiftSyntaxAnalyzer().analyze(source: source, path: path)
+        #expect(facts.declaration(named: "Adder")?.hasUnresolvedAttributes == false)
+        #expect(facts.declaration(named: "Adder")?.attributes.contains(.dynamicCallable) == true)
+        func keepsDispatch(_ name: String, line: Int, column: Int) -> Bool {
+            enrich(source, name: name, line: line, column: column).attributes.contains(.dynamicDispatch)
+        }
+        #expect(!keepsDispatch("dynamicallyCall(withArguments:)", line: 3, column: 10))
+        #expect(!keepsDispatch("unrelated()", line: 4, column: 10))
+        // 명시적 dynamic 과 다른 미해결 속성은 계속 보호한다.
+        #expect(keepsDispatch("live()", line: 5, column: 18))
+        #expect(keepsDispatch("generated()", line: 6, column: 27))
+    }
+
+    @Test("@dynamicCallable 옆에 알 수 없는 속성이 있으면 멤버의 인덱스 dynamic을 보존한다")
+    func preservesIndexDispatchRoleWhenDynamicCallableHasUnknownSibling() {
+        let source = "@dynamicCallable @MemberAttributeMacro\nclass Adder {\n    func idle() {}\n}"
+        #expect(enrich(source, name: "idle()", line: 3, column: 10).attributes.contains(.dynamicDispatch))
+    }
+
     @Test("수식 속성·프로퍼티 래퍼·전역 액터는 인덱스 dynamic을 보수적으로 보존한다")
     func preservesIndexDispatchRoleForQualifiedWrapperAndActorAttributes() {
         let cases: [(source: String, name: String, kind: SymbolKind, line: Int, column: Int)] = [

@@ -35,21 +35,22 @@ struct MechanicalFixTests {
 
     private func service(
         snapshot: IndexSnapshot,
-        fileSystem: InMemoryFileSystem,
+        fileSystem: any FileSystem,
         reportScope: ReportScope? = nil,
-        projectPath: String = "/p"
+        projectPath: String = "/p",
+        afterAnalysis: (@Sendable () -> Void)? = nil
     ) -> CartographService {
         var configuration = CartographConfiguration.default
         configuration.projectPath = projectPath
-        return CartographService(
-            configuration: configuration,
-            environment: .init(
-                fileSystem: fileSystem,
-                indexProviderOverride: StaticIndexProvider(snapshot),
-                usesSyntaxCache: false
-            ),
-            reportScope: reportScope
+        var environment = CartographEnvironment(
+            fileSystem: fileSystem,
+            indexProviderOverride: StaticIndexProvider(snapshot),
+            usesSyntaxCache: false
         )
+        if let afterAnalysis {
+            environment.queryPhaseObserver = { phase, _ in if phase == .syntaxContext { afterAnalysis() } }
+        }
+        return CartographService(configuration: configuration, environment: environment, reportScope: reportScope)
     }
 
     private func fileSystem(_ source: String = MechanicalFixTests.source) -> InMemoryFileSystem {
@@ -120,6 +121,184 @@ struct MechanicalFixTests {
         #expect(second.editCount == 0)
         #expect(second.skippedCount == 1)
         #expect(second.skipped.first?.reason == "notFound")
+    }
+
+    @Test("인덱스보다 새로운 소스의 import 는 지우지 않고, 인덱스가 따라잡으면 지운다")
+    func leavesImportsOfStaleSourcesAlone() throws {
+        // 인덱스를 만든 뒤 Combine 사용처를 더했다. import 자리는 그대로라 지우면 빌드가 깨진다.
+        let edited = Self.source + "\nlet subject = PassthroughSubject<Int, Never>()\n"
+        for (modified, removes) in [(200.0, false), (50.0, true)] {
+            let fileSystem = fileSystem(edited)
+            fileSystem.setModificationDate(Date(timeIntervalSince1970: modified), for: Self.sourcePath)
+            var snapshot = snapshot()
+            snapshot.indexedFileDates = [Self.sourcePath: Date(timeIntervalSince1970: 100)]
+            let service = service(snapshot: snapshot, fileSystem: fileSystem)
+            let plan = try document(try service.mechanicalFixes(apply: false, format: "json"))
+            #expect(plan.edits.contains { $0.rule == "unused-import" } == removes)
+            #expect(try service.detectUnusedCode().output.contains("import 'Combine' is never used") == removes)
+            _ = try service.mechanicalFixes(apply: true, format: "json")
+            #expect(try contents(fileSystem).contains("import Combine") == !removes)
+        }
+    }
+
+    /// 분석이 끝난 뒤 편집기가 저장한 내용. 자리는 그대로라 위치 대조만으로는 바뀐 줄 모른다.
+    private static let savedLater = source + "\nlet subject = PassthroughSubject<Int, Never>()\n"
+
+    @Test("분석한 뒤 저장한 파일은 건너뛰고 이유를 남기며, 바뀌지 않은 파일은 그대로 고친다")
+    func skipsFilesSavedAfterAnalysis() throws {
+        // import 와 파라미터의 자리는 같지만 "안 쓴다"는 근거는 저장하기 전의 것이다. 지우면 빌드가 깨진다.
+        let other = "/p/Sources/B.swift"
+        var builder = SnapshotBuilder(path: other)
+        builder.symbol("other", name: "other()", kind: .function, path: other, line: 3, column: 6)
+        builder.reference(from: "App", to: "other", kind: .call, path: Self.sourcePath)
+        builder.fileModuleUsage(path: other, owningModule: "App")
+        var snapshot = snapshot()
+        let extra = builder.build()
+        snapshot.symbols += extra.symbols
+        snapshot.references += extra.references
+        snapshot.fileModuleUsages.merge(extra.fileModuleUsages) { first, _ in first }
+
+        let fileSystem = InMemoryFileSystem(files: [
+            Self.sourcePath: Self.source, other: "import Combine\n\nfunc other() {}\n",
+        ])
+        let service = service(snapshot: snapshot, fileSystem: fileSystem, afterAnalysis: {
+            try? fileSystem.write(text: Self.savedLater, to: Self.sourcePath)
+        })
+        let outcome = try service.mechanicalFixes(apply: true, format: "json")
+        let document = try document(outcome)
+        #expect(document.edits.map(\.file) == [other])
+        #expect(document.skipped.map(\.rule) == ["unused-import", "unused-parameter"])
+        #expect(document.skipped.allSatisfy { $0.file == Self.sourcePath && $0.reason == "sourceChanged" })
+        #expect(try contents(fileSystem) == Self.savedLater)
+        #expect(fileSystem.text(at: other) == "\nfunc other() {}\n")
+        // 적용하지 못한 편집은 `--strict` 의 실패 사유다.
+        #expect(outcome.findingCount == 2)
+    }
+
+    @Test("드라이런도 분석한 뒤 저장한 파일의 편집을 계획에 넣지 않는다")
+    func dryRunSkipsFilesSavedAfterAnalysis() throws {
+        let fileSystem = fileSystem()
+        let service = service(snapshot: snapshot(), fileSystem: fileSystem, afterAnalysis: {
+            try? fileSystem.write(text: Self.savedLater, to: Self.sourcePath)
+        })
+        let outcome = try service.mechanicalFixes(apply: false, format: "text")
+        #expect(outcome.output.contains("skipped \(Self.sourcePath):1:1: sourceChanged (unused-import)"))
+        #expect(outcome.output.contains("0 fix(es) in 0 file(s) — dry run"))
+    }
+
+    @Test("편집을 준비하는 동안 저장한 파일은 쓰기 직전에 알아보고 덮어쓰지 않는다")
+    func skipsFilesSavedWhilePreparingEdits() throws {
+        // 수정 단계가 다시 읽은 바이트는 분석한 것과 같다. 그 읽기 바로 뒤에 저장하면 첫 대조는 통과한다.
+        let fileSystem = fileSystem()
+        let service = service(snapshot: snapshot(), fileSystem: fileSystem, afterAnalysis: {
+            fileSystem.saveAfterNextRead(of: Self.sourcePath, contents: Self.savedLater)
+        })
+        let document = try document(try service.mechanicalFixes(apply: true, format: "json"))
+        #expect(document.editCount == 0)
+        #expect(document.skipped.map(\.reason) == ["sourceChanged", "sourceChanged"])
+        #expect(try contents(fileSystem) == Self.savedLater)
+    }
+
+    @Test("다시 빌드해 인덱스가 사용처를 알면 저장한 import 를 보고하지 않는다")
+    func rebuiltIndexKeepsTheImportSavedLater() throws {
+        var rebuilt = snapshot()
+        rebuilt.fileModuleUsages[Self.sourcePath]?.referencedModules.insert("Combine")
+        let fileSystem = fileSystem(Self.savedLater)
+        let service = service(snapshot: rebuilt, fileSystem: fileSystem)
+        let document = try document(try service.mechanicalFixes(apply: true, format: "json"))
+        #expect(document.edits.map(\.rule) == ["unused-parameter"])
+        #expect(document.skippedCount == 0)
+        #expect(try contents(fileSystem).hasPrefix("import Combine\n"))
+    }
+
+    @Test("검증을 고른 실행도 분석한 뒤 저장한 파일을 원본으로 삼지 않는다")
+    func verifiedRunDoesNotAdoptFilesSavedAfterAnalysis() throws {
+        let temporary = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fix-saved-later-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let fileSystem = LocalFileSystem()
+        let project = try fileSystem.realPath(at: temporary.path) + "/project"
+        let path = project + "/A.swift"
+        try fileSystem.write(text: Self.source, to: path)
+        let service = service(
+            snapshot: snapshot(sourcePath: path), fileSystem: fileSystem, projectPath: project,
+            afterAnalysis: { try? fileSystem.write(text: Self.savedLater, to: path) }
+        )
+        let document = try document(try service.mechanicalFixes(
+            apply: true, format: "json",
+            verification: .init(arguments: ["/usr/bin/true"], recoveryDirectory: temporary.path + "/recovery")
+        ))
+        #expect(document.editCount == 0)
+        #expect(document.skipped.map(\.reason) == ["sourceChanged", "sourceChanged"])
+        #expect(try fileSystem.readText(at: path) == Self.savedLater)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: temporary.path + "/recovery")
+            .allSatisfy { !$0.hasPrefix("original-") })
+    }
+
+    @Test("BOM 으로 시작하는 파일도 바뀌지 않았으면 고친다")
+    func fixesUnchangedFilesWithByteOrderMark() throws {
+        // 지문은 디코딩한 텍스트가 아니라 바이트를 견준다. 한쪽만 BOM 을 버리면 영원히 "바뀐 파일"로 남는다.
+        let fileSystem = fileSystem("\u{FEFF}" + Self.source)
+        let document = try document(
+            try service(snapshot: snapshot(), fileSystem: fileSystem).mechanicalFixes(apply: false, format: "json"))
+        #expect(document.skipped.allSatisfy { $0.reason != "sourceChanged" })
+        #expect(document.edits.contains { $0.rule == "unused-parameter" })
+    }
+
+    /// 같은 모듈을 두 줄에서 import 하는 파일.
+    private static let duplicateImports = "import Combine\nimport Foundation\nimport Combine\n\nfunc caller() {}\n"
+
+    private func duplicateImportService(
+        fileSystem: InMemoryFileSystem, reportScope: ReportScope? = nil
+    ) -> CartographService {
+        var builder = SnapshotBuilder(path: Self.sourcePath)
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("caller", name: "caller()", kind: .function, path: Self.sourcePath, line: 5, column: 6)
+        builder.reference(from: "App", to: "caller", kind: .call, path: Self.sourcePath)
+        builder.fileModuleUsage(
+            path: Self.sourcePath, owningModule: "App", referencedModules: ["App", "Foundation"])
+        return service(snapshot: builder.build(), fileSystem: fileSystem, reportScope: reportScope)
+    }
+
+    @Test("같은 import 가 두 줄이면 발견마다 자기 줄을 고친다")
+    func fixesEachDuplicateImportAtItsOwnLine() throws {
+        let fileSystem = fileSystem(Self.duplicateImports)
+        let service = duplicateImportService(fileSystem: fileSystem)
+        let plan = try document(try service.mechanicalFixes(apply: false, format: "json"))
+        #expect(plan.edits.map(\.line) == [1, 3])
+        #expect(plan.skippedCount == 0)
+        _ = try service.mechanicalFixes(apply: true, format: "json")
+        #expect(try contents(fileSystem) == "import Foundation\n\nfunc caller() {}\n")
+    }
+
+    @Test("줄 범위가 둘째 import 만 고르면 첫째 줄은 건드리지 않는다", arguments: [1, 3])
+    func scopedDuplicateImportEditsOnlyTheSelectedLine(line: Int) throws {
+        let fileSystem = fileSystem(Self.duplicateImports)
+        let service = duplicateImportService(fileSystem: fileSystem, reportScope: ReportScope(
+            files: [Self.sourcePath], changedLines: [Self.sourcePath: [line...line]]))
+        let plan = try document(try service.mechanicalFixes(apply: false, format: "json"))
+        #expect(plan.edits.map(\.line) == [line])
+        _ = try service.mechanicalFixes(apply: true, format: "json")
+        let expected = line == 1
+            ? "import Foundation\nimport Combine\n\nfunc caller() {}\n"
+            : "import Combine\nimport Foundation\n\nfunc caller() {}\n"
+        #expect(try contents(fileSystem) == expected)
+    }
+
+    @Test("베이스라인은 줄이 밀려도 두 줄의 같은 import 를 함께 받아들인다")
+    func baselineKeepsDuplicateImportSubjectsStable() throws {
+        // 줄을 주체에 넣으면 위에 한 줄만 더해도 받아들인 발견이 새 발견으로 돌아온다.
+        let recorder = duplicateImportService(fileSystem: fileSystem(Self.duplicateImports))
+        let moved = fileSystem("// moved\n" + Self.duplicateImports)
+        try moved.write(
+            JSONEncoder.cartographDefault().encode(Baseline.capturing(try recorder.collectAllDiagnostics())),
+            to: "/p/.cartograph-baseline.json"
+        )
+        let plan = try document(
+            try duplicateImportService(fileSystem: moved).mechanicalFixes(apply: false, format: "json"))
+        #expect(plan.editCount == 0)
+        #expect(plan.suppressedCount == 2)
     }
 
     @Test("자리가 어긋난 파라미터는 건너뛰고 이유를 남긴다")

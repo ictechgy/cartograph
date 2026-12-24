@@ -134,6 +134,65 @@ struct ChangedFilesTests {
         #expect(changed.allSatisfy { !$0.contains("\\") })
     }
 
+    @Test("git 경고가 파이프 용량을 넘는 저장소에서도 멈추지 않는다", .timeLimit(.minutes(1)))
+    func survivesWarningsLargerThanThePipe() throws {
+        // 읽을 수 없는 디렉터리마다 `ls-files --others` 가 경로를 담은 경고를 한 줄씩 쓴다.
+        let root = try makeRepository()
+        let locked = (0..<400).map { "locked/" + String(repeating: "d", count: 200) + "\($0)" }
+        let files = FileManager.default
+        defer {
+            for path in locked {
+                try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path + "/" + path)
+            }
+            try? files.removeItem(at: root)
+        }
+        try write("let a = 1", to: "Sources/Base.swift", in: root)
+        try run(["add", "-A"], in: root)
+        try run(["commit", "-qm", "base"], in: root)
+        try write("let n = 1", to: "Sources/New.swift", in: root)
+        for path in locked {
+            try files.createDirectory(atPath: root.path + "/" + path, withIntermediateDirectories: true)
+            try files.setAttributes([.posixPermissions: 0], ofItemAtPath: root.path + "/" + path)
+        }
+
+        let changed = try ChangedFiles.since("HEAD", workingDirectory: root.path)
+        #expect(changed.map { ($0 as NSString).lastPathComponent } == ["New.swift"])
+    }
+
+    @Test("물려받은 GIT_* 는 지우고 원격 접근 차단만 더한다")
+    func environmentDropsInheritedGitVariables() {
+        let environment = ChangedFiles.gitEnvironment(inheriting: [
+            "PATH": "/usr/bin", "HOME": "/Users/someone", "GIT_DIR": "/other/.git", "GIT_WORK_TREE": "/other",
+            "GIT_INDEX_FILE": "/other/index", "GIT_CONFIG_COUNT": "1", "GIT_DIFF_OPTS": "-U3",
+            "GIT_ALLOW_PROTOCOL": "ext:file", "GIT_NO_LAZY_FETCH": "0",
+        ])
+        #expect(environment == [
+            "PATH": "/usr/bin", "HOME": "/Users/someone", "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "",
+        ])
+    }
+
+    @Test("git 훅처럼 GIT_DIR 이 이미 있어도 분석 대상 저장소를 본다")
+    func inheritedGitDirectoryDoesNotRedirectTheQuery() throws {
+        // `GIT_DIR` 은 `-C` 보다 우선한다. 넘기면 다른 저장소의 변경 목록으로 보고를 좁힌다.
+        let target = try makeRepository()
+        defer { try? FileManager.default.removeItem(at: target) }
+        let other = try makeRepository()
+        defer { try? FileManager.default.removeItem(at: other) }
+        var inherited = ProcessInfo.processInfo.environment
+        inherited["GIT_DIR"] = other.path + "/.git"
+        inherited["GIT_WORK_TREE"] = other.path
+
+        func topLevel(_ environment: [String: String]) throws -> String {
+            let result = try GitProcess(
+                arguments: ["-C", target.path, "rev-parse", "--show-toplevel"], environment: environment).run()
+            return normalized(String(decoding: result.standardOutput, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        // 대조군: 지우지 않으면 정말로 다른 저장소가 나온다.
+        #expect(try topLevel(inherited) == normalized(other.path))
+        #expect(try topLevel(ChangedFiles.gitEnvironment(inheriting: inherited)) == normalized(target.path))
+    }
+
     @Test("지워진 파일은 목록에 넣지 않는다")
     func excludesDeletedFiles() throws {
         let root = try makeRepository()

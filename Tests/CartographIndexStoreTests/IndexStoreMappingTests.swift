@@ -437,6 +437,49 @@ struct IndexStoreMappingTests {
         #expect(reference.kind == .call)
     }
 
+    @Test("main.swift 멤버의 재귀 호출은 최상위 문장이 아니다", arguments: [SymbolRole.calledBy, .containedBy])
+    func recursiveCallInMainSwiftIsNotTopLevelCode(owner: SymbolRole) {
+        // 자기 간선은 버리지만, 버린 뒤 관계가 비었다고 최상위로 옮기면 부르는 곳이 없는 재귀 메서드가
+        // 진입점에서 도달한 것처럼 살아난다.
+        let recursive = occurrence(
+            symbol("walk", kind: .instanceMethod), roles: [.reference, .call],
+            location: location("/p/main.swift"),
+            relations: [SymbolRelation(symbol: symbol("walk", kind: .instanceMethod), roles: owner)]
+        )
+        #expect(IndexStoreMapping.references(from: recursive).isEmpty)
+        let snapshot = IndexStoreProvider.snapshot(from: [recursive], includeExternalSymbols: false)
+        #expect(snapshot.references.isEmpty)
+        #expect(!snapshot.symbols.contains { $0.name == "top-level code" })
+    }
+
+    @Test("재귀 호출을 바로 앞에 정의된 별칭의 참조로 옮기지 않는다")
+    func recursiveCallIsNotAttributedToThePrecedingDefinition() {
+        // 관계가 없는 참조는 바로 앞 정의에 붙인다. 소유자를 아는 재귀 호출까지 그렇게 다루면
+        // 함수 안의 지역 별칭이 그 함수를 부른 것처럼 간선이 생긴다.
+        let walk = symbol("walk", kind: .instanceMethod)
+        let occurrences = [
+            occurrence(walk, roles: .definition, location: location(line: 1)),
+            occurrence(symbol("Alias", kind: .typealias), roles: .definition, location: location(line: 2)),
+            occurrence(walk, roles: [.reference, .call], location: location(line: 3),
+                relations: [SymbolRelation(symbol: walk, roles: .calledBy)]),
+        ]
+        let snapshot = IndexStoreProvider.snapshot(from: occurrences, includeExternalSymbols: false)
+        #expect(!snapshot.references.contains { $0.targetUSR == "walk" })
+    }
+
+    @Test("받는 타입만 알려진 최상위 호출은 계속 가상 심볼에서 나온다")
+    func topLevelCallWithOnlyAReceiverStaysTopLevel() throws {
+        // `service.run()` 에는 `receivedBy` 관계만 붙는다. 소유자가 아니므로 최상위 판정을 막으면 안 된다.
+        let call = occurrence(
+            symbol("run", kind: .instanceMethod), roles: [.reference, .call],
+            location: location("/p/main.swift"),
+            relations: [SymbolRelation(symbol: symbol("Service", kind: .class), roles: .receivedBy)]
+        )
+        let reference = try #require(IndexStoreMapping.references(from: call).first)
+        #expect(reference.sourceUSR == IndexStoreMapping.topLevelCodeUSR(forFile: "/p/main.swift"))
+        #expect(reference.targetUSR == "run")
+    }
+
     @Test("다른 파일의 관계 없는 참조는 가상 심볼을 만들지 않는다")
     func doesNotSynthesizeTopLevelCodeOutsideMainSwift() {
         let occurrences = [

@@ -36,6 +36,61 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `fix` no longer deletes an import a file started using after the last build. Import positions come from
+  the current source and usage evidence from the index, so in a file edited since its index unit was
+  written a needed import looked unused and `fix --apply` could remove it. Such files now report no
+  `unused-import` until they are rebuilt (`index-staleness` still counts them), and a
+  `cartograph:ignore:all` comment covering such an import is not called superfluous. Files whose index
+  date is unknown behave as before. A file saved while `fix` runs is skipped with the new reason
+  `sourceChanged`: `fix` compares its bytes with the ones the analysis read, when it reads the file again
+  and once more just before writing.
+- `fix` rewrites an unused subscript parameter to `_` when it has a single name. `subscript(index: Int)`
+  became `subscript(index _: Int)`, which adds an argument label and breaks every `value[1]` call.
+- Two identical unused imports in one file are each fixed at their own line. Both findings resolved to
+  the first line, so one import survived, and a `--since` line scope on the second line edited the first.
+  Baseline subjects are unchanged.
+- `fix --recovery-directory` rejects every new path inside the project. A path that did not exist yet was
+  compared before its existing parents were resolved, so a symbolic link or the `/tmp` spelling of
+  `/private/tmp` let original backups be written into the analyzed project.
+- `--since` and the other read-only git lookups drain git's output and error streams together. More than
+  about 64 KiB of git warnings (many unreadable directories, for example) blocked both processes forever.
+  A lookup is now stopped after 300 seconds and fails with exit 2. Inherited `GIT_*` variables are
+  dropped, because inside a git hook `GIT_DIR` made the lookup answer for another repository, and an empty
+  `GIT_ALLOW_PROTOCOL` blocks remote access on git versions without `GIT_NO_LAZY_FETCH`. **Upgrade note:**
+  configuration passed through `GIT_CONFIG_*` (such as `safe.directory`) is no longer seen by these
+  lookups; put it in a git configuration file.
+- `baseline` records every warning `dead` filters through it. `assign-only`, `superfluous-ignore` and
+  `redundant-public` were never written, so they stayed in `dead` after a new baseline. File-level
+  `superfluous-ignore` fingerprints use a path relative to the project root, like `unused-import`.
+  **Upgrade note:** rewrite the baseline to accept these warnings. `baseline` now also computes
+  superfluous ignore comments, the most expensive step of `dead`.
+- A recursive call inside a member declared in `main.swift` is no longer read as top-level code. Dropping
+  the self-edge left the call without an owner, so a method nothing calls looked used from the entry point.
+- Members only the compiler calls are no longer reported as unused: the
+  `static subscript(_enclosingInstance:wrapped:storage:)` (and `projected:`) of a `@propertyWrapper` type,
+  and the instance methods `dynamicallyCall(withArguments:)` and `dynamicallyCall(withKeywordArguments:)` of
+  a `@dynamicCallable` type that is itself reachable (new retention reason `dynamicCallableRequirement`).
+  The attribute also counts when a superclass or an adopted protocol carries it, and the method also when a
+  superclass or protocol without the attribute declares it. A type that is only nested in such a type does
+  not count.
+  Unused members of a non-final `@dynamicCallable` class, and the class itself when nothing uses it, are now
+  reported. The attribute was not recognized, so the dynamic role the index gives every overridable member
+  kept all of them.
+  **Upgrade note:** an analysis snapshot saved by this version can contain the new `dynamicCallable`
+  attribute, which earlier versions refuse to read (exit 2). When versions are mixed, upgrade the one that
+  reads snapshots first. Snapshots saved by earlier versions still load.
+- Raw-value and `CaseIterable` enums nothing refers to are now reported. Their cases were kept
+  unconditionally and kept the enum alive. The cases are now kept only while the enum is reachable, and a
+  case that is used, also from a Git-ignored source the compiler indexed, keeps its enum. `CodingKeys` stay
+  unconditional, also when the conformance is written through a type alias or a project protocol. In
+  Alamofire, Kingfisher and Swift Argument Parser at the revisions pinned in
+  `Scripts/verify-retention-feedback.py`, nothing changed with `--retain-public`. Without it, ten enums whose
+  cases reachable code uses are no longer reported (six in Alamofire, four in Kingfisher), and six
+  Alamofire declarations that were folded into those enums are now reported on their own.
+- Rebasing a saved analysis snapshot to another project root keeps every import flag. Losing the
+  file-comment origin changed the superfluous-ignore answer for the same source.
+- A malformed `.xctestrun` target row is reported as an invalid target scope instead of relying on a
+  forced cast that could stop the process.
 - `.cartograph.yml` thresholds outside their range are now configuration errors (exit 2) for every
   command, as a negative `max_efferent_coupling` already was (its message is unchanged). The message names
   the key and the value and says how to fix it. A negative `max_cycles`, `max_unused_symbols` or
@@ -51,11 +106,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   so their callers vanished and `retained_files` could not help because the files were never read. The
   ignored files are now read from the index separately, and the declarations they use are retained as
   `ignoredSourceReference`. The ignored files themselves still add no findings, cycles or layer edges,
-  and uncompiled ignored copies (such as agent worktrees) contribute nothing. The reason is the last
-  fallback: a declaration that already had one (entry point, test, public API, synthesized) keeps it, so
-  `redundant-public` and test-root classification do not change; `impact` lists such declarations under
-  runtime review because their ignored callers never appear on an impact path. The supplemental read reuses the store the main analysis selected, so it obeys
-  `--index-store`, and runs only when such files exist: it opens every unit to scan its dependency list and reads
+  and uncompiled ignored copies (such as agent worktrees) contribute nothing. An unconditional
+  reason (entry point, test, public API, synthesized) still comes first, so test-root classification does
+  not change. `redundant-public` says nothing about such declarations: the ignored caller can be in another
+  module, and making the declaration internal would break it. `impact` lists them under runtime review
+  because their ignored callers never appear on an impact path. The supplemental read reuses the store the
+  main analysis selected, so it obeys `--index-store`, and runs only when such files exist: it opens every unit to scan its dependency list and reads
   records only for the ignored files. An ignored file outside the `include`/`exclude` scope is not followed, and the
   default exclude patterns `**/*.generated.swift` and `**/Generated/**` cover R.swift's default
   `R.generated.swift` and common Sourcery and SwiftGen output paths: declarations used only by such a file are
@@ -67,7 +123,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   neither followed nor counted; the limitation says so whenever it mentions ignored sources.
   `Scripts/verify-fixtures.sh` now builds a dedicated corpus
   (`Fixtures/IgnoredSourceCorpus`) that pins both directions on a real compiler index: a followed generated file,
-  an excluded one, an uncompiled worktree copy, an extension-only use and an ignored link to tracked dead code.
+  an excluded one, an uncompiled worktree copy, an extension-only use, an ignored link to tracked dead code and
+  public declarations used from an ignored file in the same or another module.
 - `cartograph serve` sessions (and other users of the session input fingerprint) now start a new generation
   when a Git-ignored source, header or Interface Builder/Core Data resource outside the `include`/`exclude`
   scope is created or deleted, or when a file outside the scope is untracked and ignored. The fingerprint

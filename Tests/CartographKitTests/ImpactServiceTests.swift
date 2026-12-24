@@ -264,6 +264,17 @@ struct ImpactServiceTests {
         #expect(review.externalEvidenceOmitted == nil)
     }
 
+    @Test("@dynamicCallable 의 규약 메서드를 바꾸면 컴파일러가 대신 부른다는 근거를 검토 목록에 싣는다")
+    func includesDynamicCallContract() throws {
+        // `callable(1)` 자리는 메서드의 참조로 남지 않아 영향 경로만 보면 호출자가 없다.
+        let (service, _) = fixture()
+        var builder = SnapshotBuilder(path: "/p/Callable.swift")
+        builder.symbol("Callable", kind: .structType, attributes: [.dynamicCallable])
+        builder.symbol("call", name: "dynamicallyCall(withArguments:)", kind: .method, parent: "Callable")
+        let document = try service.impactDocument(symbols: ["call"], in: .init(snapshot: builder.build()))
+        #expect(document.runtimeReview.first { $0.symbol.usr == "call" }?.reasons == [.dynamicCallableRequirement])
+    }
+
     @Test("런타임 근거와 계약의 중첩 목록은 한도와 생략 수를 함께 보존한다")
     func capsNestedRuntimeEvidenceAndContracts() throws {
         let (service, _) = fixture()

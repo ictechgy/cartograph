@@ -1,6 +1,7 @@
 import CartographAnalysis
 import CartographCore
 import CartographSyntax
+import CryptoKit
 import Foundation
 
 /// 안전한 기계적 수정 계획과 그 적용 결과.
@@ -93,6 +94,10 @@ extension CartographService {
     /// 찾는다. 자리가 어긋났거나 편집 결과가 파싱되지 않으면 그 편집은 건너뛰고
     /// 이유를 남긴다 — 확인되지 않은 텍스트는 쓰지 않는다. 쓰기는 파일 단위로
     /// 원자적이다(`FileSystem.write`).
+    ///
+    /// 분석한 뒤에 바뀐 파일은 통째로 건너뛴다. 자리가 그대로여도 "안 쓴다"는 근거가 예전 내용의 것이라, 그 사이에
+    /// 더한 사용처를 모르는 채 import 를 지울 수 있다. 다시 읽은 직후와 쓰기 직전에 본다. 파일을 잠그지는 않으므로
+    /// 마지막 확인과 쓰기 사이의 저장까지 막지는 못한다.
     public func mechanicalFixes(apply: Bool, format: String) throws -> CommandOutcome {
         try mechanicalFixes(apply: apply, format: format, verification: nil)
     }
@@ -118,8 +123,13 @@ extension CartographService {
         let diagnostics = Self.mechanicallyFixableDiagnostics(for: report, in: graph)
         let (kept, suppressedCount) = try filterAndApplyBaseline(diagnostics)
 
+        // 같은 파일이 같은 모듈을 두 번 import 하면 주체(파일 경로와 표기)가 같다. 베이스라인이 줄 이동에
+        // 흔들리지 않도록 주체는 그대로 두고, 고칠 자리를 찾을 때만 위치로 가른다. 주체만 보면 둘째 줄의
+        // 발견이 첫째 줄을 가리켜, 범위 밖 줄을 지우거나 한 줄을 남긴다.
         let importFacts = Dictionary(
-            report.unusedImports.map { ("import:\($0.location.path):\($0.spelling)", $0) },
+            report.unusedImports.map {
+                (ImportFindingKey(subject: "import:\($0.location.path):\($0.spelling)", location: $0.location), $0)
+            },
             uniquingKeysWith: { first, _ in first }
         )
         let parameterFacts = Dictionary(
@@ -128,7 +138,9 @@ extension CartographService {
         let entries = kept.compactMap { diagnostic -> PlannedFix? in
             switch diagnostic.ruleIdentifier {
             case AnalysisDiagnostics.Rule.unusedImport:
-                guard let subject = diagnostic.subject, let fact = importFacts[subject] else { return nil }
+                guard let subject = diagnostic.subject, let location = diagnostic.location,
+                      let fact = importFacts[ImportFindingKey(subject: subject, location: location)]
+                else { return nil }
                 return PlannedFix(
                     path: fact.location.path, rule: diagnostic.ruleIdentifier,
                     message: diagnostic.message, location: fact.location,
@@ -166,7 +178,18 @@ extension CartographService {
                 skipped += fileEntries.map { $0.skipped(reason: MechanicalFixSkipReason.unreadable.rawValue) }
                 continue
             }
+            // 편집을 준비하기 전에 본다. 검증을 고른 실행에서도 바뀐 파일이 원본으로 채택되지 않는다.
+            guard context.sourceDigests[path] == Self.sourceDigest(of: original) else {
+                skipped += fileEntries.map { $0.skipped(reason: MechanicalFixSkipReason.sourceChanged.rawValue) }
+                continue
+            }
             let application = fixer.apply(fileEntries.map(\.request), to: source, path: path)
+            // 검증을 고른 실행은 `MechanicalFixTransaction` 이 쓰기마다 같은 대조를 하고, 어긋나면 전체를 되돌린다.
+            if apply, application.changed, verification == nil,
+               (try? environment.fileSystem.readData(at: path)) != original {
+                skipped += fileEntries.map { $0.skipped(reason: MechanicalFixSkipReason.sourceChanged.rawValue) }
+                continue
+            }
             for (index, entry) in fileEntries.enumerated() {
                 switch application.statuses[index] {
                 case let .fixable(replacement):
@@ -243,6 +266,11 @@ extension CartographService {
         )
     }
 
+    /// 구문 분석이 `SourceFileFacts.sourceDigest` 에 남기는 것과 같은 값.
+    private static func sourceDigest(of data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
     private static func renderFixes(_ document: MechanicalFixDocument) -> String {
         var lines = document.edits.map { edit in
             "\(edit.file):\(edit.line):\(edit.column): \(edit.message)"
@@ -275,6 +303,12 @@ extension CartographService {
         lines += document.limitations.map { "Limitation: \($0)" }
         return lines.map { PrintableText.printable($0) }.joined(separator: "\n") + "\n"
     }
+}
+
+/// 고칠 import 하나를 가리키는 키. 주체는 같은 표기가 여러 줄이면 겹치므로 위치를 함께 본다.
+private struct ImportFindingKey: Hashable {
+    let subject: String
+    let location: SourceLocation
 }
 
 /// 계획 단계의 편집 하나.

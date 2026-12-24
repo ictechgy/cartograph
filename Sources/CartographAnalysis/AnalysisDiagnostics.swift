@@ -153,6 +153,11 @@ public enum AnalysisDiagnostics {
         }
     }
 
+    /// 파일 범위 `superfluous-ignore` 주체의 머리. 그 뒤에 파일 경로가 온다.
+    ///
+    /// `unusedImportSubjectPrefix` 와 같은 이유로 베이스라인과 함께 쓴다.
+    static let fileIgnoreSubjectPrefix = "ignore:file:"
+
     /// 떼어 내도 아무 보고도 억제하지 않는 `cartograph:ignore` → 진단.
     ///
     /// 억제할 발견이 없는 주석은 죽은 주석이다 — 선언을 죽은 것으로 영원히
@@ -166,7 +171,7 @@ public enum AnalysisDiagnostics {
             if entry.coversWholeFile, let path = entry.node.location?.path {
                 message = "file-level 'cartograph:ignore:all' comment is superfluous "
                     + "— no declaration in this file needs it"
-                subject = "ignore:file:\(path)"
+                subject = fileIgnoreSubjectPrefix + path
             } else {
                 let covered = entry.coveredCount > 1
                     ? " and \(entry.coveredCount - 1) declaration(s) it covers" : ""

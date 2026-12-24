@@ -158,6 +158,7 @@ public struct CartographService: Sendable {
                     missing: enriched.missingSourcePaths, unreadable: enriched.unreadableSourcePaths)
             )
             return context.bindingProjectFileInventory(inventory)
+                .bindingSourceDigests(enriched.sourceDigests)
                 .bindingIndexSelectionLimitations(source.selectionLimitations + SwiftPMModuleCoverage(
                     fileSystem: environment.fileSystem).limitations(storePath: source.storePath,
                         projectPath: projectPath, sourcePaths: inventory.sourceFiles, snapshot: raw))
@@ -222,7 +223,8 @@ public struct CartographService: Sendable {
     /// `unusedCode(in:findingTestOnlyCode:)` 와 같되, 불필요한 무시 주석 판정을 할지 고른다.
     ///
     /// 그 판정은 무시 단위마다 도달성 탐색을 다시 도는 분석에서 가장 비싼 단계이고, 결과를 읽는 곳은
-    /// `dead` 뿐이다. check·baseline·fix·explain 은 끈다. 다른 보고는 켜고 끄는 것과 무관하게 같다.
+    /// `dead` 와, 그 발견을 받아들이는 `baseline` 뿐이다. check·fix·explain 은 끈다. 다른 보고는 켜고 끄는 것과
+    /// 무관하게 같다.
     func unusedCode(
         in context: AnalysisContext,
         findingTestOnlyCode: Bool = false,
@@ -440,11 +442,7 @@ public struct CartographService: Sendable {
         return try finish(
             AnalysisDiagnostics.diagnostics(for: report)
                 + AnalysisDiagnostics.testOnlyDiagnostics(for: report)
-                + AnalysisDiagnostics.unusedParameterDiagnostics(for: report, in: graph)
-                + AnalysisDiagnostics.assignOnlyDiagnostics(for: report, in: graph)
-                + AnalysisDiagnostics.unusedImportDiagnostics(for: report)
-                + AnalysisDiagnostics.superfluousIgnoreDiagnostics(for: report)
-                + AnalysisDiagnostics.redundantPublicDiagnostics(for: report),
+                + Self.uncountedWarningDiagnostics(for: report, in: graph),
             command: "dead",
             subject: "\(describe(graph)) · \(report.reachableCount)/\(report.totalCount) reachable",
             thresholdLimit: configuration.thresholds.maxUnusedSymbols,
@@ -457,6 +455,20 @@ public struct CartographService: Sendable {
             caveat: emptyIndexCaveat(context),
             findingReviewOptions: findingReviewOptions
         )
+    }
+
+    /// `dead` 가 `unused-symbol` 과 함께 내는 경고 전부. 임계값과 `--strict` 계산에는 들어가지 않는다.
+    ///
+    /// `dead` 는 이 발견들도 베이스라인으로 거르므로 `baseline` 이 같은 목록을 기록해야 한다
+    /// (`collectAllDiagnostics()`). 두 자리가 목록을 따로 들면 한쪽에만 규칙이 늘어, 받아들일 방법이 없는 경고가
+    /// 베이스라인을 새로 써도 계속 나온다. 실제로 `assign-only`·`superfluous-ignore`·`redundant-public` 이 그랬다.
+    private static func uncountedWarningDiagnostics(
+        for report: UnusedCodeReport, in graph: CodeGraph
+    ) -> [Diagnostic] {
+        mechanicallyFixableDiagnostics(for: report, in: graph)
+            + AnalysisDiagnostics.assignOnlyDiagnostics(for: report, in: graph)
+            + AnalysisDiagnostics.superfluousIgnoreDiagnostics(for: report)
+            + AnalysisDiagnostics.redundantPublicDiagnostics(for: report)
     }
 
     /// 특정 선언이 왜 살아 있는지 사람이 읽는 문장으로 설명한다.
@@ -1714,16 +1726,18 @@ public struct CartographService: Sendable {
     /// 지표 임계값 위반도 함께 담는다. `metrics` 는 베이스라인을 적용하는데
     /// `baseline` 이 그것을 기록하지 못하면 영원히 억제할 수 없는 진단이 생긴다.
     /// 순환도 같은 이유로 베이스라인을 적용하는 레벨마다 거둔다(`baselineCycleDiagnostics(in:)`).
-    /// `fix` 가 베이스라인으로 거르는 두 경고도 같은 목록(`mechanicallyFixableDiagnostics`)으로 거둔다.
+    /// `dead` 와 `fix` 가 베이스라인으로 거르는 경고도 같은 목록(`uncountedWarningDiagnostics`)으로 거둔다.
+    /// 불필요한 무시 주석 판정이 비싸도 켜는 것은 그래서다. `test-only-symbol` 은 정보일 뿐 고칠 문제가 아니고
+    /// 옵션을 준 `dead` 만 계산하므로 기록하지 않는다.
     public func collectAllDiagnostics() throws -> [Diagnostic] {
         let context = try loadContext()
-        let (symbolGraph, unused) = unusedCode(in: context, computingSuperfluousIgnores: false)
+        let (symbolGraph, unused) = unusedCode(in: context, computingSuperfluousIgnores: true)
         let (_, metricValues, _) = metrics(in: context)
         let (_, violations, _) = try layerViolations(in: context)
 
         return baselineCycleDiagnostics(in: context)
             + AnalysisDiagnostics.diagnostics(for: unused)
-            + Self.mechanicallyFixableDiagnostics(for: unused, in: symbolGraph)
+            + Self.uncountedWarningDiagnostics(for: unused, in: symbolGraph)
             + AnalysisDiagnostics.diagnostics(for: violations)
             + AnalysisDiagnostics.diagnostics(for: metricValues, thresholds: configuration.thresholds)
     }
@@ -1744,8 +1758,9 @@ public struct CartographService: Sendable {
 
     /// 현재 진단 상태를 베이스라인 파일로 기록한다.
     ///
-    /// 커밋해서 다른 체크아웃(CI)에서 읽는 파일이므로 `unused-import` 지문의 파일 경로는 프로젝트 기준 상대
-    /// 경로로 적는다. `loadBaseline()` 이 그 체크아웃의 루트 표기들로 되돌린다.
+    /// 커밋해서 다른 체크아웃(CI)에서 읽는 파일이므로 파일 경로를 품는 지문(`unused-import`, 파일 범위
+    /// `superfluous-ignore`)은 프로젝트 기준 상대 경로로 적는다. `loadBaseline()` 이 그 체크아웃의 루트 표기들로
+    /// 되돌린다.
     public func writeBaseline(diagnostics: [Diagnostic], to path: String) throws -> CommandOutcome {
         let resolvedPath = resolveProjectRelativePath(path)
         let baseline = Baseline.capturing(diagnostics, relativeToBaseVariants: PathFilter.variants(of: projectPath))

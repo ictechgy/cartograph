@@ -120,6 +120,8 @@ struct RedundantPublicAnalyzer: Sendable {
         .entryPoint, .xcTest, .swiftTesting, .preview, .objectiveCAccessible,
         .interfaceBuilder, .runtimeManaged, .dynamicDispatch, .externalOverride,
         .externalConformance, .userConfigured, .externalBridge, .publicAPI,
+        // 다른 모듈이 값을 부르는 자리는 인덱스에 이 메서드의 참조로 남지 않는다.
+        .dynamicCallableRequirement,
     ]
 
     private func isExcluded(_ node: GraphNode, honoringIgnoreComments: Bool) -> Bool {
@@ -141,6 +143,10 @@ struct RedundantPublicAnalyzer: Sendable {
             return true
         }
         if node.module.map(testModules.contains) == true { return true }
+        // 무시된 컴파일 소스가 쓴다. 표식에는 어느 모듈이 불렀는지가 없으므로 밖에서 왔을 수 있다.
+        // 대표 사유로 묻지 않는다. 사유는 하나만 남아, 이 표식이 @dynamicCallable 규약 같은 다른 근거를
+        // 가리면 다른 모듈이 `value(1)` 로 부르는 메서드를 internal 로 줄이라고 권하게 된다.
+        if attributes.contains(.referencedFromIgnoredSource) { return true }
         guard let reason = retentions[node.id] else { return false }
         return Self.externallyEngagedReasons.contains(reason)
     }

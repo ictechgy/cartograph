@@ -39,6 +39,11 @@ public struct AnalysisContext: Sendable {
     private(set) var projectFileInventory: ProjectFileInventory?
     /// 실제 입력을 읽을 때의 선택 근거. 후속 재탐색으로 과거 그래프의 출처를 바꾸지 않는다.
     private(set) var indexSelectionLimitations: [String] = []
+    /// 경로마다 이 문맥이 구문을 읽은 소스 바이트의 SHA-256.
+    ///
+    /// 발견의 근거는 그 바이트의 것이다. 파일을 다시 읽어 고치기 전에 대조하지 않으면, 분석하는 동안 저장한
+    /// 사용처를 모르는 채 필요한 import 를 지운다. 외부에서 직접 만든 문맥은 비어 있다.
+    private(set) var sourceDigests: [String: String] = [:]
 
     public init(
         snapshot: IndexSnapshot,
@@ -78,6 +83,12 @@ public struct AnalysisContext: Sendable {
     func bindingIndexSelectionLimitations(_ limitations: [String]) -> AnalysisContext {
         var copy = self
         copy.indexSelectionLimitations = limitations
+        return copy
+    }
+
+    func bindingSourceDigests(_ digests: [String: String]) -> AnalysisContext {
+        var copy = self
+        copy.sourceDigests = digests
         return copy
     }
 
