@@ -39,10 +39,29 @@ struct HTTPImplicitInitializerTests {
             ("struct Target { let fixed = 1; var port: Int? }", ["fixed"], false),
             ("struct Target { let port: Int? }", [], false),
             ("struct Target { var port: Optional<Int> }", [], false),
-            // 계산 속성과 `static`·`lazy` 속성은 매개변수가 아니다. 관찰자만 있는 속성은 저장 속성이다.
+            // 쉼표로 묶은 선언은 뒤 바인딩의 타입을 함께 쓴다. 묶인 것이 모두 `nil` 로 시작할 때만 생략할 수 있다.
+            ("struct Target { var x, y: String? }", [], true),
+            ("struct Target { var x, y: String! }", ["y"], true),
+            ("struct Target { var x, y: String?; let host: String }", ["x", "host"], true),
+            ("struct Target { var x, y: String }", ["y"], false),
+            ("struct Target { var x = 1, y: Int? }", [], true),
+            ("struct Target { var x = 1, z: Int }", ["z"], true),
+            ("struct Target { var x: Int, y: Int? }", ["x"], false),
+            ("struct Target { var x, y: Int?, z: Int }", ["z"], false),
+            ("struct Target { let x, y: Int? }", [], false),
+            // `lazy` 속성은 생략할 수 있는 매개변수다.
+            ("struct Target { lazy var host = \"a\" }", ["host"], true),
+            ("struct Target { lazy var host = \"a\" }", [], true),
+            ("struct Target { var port: Int; lazy var host = \"a\" }", ["port", "host"], true),
+            ("struct Target { var port: Int; lazy var host = \"a\" }", ["host"], false),
+            // 계산 속성과 `static` 속성은 매개변수가 아니다. 관찰자만 있는 속성은 저장 속성이다.
             (
                 "struct Target { static var shared = 1; lazy var cache = 1; var name: String { \"\" }\n"
                     + "var port: Int { didSet {} } }", ["port"], true
+            ),
+            (
+                "struct Target { static var shared = 1; lazy var cache = 1; var name: String { \"\" }\n"
+                    + "var port: Int { didSet {} } }", ["cache", "port"], true
             ),
             (
                 "struct Target { static var shared = 1; lazy var cache = 1; var name: String { \"\" }\n"
@@ -80,8 +99,30 @@ struct HTTPImplicitInitializerTests {
         let defaulted = "struct Target { private var cache = 0; let host: String }"
         #expect(Self.constructs(defaulted, ["host"]) == true)
         #expect(Self.constructs(defaulted, ["cache", "host"]) == nil)
+        // 값을 적지 않아도 `nil` 로 시작하는 비공개 변수와 비공개 `lazy` 속성도 그렇다.
+        for hidden in ["private var cache: Int?", "fileprivate var cache: Int?", "private lazy var cache = 0"] {
+            let implicit = "struct Target { \(hidden); let host: String }"
+            #expect(Self.constructs(implicit, ["host"]) == true, "\(hidden)")
+            #expect(Self.constructs(implicit, ["cache", "host"]) == nil, "\(hidden)")
+        }
+        // 상수는 `nil` 로 시작하지 않아 생략할 수 없다.
+        #expect(Self.constructs("struct Target { private let cache: Int?; let host: String }", ["host"]) == false)
         // 인자 없는 호출은 `internal` 인 기본 이니셜라이저가 받는다.
         #expect(Self.constructs("struct Target { fileprivate var port: Int? }", []) == true)
+    }
+
+    @Test(
+        "값을 담는 방식을 바꾸지 않는 표준 특성이 붙은 속성은 그대로 읽는다",
+        arguments: ["@usableFromInline", "@available(*, deprecated)", "@MainActor", "@usableFromInline @MainActor"]
+    )
+    func storageNeutralAttributes(attribute: String) {
+        let source = "struct Target { \(attribute) var host: String?; let port: Int }"
+        #expect(Self.constructs(source, ["port"]) == true)
+        #expect(Self.constructs(source, ["host", "port"]) == true)
+        #expect(Self.constructs(source, ["host"]) == false)
+        // 속성 래퍼와 함께 붙으면 읽지 못한다.
+        let wrapped = Self.wrapper + "struct Target { \(attribute) @Wrapped var host: String }"
+        #expect(Self.constructs(wrapped, ["host"]) == nil)
     }
 
     @Test(

@@ -1479,6 +1479,29 @@ struct HTTPReceiverScopeTests {
                 "extension Actual.Provider.APIClient { init(host: String) {} }",
             ],
             ["struct APIClient { init(host: String) {}; func send(_ path: String) {} }", "APIClient(host: \"foo\")", ""],
+            // 쉼표로 묶은 `var x, y: String?` 는 둘 다 `nil` 로 시작한다.
+            ["struct APIClient { var x, y: String?; func send(_ path: String) {} }", "APIClient()", ""],
+            ["struct APIClient { var x, y: String!; func send(_ path: String) {} }", "APIClient(y: \"foo\")", ""],
+            // 값을 담는 방식을 바꾸지 않는 특성은 속성 래퍼가 아니다.
+            [
+                "struct APIClient { @usableFromInline var host: String?; func send(_ path: String) {} }",
+                "APIClient()", "",
+            ],
+            // `lazy` 속성도 레이블로 받고 생략할 수 있다.
+            [
+                "struct APIClient { lazy var host = \"foo\"; func send(_ path: String) {} }",
+                "APIClient(host: \"foo\")", "",
+            ],
+            ["struct APIClient { lazy var host = \"foo\"; func send(_ path: String) {} }", "APIClient()", ""],
+            // `nil` 로 시작하는 비공개 속성을 뺀 이니셜라이저는 어디서나 부른다.
+            [
+                "struct APIClient { private var cache: Int?; let host: String; func send(_ path: String) {} }",
+                "APIClient(host: \"foo\")", "",
+            ],
+            [
+                "struct APIClient { fileprivate var cache: Int?; let host: String; func send(_ path: String) {} }",
+                "APIClient(host: \"foo\")", "",
+            ],
             // 그 이름의 타입이 없으면 프로토콜의 함수를 부른 것이다.
             ["struct Renamed { let host: String; func send(_ path: String) {} }", "APIClient(host: \"foo\")", ""],
             ["struct Renamed { func send(_ path: String) {} }", "APIClient()", ""],
@@ -1498,6 +1521,7 @@ struct HTTPReceiverScopeTests {
             protocol Service {}
             extension Service {
                 static func APIClient(host: String) -> LocalBus { LocalBus() }
+                static func APIClient(y: String) -> LocalBus { LocalBus() }
                 static func APIClient() -> LocalBus { LocalBus() }
             }
 
@@ -1514,6 +1538,8 @@ struct HTTPReceiverScopeTests {
         #expect(Self.channels(files: [declarations + adoption + calls]) == expected)
         #expect(Self.channels(files: [declarations + calls, adoption]) == expected)
         #expect(Self.channels(files: [adoption, declarations + calls]) == expected)
+        // 호출이 다른 파일에 있으면 `fileprivate` 속성까지 받는 이니셜라이저는 보이지 않는다.
+        #expect(Self.channels(files: [declarations + adoption, calls]) == expected)
     }
 
     @Test("파일마다 따로 선언한 비공개 타입의 멤버는 그 파일의 선언에 적은 것만 본다", arguments: ["private", "fileprivate"])

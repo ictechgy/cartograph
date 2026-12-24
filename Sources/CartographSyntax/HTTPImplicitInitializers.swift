@@ -3,14 +3,15 @@ import SwiftSyntax
 /// 구조체의 저장 속성으로 읽은 멤버와이즈 이니셜라이저.
 ///
 /// 본문에 이니셜라이저를 적지 않은 구조체는 저장 속성을 선언 순서대로 받는다. 기본값이 있는 `var` 는 생략할 수
-/// 있고, 기본값이 있는 `let` 과 계산 속성·`static`·`lazy` 속성은 매개변수가 아니다.
+/// 있다. `lazy var` 도 그렇게 받는다. 기본값이 있는 `let` 과 계산 속성·`static` 속성은 매개변수가 아니다.
 struct HTTPMemberwiseInitializer: Hashable, Sendable {
     struct Parameter: Hashable, Sendable {
         let name: String
         /// 기본값이 있어 호출이 생략할 수 있는지.
         let isOmittable: Bool
-        /// 기본값이 있는 `private`·`fileprivate` 속성인지. 컴파일러 버전에 따라 매개변수에서 빠지므로, 호출이 이
-        /// 레이블을 넘기면 받는지 모른다. 생략한 호출은 어느 쪽이든 받는다.
+        /// 생략할 수 있는 `private`·`fileprivate` 속성인지. 적은 기본값이 없어도 `nil` 로 시작하면 그렇다. 컴파일러
+        /// 버전에 따라 매개변수에서 빠지므로, 호출이 이 레이블을 넘기면 받는지 모른다. 생략한 호출은 어느 쪽이든
+        /// 받는다.
         let mayBeExcluded: Bool
     }
 
@@ -23,6 +24,11 @@ struct HTTPMemberwiseInitializer: Hashable, Sendable {
     /// 저장 속성을 모두 읽었는지. 속성 래퍼나 `#if`, 매크로가 있으면 매개변수를 모른다.
     let isReadable: Bool
 
+    /// 속성이 값을 담는 방식을 바꾸지 않는 표준 특성. 그 밖의 특성은 속성 래퍼나 매크로일 수 있다.
+    private static let storageNeutralAttributes: Set<String> = [
+        "MainActor", "available", "nonobjc", "preconcurrency", "safe", "unsafe", "usableFromInline",
+    ]
+
     init(_ members: MemberBlockSyntax, path: String) {
         var parameters: [Parameter] = []
         var access = HTTPCallableTraits.Access.internalAccess
@@ -34,25 +40,22 @@ struct HTTPMemberwiseInitializer: Hashable, Sendable {
             }
             guard let variable = member.decl.as(VariableDeclSyntax.self) else { continue }
             let modifiers = Set(variable.modifiers.map(\.name.text))
-            guard modifiers.isDisjoint(with: ["static", "class", "lazy"]) else { continue }
+            guard modifiers.isDisjoint(with: ["static", "class"]) else { continue }
             let isLet = variable.bindingSpecifier.tokenKind == .keyword(.let)
+            let startsNil = !isLet && Self.startsNil(variable.bindings)
             for binding in variable.bindings where !Self.isComputed(binding) {
                 // 값이 정해진 상수는 매개변수가 아니고 접근 수준도 좁히지 않는다.
                 if isLet, binding.initializer != nil { continue }
-                guard variable.attributes.isEmpty,
+                guard Self.keepsStorage(variable.attributes),
                       let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text else {
                     isReadable = false
                     continue
                 }
-                let type = binding.typeAnnotation?.type
-                // 타입을 `T?` 로 적은 `var` 는 `nil` 로 시작한다.
-                let startsNil = !isLet && (type?.is(OptionalTypeSyntax.self) == true
-                    || type?.is(ImplicitlyUnwrappedOptionalTypeSyntax.self) == true)
                 let level = HTTPCallableTraits.Access.readable(variable.modifiers, of: binding)
-                let mayBeExcluded = binding.initializer != nil && level < .internalAccess
+                let isOmittable = binding.initializer != nil || startsNil
+                let mayBeExcluded = isOmittable && level < .internalAccess
                 parameters.append(Parameter(
-                    name: SyntaxIdentifiers.unescaped(name), isOmittable: binding.initializer != nil || startsNil,
-                    mayBeExcluded: mayBeExcluded
+                    name: SyntaxIdentifiers.unescaped(name), isOmittable: isOmittable, mayBeExcluded: mayBeExcluded
                 ))
                 // 매개변수에서 빠지는 속성은 이니셜라이저의 접근 수준을 좁히지 않는다. 빠지지 않는 컴파일러에서는
                 // 좁혀진 이니셜라이저를 다른 자리에서 부른 코드가 컴파일되지 않는다.
@@ -63,6 +66,33 @@ struct HTTPMemberwiseInitializer: Hashable, Sendable {
         self.access = access
         self.path = path
         self.isReadable = isReadable
+    }
+
+    /// 값을 적지 않은 바인딩이 모두 `nil` 로 시작하는 `var` 선언인지. 타입을 `T?` 나 `T!` 로 적었을 때다.
+    ///
+    /// 쉼표로 묶은 `var x, y: String?` 에서 주석도 값도 없는 `x` 는 뒤따르는 `y` 의 주석을 함께 쓴다. 묶인 바인딩
+    /// 가운데 하나라도 값 없이 시작하지 못하면(`var x: Int?, y: Int`) 컴파일러는 나머지에도 기본값을 주지 않는다.
+    private static func startsNil(_ bindings: PatternBindingListSyntax) -> Bool {
+        var shared: TypeSyntax?
+        for binding in bindings.reversed() {
+            guard binding.initializer == nil else {
+                shared = nil
+                continue
+            }
+            shared = binding.typeAnnotation?.type ?? shared
+            let isOptional = shared?.is(OptionalTypeSyntax.self) == true
+                || shared?.is(ImplicitlyUnwrappedOptionalTypeSyntax.self) == true
+            guard isOptional else { return false }
+        }
+        return true
+    }
+
+    /// 특성이 모두 값을 담는 방식을 그대로 두는 것인지. `@usableFromInline var host: String?` 는 그대로 저장 속성이다.
+    private static func keepsStorage(_ attributes: AttributeListSyntax) -> Bool {
+        attributes.allSatisfy { element in
+            guard let attribute = element.as(AttributeSyntax.self) else { return false }
+            return storageNeutralAttributes.contains(attribute.attributeName.trimmedDescription)
+        }
     }
 
     /// 값을 담지 않는 속성인지. 관찰자(`willSet`, `didSet`)만 있으면 저장 속성이다.
