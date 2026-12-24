@@ -6,6 +6,9 @@ enum GeneratedAccessors {
         Helper.usedByGenerated()
     }
 
+    // 규약 메서드를 이름으로 직접 부른다. 값을 부르는 `PublicAdder()(7, 3)` 과 달리 메서드의 참조가 남는다.
+    static func addDirectly() -> Int { PublicAdder().dynamicallyCall(withArguments: [7, 3]) }
+
     // 무시 파일 자신의 선언은 아무도 쓰지 않아도 보고되지 않는다.
     static func generatedButUnused() {}
 }

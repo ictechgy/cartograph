@@ -21,7 +21,7 @@ public struct SwiftSyntaxAnalyzer: Sendable {
     ///
     /// 툴체인(SwiftSyntax) 교체는 이 값으로 잡히지 않는다. 그때는 캐시 디렉터리를
     /// 지우면 된다. 릴리스 간 이동은 도구 버전이 함께 키에 들어가 자동으로 갈린다.
-    public static let analysisRevision = 27
+    public static let analysisRevision = 28
 
     /// XCTestCase 외에 테스트 기반 클래스로 볼 이름들.
     ///
@@ -488,7 +488,9 @@ final class DeclarationCollector: SyntaxVisitor {
         "_transparent", "_alwaysEmitIntoClient", "_disfavoredOverload", "_spi",
         "objc", "objcMembers", "_dynamicReplacement",
         "main", "UIApplicationMain", "NSApplicationMain",
-        "IBOutlet", "IBAction", "IBInspectable", "IBSegueAction", "dynamicMemberLookup",
+        "IBOutlet", "IBAction", "IBInspectable", "IBSegueAction",
+        // 둘 다 멤버를 합성하지 않는다. 컴파일러가 부르는 멤버는 별도 표식과 보존 근거가 지킨다.
+        "dynamicMemberLookup", "dynamicCallable",
     ]
 
     /// 선언 속성(`@objc`, `@main` 등)을 표식으로 옮긴다.

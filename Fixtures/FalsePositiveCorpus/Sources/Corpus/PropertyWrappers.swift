@@ -85,9 +85,32 @@ struct DeadDynamicAdder {
     func dynamicallyCall(withKeywordArguments pairs: KeyValuePairs<String, Int>) -> Int { pairs.count }
 }
 
+/// 비최종 클래스의 메서드에는 인덱스가 dynamic 역할을 붙인다. 그 역할이 남으면 멤버도 타입도 영영 보고되지 않는다.
+@dynamicCallable
+class OpenDynamicAdder {
+    func dynamicallyCall(withArguments values: [Int]) -> Int { values.count }
+
+    /// 규약이 아닌 메서드. 보고되어야 한다.
+    func unusedInOpenDynamicAdder() {}
+}
+
+/// 기반 타입의 값으로만 불린다. 하위 클래스의 구현도 실행되므로 침묵해야 한다.
+final class OverridingDynamicAdder: OpenDynamicAdder {
+    override func dynamicallyCall(withArguments values: [Int]) -> Int { values.reduce(0, +) }
+}
+
+/// 아무도 만들지 않는 비최종 클래스. 규약 메서드도 무관한 멤버도 타입을 살리면 안 된다. 타입 한 건으로 보고한다.
+@dynamicCallable
+class DeadOpenDynamicAdder {
+    func dynamicallyCall(withArguments values: [Int]) -> Int { values.count }
+    func unrelatedInDeadAdder() {}
+}
+
 func exerciseCompilerCalledMembers() {
     let model = EnclosingModel()
     model.count += 1
     let adder = DynamicAdder()
     _ = adder(1, 2)
+    let open: OpenDynamicAdder = OverridingDynamicAdder()
+    _ = open(1, 2)
 }

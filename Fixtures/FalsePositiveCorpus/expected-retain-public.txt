@@ -1,3 +1,4 @@
+class 'Corpus.DeadOpenDynamicAdder' is never used
 enum 'Corpus.DeadFilterOption' is never used
 enum 'Corpus.DeadRawStatus' is never used
 enum 'Corpus.DeadSectionState' is never used
@@ -7,6 +8,7 @@ method 'Corpus.dynamicallyCall(withArguments:)' is never used
 method 'Corpus.run()' is never used
 method 'Corpus.run()' is never used
 method 'Corpus.unusedBesideDynamicCall()' is never used
+method 'Corpus.unusedInOpenDynamicAdder()' is never used
 method 'Corpus.unusedProtocolExtensionHelper()' is never used
 method 'Corpus.unusedSequenceExtensionHelper()' is never used
 property 'Corpus.dynamicallyCall' is never used

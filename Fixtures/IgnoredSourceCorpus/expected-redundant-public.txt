@@ -1,0 +1,1 @@
+method 'IgnoredSources.usedOnlyInsideModule()' is referenced only within its own module (1 reference) — it could be internal

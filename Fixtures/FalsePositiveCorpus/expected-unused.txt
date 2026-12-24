@@ -1,5 +1,6 @@
 class 'Corpus.AudioBridge' is never used
 class 'Corpus.CameraBridge' is never used
+class 'Corpus.DeadOpenDynamicAdder' is never used
 class 'Corpus.FlutterMethodChannel' is never used
 enum 'Corpus.DeadFilterOption' is never used
 enum 'Corpus.DeadRawStatus' is never used
@@ -15,6 +16,7 @@ method 'Corpus.register(with:)' is never used
 method 'Corpus.run()' is never used
 method 'Corpus.run()' is never used
 method 'Corpus.unusedBesideDynamicCall()' is never used
+method 'Corpus.unusedInOpenDynamicAdder()' is never used
 method 'Corpus.unusedProtocolExtensionHelper()' is never used
 method 'Corpus.unusedSequenceExtensionHelper()' is never used
 property 'Corpus.dynamicallyCall' is never used

@@ -70,6 +70,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `static subscript(_enclosingInstance:wrapped:storage:)` (and `projected:`) of a `@propertyWrapper` type,
   and the instance methods `dynamicallyCall(withArguments:)` and `dynamicallyCall(withKeywordArguments:)` of
   a `@dynamicCallable` type that is itself reachable (new retention reason `dynamicCallableRequirement`).
+  Unused members of a non-final `@dynamicCallable` class, and the class itself when nothing uses it, are now
+  reported. The attribute was not recognized, so the dynamic role the index gives every overridable member
+  kept all of them.
   **Upgrade note:** an analysis snapshot saved by this version can contain the new `dynamicCallable`
   attribute, which earlier versions refuse to read (exit 2). When versions are mixed, upgrade the one that
   reads snapshots first. Snapshots saved by earlier versions still load.
@@ -100,11 +103,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   so their callers vanished and `retained_files` could not help because the files were never read. The
   ignored files are now read from the index separately, and the declarations they use are retained as
   `ignoredSourceReference`. The ignored files themselves still add no findings, cycles or layer edges,
-  and uncompiled ignored copies (such as agent worktrees) contribute nothing. The reason is the last
-  fallback: a declaration that already had one (entry point, test, public API, synthesized) keeps it, so
-  `redundant-public` and test-root classification do not change; `impact` lists such declarations under
-  runtime review because their ignored callers never appear on an impact path. The supplemental read reuses the store the main analysis selected, so it obeys
-  `--index-store`, and runs only when such files exist: it opens every unit to scan its dependency list and reads
+  and uncompiled ignored copies (such as agent worktrees) contribute nothing. An unconditional
+  reason (entry point, test, public API, synthesized) still comes first, so test-root classification does
+  not change. `redundant-public` says nothing about such declarations: the ignored caller can be in another
+  module, and making the declaration internal would break it. `impact` lists them under runtime review
+  because their ignored callers never appear on an impact path. The supplemental read reuses the store the
+  main analysis selected, so it obeys `--index-store`, and runs only when such files exist: it opens every unit to scan its dependency list and reads
   records only for the ignored files. An ignored file outside the `include`/`exclude` scope is not followed, and the
   default exclude patterns `**/*.generated.swift` and `**/Generated/**` cover R.swift's default
   `R.generated.swift` and common Sourcery and SwiftGen output paths: declarations used only by such a file are
@@ -116,7 +120,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   neither followed nor counted; the limitation says so whenever it mentions ignored sources.
   `Scripts/verify-fixtures.sh` now builds a dedicated corpus
   (`Fixtures/IgnoredSourceCorpus`) that pins both directions on a real compiler index: a followed generated file,
-  an excluded one, an uncompiled worktree copy, an extension-only use and an ignored link to tracked dead code.
+  an excluded one, an uncompiled worktree copy, an extension-only use, an ignored link to tracked dead code and
+  public declarations used from an ignored file in the same or another module.
 - `cartograph serve` sessions (and other users of the session input fingerprint) now start a new generation
   when a Git-ignored source, header or Interface Builder/Core Data resource outside the `include`/`exclude`
   scope is created or deleted, or when a file outside the scope is untracked and ignored. The fingerprint

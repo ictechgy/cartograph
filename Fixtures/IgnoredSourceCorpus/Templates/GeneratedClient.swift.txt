@@ -1,0 +1,6 @@
+// 다른 모듈에 있는 생성 파일. 무시되고 컴파일된다. 추적 소스만 보면 usedByIgnoredClient 는 모듈 안에서만 쓰인다.
+import IgnoredSources
+
+enum GeneratedClient {
+    static func callAcrossModules() -> Int { PublicAdder().usedByIgnoredClient() }
+}

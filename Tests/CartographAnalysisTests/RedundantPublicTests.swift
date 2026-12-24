@@ -53,6 +53,44 @@ struct RedundantPublicTests {
         #expect(names(analyze(builder.build())) == ["Callable", "ordinary()"])
     }
 
+    @Test("무시된 소스도 부르는 @dynamicCallable 규약 메서드는 줄이라고 하지 않는다")
+    func staysQuietForDynamicCallContractMethodsUsedByIgnoredSources() {
+        // 무시된 소스의 표식이 대표 사유를 바꿔 규약 근거를 가린다. 그래도 다른 모듈의 `callable(1)` 은 그대로다.
+        let contract = ["dynamicallyCall(withArguments:)", "dynamicallyCall(withKeywordArguments:)"]
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Callable", kind: .structType, accessibility: .publicLevel, attributes: [.dynamicCallable])
+        for name in contract {
+            builder.symbol(name, kind: .method, parent: "Callable", accessibility: .publicLevel,
+                attributes: [.referencedFromIgnoredSource])
+            builder.reference(from: "App", to: name, kind: .call, position: .body)
+        }
+        builder.symbol("ordinary()", kind: .method, parent: "Callable", accessibility: .publicLevel)
+        builder.reference(from: "App", to: "ordinary()", kind: .call, position: .body)
+        builder.reference(from: "App", to: "Callable", kind: .reference, position: .body)
+
+        let report = analyze(builder.build())
+        for name in contract {
+            // 전제: 대표 사유는 규약이 아니라 무시된 소스다. 이 전제가 바뀌면 아래 판정이 비어 버린다.
+            #expect(report.retentions[NodeID(name)] == .ignoredSourceReference)
+        }
+        #expect(names(report) == ["Callable", "ordinary()"])
+    }
+
+    @Test("무시된 소스가 쓰는 public 선언은 호출 모듈을 모르므로 보고하지 않는다")
+    func staysQuietWhenIgnoredSourceUsesIt() {
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Api", kind: .structType, accessibility: .publicLevel)
+        builder.symbol("marked()", kind: .method, parent: "Api", accessibility: .publicLevel,
+            attributes: [.referencedFromIgnoredSource])
+        builder.symbol("unmarked()", kind: .method, parent: "Api", accessibility: .publicLevel)
+        for name in ["Api", "marked()", "unmarked()"] {
+            builder.reference(from: "App", to: name, kind: .reference, position: .body)
+        }
+        #expect(names(analyze(builder.build())) == ["Api", "unmarked()"])
+    }
+
     @Test("다른 모듈에서 참조되는 public 선언은 보고하지 않는다")
     func staysQuietWhenReferencedCrossModule() {
         var builder = SnapshotBuilder()

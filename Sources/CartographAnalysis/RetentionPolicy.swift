@@ -164,9 +164,10 @@ public struct RetentionPolicy: Sendable {
             ?? externalRelationReason(for: node, symbolsWithExternalBase: symbolsWithExternalBase,
                 typeWitnesses: typeWitnesses)
         // 무시됐지만 컴파일된 소스(생성 코드)가 부른다. 그 소스는 분석 범위 밖이라 그래프에 간선이 없다.
-        // 무조건 성립하는 근거보다는 뒤다. 앞에 두면 publicAPI·진입점·테스트 근거가 이 근거로 바뀌어
-        // redundant-public 과 테스트 루트 분류가 달라진다. 소유 타입이 살아야 성립하는 근거보다는 앞이다. 직접 쓴
-        // 증거가 있는데 조건부 근거만 남기면, 케이스 하나를 이름으로 부르는 생성 코드가 있어도 열거형이 보고된다.
+        // 무조건 성립하는 근거보다는 뒤다. 앞에 두면 진입점·테스트 근거가 이 근거로 바뀌어 테스트 루트 분류가
+        // 달라진다. 소유 타입이 살아야 성립하는 근거보다는 앞이다. 직접 쓴 증거가 있는데 조건부 근거만 남기면, 케이스
+        // 하나를 이름으로 부르는 생성 코드가 있어도 열거형이 보고된다. 이 사유가 가린 근거에 기대는 판정은 사유가 아니라
+        // 표식을 봐야 한다(redundant-public 이 그렇다).
         if node.attributes.contains(.referencedFromIgnoredSource), derived?.needsReachableOwner != false {
             return .ignoredSourceReference
         }
