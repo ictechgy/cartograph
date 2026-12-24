@@ -177,6 +177,22 @@ struct HTTPStoredPropertyTests {
             + "init(value: Kind) { for kind in [Kind.items] { _ = kind }; kind = value }",
         "init(_ raw: Kind) { self.init(value: raw) }\n"
             + "init(value: Kind) { switch value { case let kind: _ = kind }; kind = value }",
+        // `#if` 가 case 를 감싸도, case 안에 있어도 `case let` 이 묶은 이름은 switch 가 가르는 값을 받는다.
+        "init(_ raw: Kind) { self.init(value: raw) }\ninit(value: Kind) {\nswitch value {\n#if os(macOS)\n"
+            + "case let value: self.kind = value\n#else\ncase let value: self.kind = value\n#endif\n}\n}",
+        "init(_ raw: Kind) { self.init(value: raw) }\ninit(value: Kind) {\nswitch value {\n#if os(macOS)\n"
+            + "case let copy: self.kind = copy\n#else\ncase let copy: self.kind = copy\n#endif\n}\n}",
+        "init(_ raw: Kind) { self.init(value: raw) }\ninit(value: Kind) {\nswitch value {\ncase let value:\n"
+            + "#if os(macOS)\nself.kind = value\n#else\nself.kind = value\n#endif\n}\n}",
+        // 같은 이름으로 다시 묶은 값이 매개변수를 인자로 받은 호출에서 왔다. 무관한 값이 아니다.
+        "init(_ raw: Kind) { self.init(value: raw) }\ninit(value: Kind) {\n"
+            + "guard let value = Kind(rawValue: value.rawValue) else { self.kind = .items; return }\nself.kind = value\n}",
+        "init(_ raw: Kind) { self.init(value: raw) }\n"
+            + "init(value: Kind) { guard let value = Optional(value) else { return }; self.kind = value }",
+        "init(_ raw: Kind) { self.init(value: raw) }\n"
+            + "init(value: Kind) { if let value = Kind(rawValue: value.rawValue) { self.kind = value } else { self.kind = .items } }",
+        "init(_ raw: Kind) { self.init(value: raw) }\n"
+            + "init(value: Kind) { let value = Kind(rawValue: value.rawValue)!; self.kind = value }",
     ]
 
     @Test(
@@ -300,6 +316,38 @@ struct HTTPStoredPropertyTests {
         }
         // 매개변수와 이름이 같은 반복 변수는 본문에서 매개변수를 가린다.
         #expect(proven("shadowing") == [["kind"]])
+    }
+
+    @Test("매개변수를 인자로 받은 호출의 값은 그 매개변수에서 온 것이고, 무관한 값은 같은 이름으로 묶어도 아니다")
+    func callArgumentsCarryTheParameter() {
+        let surface = HTTPRouteCallScanner.declarations(source: """
+            struct Endpoint {
+                var kind: Kind
+                var route: Kind
+                var backup: Kind
+                init(rebound value: Kind) { let value = Kind(rawValue: value.rawValue)!; kind = value; backup = .items }
+                init(wrapped value: Kind) { guard let value = Optional(value) else { return }; kind = value }
+                init(direct value: Kind) { kind = make(value); backup = make(Kind.items) }
+                init(labelled value: Kind) { kind = Kind.make(from: value, fallback: .items) }
+                init(constant value: Kind) { let value = Kind.items; backup = value; kind = .users }
+                init(remade value: Kind) { let value = make(Kind.items); backup = value; kind = .users }
+            }
+            """)
+        let wrapper = HTTPWrapperDeclaration(
+            language: "swift", kind: .constructor, owner: "Endpoint", name: "init", methodArg: nil,
+            pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root
+        )
+        let proven = { (label: String) in
+            surface.candidates(of: wrapper).viable([label], trailingClosures: 0)
+                .map { surface.storedProperties(of: $0, at: 0).proven }
+        }
+        for label in ["rebound", "wrapped", "direct", "labelled"] {
+            #expect(proven(label) == [["kind"]], "\(label)")
+        }
+        // 매개변수와 무관한 값을 같은 이름으로 묶으면 그 이름은 매개변수를 가린다. `backup` 은 경로를 담지 않는다.
+        for label in ["constant", "remade"] {
+            #expect(proven(label) == [[]], "\(label)")
+        }
     }
 
     @Test("블록이 끝나면 거기서 선언한 지역 변수가 옮겨 받은 값도 끝난다")

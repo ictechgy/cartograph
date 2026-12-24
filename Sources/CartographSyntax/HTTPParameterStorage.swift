@@ -32,8 +32,8 @@ struct HTTPInitializerDelegation: Hashable, Sendable {
 
 /// 이니셜라이저 본문의 대입과 위임에서 매개변수가 흘러가는 곳을 모은다.
 ///
-/// 값을 그대로 옮기는 식만 따라간다: 이름 그 자체, 그 멤버와 메서드(`kind.rawValue`), 괄호·`try`·`!`·`as`,
-/// `??`·`+`·삼항 식의 가지, 문자열 보간. 조건에만 쓰인 매개변수(`self.timeout = kind == .items ? 3 : 5`)는
+/// 값을 옮기는 식을 따라간다: 이름 그 자체, 그 멤버와 메서드(`kind.rawValue`), 그 값을 인자로 받은 호출
+/// (`Kind(rawValue: kind.rawValue)`), 괄호·`try`·`!`·`as`, `??`·`+`·삼항 식의 가지, 문자열 보간. 조건에만 쓰인 매개변수(`self.timeout = kind == .items ? 3 : 5`)는
 /// 그 속성에 담긴 것이 아니다.
 ///
 /// 지역 변수는 속성이 아니다. `let copy: Kind; copy = value` 의 `copy` 를 속성으로 읽으면 담는 곳을 증명한 것처럼
@@ -173,7 +173,10 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
             if let condition = syntax.as(MatchingPatternConditionSyntax.self) { return sources(of: condition.initializer.value) }
             if let loop = syntax.as(ForStmtSyntax.self) { return sources(of: loop.sequence) }
             if syntax.is(SwitchCaseSyntax.self) {
-                return syntax.parent?.parent?.as(SwitchExprSyntax.self).map { sources(of: $0.subject) } ?? []
+                // case 와 switch 사이에 `#if` 가 낄 수 있다. case 를 가진 가장 가까운 switch 를 찾는다.
+                var owner = syntax.parent
+                while let node = owner, !node.is(SwitchExprSyntax.self) { owner = node.parent }
+                return owner?.as(SwitchExprSyntax.self).map { sources(of: $0.subject) } ?? []
             }
             if syntax.is(CodeBlockItemSyntax.self) || syntax.is(ClosureExprSyntax.self) || syntax.is(CatchClauseSyntax.self) {
                 return []
@@ -273,8 +276,11 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
             return member.base.map { derives($0, from: index) } ?? false
         }
         if let call = value.as(FunctionCallExprSyntax.self) {
-            // `path.lowercased()` 는 그 값에서 왔다. `make(path)` 가 무엇을 돌려주는지는 모른다.
-            return call.calledExpression.as(MemberAccessExprSyntax.self)?.base.map { derives($0, from: index) } ?? false
+            // `path.lowercased()` 는 그 값에서 왔다. `Kind(rawValue: value.rawValue)`·`Optional(value)` 처럼 인자로
+            // 받은 값을 무엇으로 돌려주는지는 모르지만, 무관한 값이라고 말하지도 못한다. 그 값에서 왔다고 본다.
+            let receiver = call.calledExpression.as(MemberAccessExprSyntax.self)?.base
+            return receiver.map { derives($0, from: index) } == true
+                || call.arguments.contains { derives($0.expression, from: index) }
         }
         if let element = value.as(SubscriptCallExprSyntax.self) { return derives(element.calledExpression, from: index) }
         if let ternary = value.as(TernaryExprSyntax.self) {
