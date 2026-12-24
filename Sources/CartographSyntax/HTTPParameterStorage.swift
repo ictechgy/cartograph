@@ -50,15 +50,17 @@ struct HTTPInitializerDelegation: Hashable, Sendable {
 /// 그 본문에서 끝나고, `guard let` 이 묶은 이름만 뒤의 문장에 남는다. 블록이 끝나면 거기서 선언한 이름과 그 이름이
 /// 옮겨 받은 값도 함께 끝난다. 같은 이름을 다시 선언한 다른 블록의 `tmp` 는 앞 블록의 `tmp` 가 아니다.
 final class HTTPParameterStorageCollector: SyntaxVisitor {
-    /// 값이 매개변수에서 온 길. 뒤의 것이 더 확실하다.
-    private enum Flow: Comparable {
-        /// 매개변수를 인자로 받은 호출이 돌려준 값이다.
-        case throughCall
+    /// 값이 매개변수에서 온 길들. `labels[kind] ?? kind.rawValue` 는 가지마다 길이 달라 둘 다다. 한 길이 다른 길을
+    /// 덮으면 호출을 거친 가지가 고른 값을 매개변수 그대로라고 말하게 된다.
+    private struct Flow: OptionSet, Hashable {
+        let rawValue: Int
         /// 매개변수의 값 그대로거나 그 멤버다.
-        case direct
+        static let direct = Flow(rawValue: 1 << 0)
+        /// 매개변수를 인자로 받은 호출이 돌려준 값이다.
+        static let throughCall = Flow(rawValue: 1 << 1)
     }
 
-    /// 값을 준 매개변수의 위치 → 온 길.
+    /// 값을 준 매개변수의 위치 → 온 길들.
     private typealias Sources = [Int: Flow]
 
     private let names: [String]
@@ -233,17 +235,14 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
             // `let copy: Kind` 뒤의 `copy = value` 다. 선언한 스코프의 변수가 값을 받는다.
             if let name = local(of: target), let scope = scope(declaring: name) {
                 let sources = sources(of: value)
-                scopes[scope][name, default: [:]].merge(sources) { max($0, $1) }
+                scopes[scope][name, default: [:]].merge(sources) { $0.union($1) }
                 for index in sources.keys { storage[index].hasLocalCopy = true }
                 continue
             }
             guard let property = property(of: target) else { continue }
             for (index, flow) in sources(of: value) {
-                if flow == .direct {
-                    storage[index].properties.insert(property)
-                } else {
-                    storage[index].callResults.insert(property)
-                }
+                if flow.contains(.direct) { storage[index].properties.insert(property) }
+                if flow.contains(.throughCall) { storage[index].callResults.insert(property) }
             }
         }
         return .visitChildren
@@ -260,10 +259,14 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
         for (offset, argument) in node.arguments.enumerated() {
             for index in names.indices {
                 guard let flow = flow(of: argument.expression, from: index) else { continue }
-                storage[index].delegations.insert(HTTPInitializerDelegation(
-                    isSuper: isSuper, labels: labels, trailingClosures: HTTPSyntax.trailingClosureCount(node),
-                    argument: offset, isThroughCall: flow == .throughCall
-                ))
+                // 가지마다 길이 다른 인자(`labels[kind] ?? kind.rawValue`)는 길마다 넘긴 것으로 적는다. 가지를
+                // `if`·`else` 의 두 위임으로 풀어 쓴 것과 같다.
+                for isThroughCall in [false, true] where flow.contains(isThroughCall ? .throughCall : .direct) {
+                    storage[index].delegations.insert(HTTPInitializerDelegation(
+                        isSuper: isSuper, labels: labels, trailingClosures: HTTPSyntax.trailingClosureCount(node),
+                        argument: offset, isThroughCall: isThroughCall
+                    ))
+                }
             }
         }
         return .visitChildren
@@ -293,7 +296,7 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
         return names.contains(name) || scope(declaring: name) != nil ? nil : name
     }
 
-    /// 식의 값이 그 매개변수에서 온 길. 오지 않았으면 nil 이다. 그 값을 옮겨 담은 지역 변수에서 온 것도 같다.
+    /// 식의 값이 그 매개변수에서 온 길들. 오지 않았으면 nil 이다. 그 값을 옮겨 담은 지역 변수에서 온 것도 같다.
     private func flow(of expression: ExprSyntax, from index: Int) -> Flow? {
         let value = HTTPSyntax.uncast(expression)
         if let reference = value.as(DeclReferenceExprSyntax.self) {
@@ -328,9 +331,10 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
         return nil
     }
 
-    /// 여러 식 가운데 가장 확실한 길.
+    /// 여러 식 가운데 어느 것이든 값이 될 때의 길들. 모두 합친다.
     private func flow(ofAny expressions: [ExprSyntax], from index: Int) -> Flow? {
-        expressions.compactMap { flow(of: $0, from: index) }.max()
+        let flows = expressions.compactMap { flow(of: $0, from: index) }
+        return flows.isEmpty ? nil : flows.reduce(into: Flow()) { $0.formUnion($1) }
     }
 
     private func flow(throughArguments arguments: LabeledExprListSyntax, from index: Int) -> Flow? {

@@ -379,6 +379,7 @@ struct HTTPStoredPropertyTests {
                 init(looked kind: Kind) { self.kind = Self.routes[kind]! }
                 init(both kind: Kind) { self.kind = kind; self.log = String(describing: kind) }
                 init(member kind: Kind) { self.kind = kind; self.log = kind.rawValue.uppercased() }
+                init(either kind: Kind) { self.kind = Self.routes[kind] ?? kind }
             }
             """)
         let wrapper = HTTPWrapperDeclaration(
@@ -398,6 +399,9 @@ struct HTTPStoredPropertyTests {
         // 직접 대입은 증명이고, 호출의 결과는 그 옆의 짐작이다.
         #expect(stored("both").map(\.proven) == [["kind"]])
         #expect(stored("both").map(\.guessed) == [["kind", "log"]])
+        // 가지마다 길이 다르면 둘 다다. 값 그대로인 가지가 호출을 거친 가지를 덮지 않는다.
+        #expect(stored("either").map(\.proven) == [["kind"]])
+        #expect(stored("either").map(\.guessed) == [["kind"]])
         // 값의 멤버와 메서드는 그 값 그대로다.
         #expect(stored("member").map(\.proven) == [["kind", "log"]])
         #expect(stored("member").map(\.guessed) == [[]])
@@ -415,6 +419,9 @@ struct HTTPStoredPropertyTests {
                 init(copied kind: Kind) { let label = Self.labels[kind]!; self.init(log: label) }
                 init(both kind: Kind) { self.init(log: String(describing: kind)); self.kind = kind }
                 init(member kind: Kind) { self.init(log: kind.rawValue) }
+                init(coalesced kind: Kind) { self.init(log: Self.labels[kind] ?? kind.rawValue) }
+                init(chosen kind: Kind) { self.init(log: kind == .items ? String(describing: kind) : kind.rawValue) }
+                init(held kind: Kind) { let label = Self.labels[kind] ?? kind.rawValue; self.init(log: label) }
                 init(log: String) { self.log = log; self.kind = .items }
             }
             """)
@@ -437,6 +444,11 @@ struct HTTPStoredPropertyTests {
         // 값의 멤버를 그대로 넘기면 대상이 담은 곳이 증명이다.
         #expect(stored("member").map(\.proven) == [["log"]])
         #expect(stored("member").map(\.guessed) == [[]])
+        // `??` 나 삼항식의 한 가지만 호출을 거쳐도 그 길을 버리지 않는다. 값 그대로인 가지는 그대로 증명이다.
+        for label in ["coalesced", "chosen", "held"] {
+            #expect(stored(label).map(\.proven) == [["log"]], "\(label)")
+            #expect(stored(label).map(\.guessed) == [["kind", "log"]], "\(label)")
+        }
     }
 
     @Test(
@@ -445,6 +457,9 @@ struct HTTPStoredPropertyTests {
         [
             "self.init(log: Self.labels[kind]!)", "self.init(log: String(describing: kind))",
             "let label = Self.labels[kind]!\nself.init(log: label)", "self.init(log: \"constant\")",
+            // 가지 하나는 값 그대로고 다른 가지는 호출이나 첨자를 거친다.
+            "self.init(log: Self.labels[kind] ?? kind.rawValue)",
+            "self.init(log: kind == .items ? String(describing: kind) : kind.rawValue)",
         ]
     )
     func indirectlyDelegatedPathKeepsTheCallersName(isSuper: Bool, delegation: String) {
