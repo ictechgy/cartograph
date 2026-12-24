@@ -275,7 +275,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         case let .plain(name):
             isOwner = name == "Self" ? declaration.ownerMatches(chain) : declaration.ownerMatches([name])
         case let .member(base, name):
-            if Self.isSelfReference(base) {
+            if HTTPSyntax.isSelfReference(base) {
                 isOwner = name == "init" && declaration.ownerMatches(chain)
             } else if let dotted = HTTPSyntax.dottedName(base) {
                 isOwner = declaration.ownerMatches(name == "init" ? dotted : dotted + [name])
@@ -335,21 +335,19 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
             let isModuleFunction = surface.chains(matching: declaration).isEmpty
             let isOwned = isModuleFunction ? !declaresMethod(named: declaration.name) : declaration.ownerMatches(chain)
             guard isOwned else { return .none }
-            // 지역 이름에 묶은 멤버(`let send = x.send`)는 `x.send(…)` 로 부를 때와 같은 규칙으로 증명한다.
-            return functionNames.hides(declaration.name, at: node) { receiverMatch($0, declaration) == .match } ? .none : .match
+            return functionNames.hides(declaration.name, at: node) { namesOwner($0, of: declaration) == true } ? .none : .match
         case let .member(base, _):
-            return receiverMatch(base, declaration)
+            if let isOwner = HTTPSyntax.dottedName(base).flatMap({ namesOwner($0, of: declaration) }) { return isOwner ? .match : .none }
+            return receiverType(of: base).map({ declaration.ownerMatches([$0]) }) == true ? .match : .unproven
         case .implicit:
             return .none
         }
     }
 
-    private func receiverMatch(_ base: ExprSyntax, _ declaration: HTTPWrapperDeclaration) -> HTTPWrapperMatch {
-        if Self.isSelfReference(base) { return declaration.ownerMatches(chain) ? .match : .none }
-        if let dotted = HTTPSyntax.dottedName(base), dotted.first?.first?.isUppercase == true {
-            return declaration.ownerMatches(dotted) ? .match : .none
-        }
-        return receiverType(of: base).map({ declaration.ownerMatches([$0]) }) == true ? .match : .unproven
+    /// `self`·`Self`·타입 이름으로 적은 수신자가 래퍼의 소유 타입인지. 값의 이름이면 nil 이다.
+    private func namesOwner(_ receiver: [String], of declaration: HTTPWrapperDeclaration) -> Bool? {
+        if receiver == ["self"] || receiver == ["Self"] { return declaration.ownerMatches(chain) }
+        return receiver.first?.first?.isUppercase == true ? declaration.ownerMatches(receiver) : nil
     }
 
     /// 수신자를 증명하지 못한 호출을 세어도 되는지. 시그니처를 알면 레이블 일치가, 모르면 경로
@@ -370,7 +368,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         let name: String
         if let reference = base.as(DeclReferenceExprSyntax.self) {
             name = SyntaxIdentifiers.unescaped(reference.baseName.text)
-        } else if let member = base.as(MemberAccessExprSyntax.self), let owner = member.base, Self.isSelfReference(owner) {
+        } else if let member = base.as(MemberAccessExprSyntax.self), let owner = member.base, HTTPSyntax.isSelfReference(owner) {
             name = SyntaxIdentifiers.unescaped(member.declName.baseName.text)
         } else {
             return nil
@@ -382,11 +380,6 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         }
         // 프로퍼티가 다른 파일(주 선언)에 표기되고 호출은 익스텐션에 있는 흔한 모양.
         return surface.memberType(named: name, in: HTTPSyntax.surfaceTypes(of: base))
-    }
-
-    private static func isSelfReference(_ expression: ExprSyntax) -> Bool {
-        let text = expression.as(DeclReferenceExprSyntax.self)?.baseName.text
-        return text == "self" || text == "Self"
     }
 
     /// 선언된 래퍼 호출 하나를 사실로 낸다.

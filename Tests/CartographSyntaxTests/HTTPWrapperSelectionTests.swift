@@ -924,6 +924,197 @@ struct HTTPWrapperSelectionTests {
         }
     }
 
+    @Test("지역 이름에 묶은 멤버의 수신자는 그 자리에서 가장 가까운 선언의 타입으로만 증명한다")
+    func boundReceiversUseTheNearestDeclaration() {
+        for (parameters, body, expected) in [
+            ("client: Endpoint", "let client = Chat(); let send = client.send; send(\"/x\")", []),
+            ("client: Chat", "let client = Endpoint(); let send = client.send; send(\"/x\")", ["GET /x"]),
+            ("client: Chat", "let client: Endpoint = make(); let send = client.send; send(\"/x\")", ["GET /x"]),
+            ("client: Chat", "let client = Endpoint.init(); let send = client.send; send(\"/x\")", ["GET /x"]),
+            ("client: Chat", "run { (client: Endpoint) in let send = client.send; send(\"/x\") }", ["GET /x"]),
+            ("client: Endpoint", "run { (client: Chat) in let send = client.send; send(\"/x\") }", []),
+            ("client: Endpoint", "let send = client.send; do { let client = Chat(); send(\"/x\"); print(client) }", ["GET /x"]),
+            ("client: Endpoint", "let send = client.send; send(\"/x\")", ["GET /x"]),
+            ("client: Endpoint?", "guard let send = client?.send else { return }; send(\"/x\")", ["GET /x"]),
+            ("client: Chat", "let send = client.send; send(\"/x\")", []),
+            // 가장 가까운 선언이 타입을 알리지 않으면 다른 선언의 타입으로 넘겨짚지 않는다.
+            ("client: Endpoint", "let client = make(); let send = client.send; send(\"/x\")", []),
+            ("client: Endpoint", "let (client, id) = (Chat(), 1); let send = client.send; send(\"/x\")", []),
+            ("client: Endpoint", "for client in chats { let send = client.send; send(\"/x\") }", []),
+            ("client: Endpoint", "run { client in let send = client.send; send(\"/x\") }", []),
+            ("client: Endpoint...", "let send = client.send; send(\"/x\")", []),
+            // 무관한 함수와 타입의 표기.
+            ("", "let client = Chat(); let send = client.send; send(\"/x\")", []),
+            ("", "let send = client.send; send(\"/x\")", []),
+        ] {
+            let source = """
+                struct Chat { func send(_ text: String) {} }
+                struct Endpoint {
+                    func send(_ path: String) {}
+                    func load(\(parameters)) {
+                        \(body)
+                        self.send("/control")
+                    }
+                }
+                func unrelated(client: Endpoint) {}
+                """
+            #expect(Self.routes(Self.scan(source, [Self.positional()])) == expected + ["GET /control"], "\(source)")
+        }
+    }
+
+    @Test("함수 변수에 대입한 뒤에는 새 값이 실제 멤버일 때만 래퍼 호출이다")
+    func reassignmentReplacesTheBoundFunction() {
+        let items = "send(\"/items\")", chat = "send(\"/chat\")"
+        for (body, expected) in [
+            ("var send = Endpoint.send; \(items); send = Chat.send; \(chat)", ["GET /items"]),
+            ("var send = Endpoint.send; send = Chat.send; \(chat)", []),
+            ("var send = Chat.send; \(chat); send = Endpoint.send; \(items)", ["GET /items"]),
+            ("var send = Endpoint.send; send = Chat.send; send = Self.send; \(items)", ["GET /items"]),
+            ("let send: (String) -> Void; send = Endpoint.send; \(items)", ["GET /items"]),
+            ("var send = Endpoint.send; send = ready ? send : make(); \(items)", ["GET /items"]),
+            ("var send = Endpoint.send; send = Chat.send; send = ready ? send : make(); \(chat)", []),
+            // 무엇을 넣는지 모른다.
+            ("var send = Endpoint.send; send = make(); \(chat)", []),
+            ("var send = Endpoint.send; replace(&send); \(chat)", []),
+            ("var send = Endpoint.send; (send, id) = (Chat.send, 1); \(chat)", []),
+            // 조건·클로저·지역 함수 안에서 넣었을 수 있다.
+            ("var send = Endpoint.send; \(items); if ready { send = Chat.send }; \(chat)", ["GET /items"]),
+            ("var send = Endpoint.send; if ready { send = Chat.send; \(chat) }", []),
+            ("var send = Endpoint.send; if ready { send = Self.send }; \(items)", ["GET /items"]),
+            ("var send = Chat.send; if ready { send = Endpoint.send; \(items) }; \(chat)", ["GET /items"]),
+            ("var send = Endpoint.send; \(items); run { send = Chat.send }; \(chat)", ["GET /items"]),
+            ("var send = Endpoint.send; run { send = Chat.send }; send = Endpoint.send; \(chat)", []),
+            ("var send = Endpoint.send; change(); \(chat); func change() { send = Chat.send }", []),
+            // 적힌 자리보다 나중에 실행하는 클로저와 다시 도는 반복문.
+            ("var send = Endpoint.send; let run = { \(chat) }; send = Chat.send; run()", []),
+            ("var send = Endpoint.send; func run() { \(chat) }; send = Chat.send; run()", []),
+            ("var send = Endpoint.send; var text: String { \(chat); return id }; send = Chat.send; print(text)", []),
+            ("var send = Endpoint.send; lazy var result: Void = \(chat); send = Chat.send; print(result)", []),
+            ("var send = Endpoint.send; defer { \(chat) }; \(items); send = Chat.send", ["GET /items"]),
+            ("var send = Endpoint.send; for id in ids { if id > 0 { \(chat) }; send = Chat.send }", []),
+            ("var send = Endpoint.send; while ready { if id > 0 { \(chat) }; send = Chat.send }", []),
+            ("var send = Endpoint.send; repeat { if id > 0 { \(chat) }; send = Chat.send } while ready", []),
+            ("var send = Endpoint.send; for id in ids { \(items) }; send = Chat.send; \(chat)", ["GET /items"]),
+            ("var send = Endpoint.send; for id in ids { send = Endpoint.send; \(items); send = Chat.send }", ["GET /items"]),
+            // 복사한 뒤의 대입과 다른 변수에 넣은 대입은 상관없다.
+            ("var send = Endpoint.send; let run = { [send] in \(items) }; send = Chat.send; run()", ["GET /items"]),
+            ("var send = Endpoint.send; do { var send = send; send = Chat.send; \(chat) }; \(items)", ["GET /items"]),
+            ("var send = Endpoint.send; run { (send: inout (String) -> Void) in send = Chat.send }; \(items)", ["GET /items"]),
+            ("var send = Endpoint.send; self.send = Chat.send; other = Chat.send; \(items)", ["GET /items"]),
+            ("var send = Endpoint.send; struct Local { var send = 0; mutating func change() { send = 1 } }; \(items)", ["GET /items"]),
+            ("var send = Endpoint.send; send = Chat.send; guard let send = ready ? Endpoint.send : nil else { return }; \(items)", ["GET /items"]),
+            ("if var send = handler { send = Endpoint.send; \(items); send = Chat.send; \(chat) }", ["GET /items"]),
+            // 자기 값으로 되돌아오는 대입은 증명하지 못한다.
+            ("var send = Endpoint.send; run { send = ready ? send : Chat.send; \(chat) }", []),
+        ] {
+            let source = """
+                struct Chat { static func send(_ text: String) {} }
+                struct Endpoint {
+                    static func send(_ path: String) {}
+                    static func load() {
+                        \(body)
+                        Endpoint.send("/control")
+                    }
+                }
+                """
+            #expect(Self.routes(Self.scan(source, [Self.positional()])) == expected + ["GET /control"], "\(source)")
+        }
+    }
+
+    @Test("다른 타입 안의 호출과 레이블이 있는 함수는 지역 이름으로 따라가지 않는다")
+    func boundFunctionsAreFollowedOnlyWhereDocumented() {
+        let labeled = HTTPWrapperDeclaration(
+            language: "swift", kind: .function, owner: "Endpoint", name: "send", methodArg: nil,
+            pathArg: .init(index: 0, label: "path"), defaultMethod: "GET", pathAnchor: .root
+        )
+        for (wrapper, source) in [
+            (Self.positional(), """
+                struct Endpoint { static func send(_ path: String) {} }
+                struct Loader { func load() { let send = Endpoint.send; send("/items"); Endpoint.send("/control") } }
+                """),
+            (Self.positional(), """
+                struct Endpoint { func send(_ path: String) {} }
+                struct Loader { func load(client: Endpoint) { let send = client.send; send("/items"); client.send("/control") } }
+                """),
+            (labeled, """
+                struct Endpoint {
+                    func send(path: String) {}
+                    func load() { let send = self.send; send("/items"); self.send(path: "/control") }
+                }
+                """),
+        ] {
+            #expect(Self.routes(Self.scan(source, [wrapper])) == ["GET /control"], "\(source)")
+        }
+    }
+
+    @Test("#if 안의 대입은 그 가지를 고르는 빌드에서만 값을 바꾼다")
+    func conditionalReassignmentsApplyPerBuild() {
+        for (body, expected) in [
+            ("#if DEBUG\nsend = Chat.send\n#endif\nsend(\"/x\")", ["GET /x"]),
+            ("#if DEBUG\nsend = Chat.send\nsend(\"/x\")\n#endif", []),
+            ("#if DEBUG\nsend = Chat.send\n#else\nsend(\"/x\")\n#endif", ["GET /x"]),
+            ("#if DEBUG\nsend = Chat.send\n#else\nsend = make()\n#endif\nsend(\"/x\")", []),
+            ("#if DEBUG\nsend = Chat.send\n#else\nif ready { send = Chat.send }\n#endif\nsend(\"/x\")", []),
+            ("#if DEBUG\nsend = Chat.send\n#else\nsend = Self.send\n#endif\nsend(\"/x\")", ["GET /x"]),
+            ("#if DEBUG\nsend = Chat.send\n#endif\nrun { send(\"/x\") }", ["GET /x"]),
+            ("#if DEBUG\nsend = Chat.send\n#endif\nsend = Chat.send\nsend(\"/x\")", []),
+            ("send = Chat.send\n#if DEBUG\nsend = Endpoint.send\n#endif\nsend(\"/x\")", ["GET /x"]),
+            ("send = Chat.send\n#if DEBUG\nprint(1)\n#endif\nsend(\"/x\")", []),
+            // 겹친 `#if` 와 조건 안의 `#if`.
+            ("#if DEBUG\n#if TEST\nsend = Chat.send\n#else\nsend = make()\n#endif\n#else\nsend = Chat.send\n#endif\nsend(\"/x\")", []),
+            ("#if DEBUG\n#if TEST\nsend = Chat.send\n#endif\n#else\nsend = Chat.send\n#endif\nsend(\"/x\")", ["GET /x"]),
+            ("#if DEBUG\n#if TEST\nsend = Chat.send\n#else\nsend = make()\n#endif\n#else\n#if TEST\nsend = Chat.send\n#else\nsend = make()\n#endif\n#endif\nsend(\"/x\")", []),
+            ("if ready {\n#if DEBUG\nsend = make()\n#else\nsend = Chat.send\n#endif\n}\nsend(\"/x\")", []),
+        ] {
+            let source = """
+                struct Chat { static func send(_ text: String) {} }
+                struct Endpoint {
+                    static func send(_ path: String) {}
+                    static func load() {
+                        var send = Endpoint.send
+                        \(body)
+                        Endpoint.send("/control")
+                    }
+                }
+                """
+            #expect(Self.routes(Self.scan(source, [Self.positional()])) == expected + ["GET /control"], "\(source)")
+        }
+    }
+
+    @Test("#if 가지 안에서 다시 푼 이름은 그 가지에서 먼저 선언한 것이다")
+    func conditionalRebindingsResolveInTheirBranch() {
+        let closure = "{ (text: String) in print(text) }"
+        for (parameters, debug, release, expected) in [
+            ("", "let send: ((String) -> Void)? = \(closure)\nguard let send else { return }", "let send = \(closure)", []),
+            ("", "let send: ((String) -> Void)? = \(closure)\nguard let send = send else { return }", "let send = \(closure)", []),
+            ("", "var send = self.send\nsend = chat.send", "let send = \(closure)", []),
+            ("send: (String) -> Void", "let send: ((String) -> Void)? = self.send\nguard let send else { return }", "let send = \(closure)", ["GET /x"]),
+            ("send: (String) -> Void", "let send: ((String) -> Void)? = self.send\nguard let send else { return }", "", ["GET /x"]),
+            ("send: ((String) -> Void)?", "guard let send else { return }", "let send = \(closure)", []),
+            ("", "guard let send = optional(send) else { return }", "", ["GET /x"]),
+            // 겹친 `#if` 도 가지마다 안에서 푼다.
+            ("", "#if TEST\nlet send: ((String) -> Void)? = \(closure)\n#else\nlet send: ((String) -> Void)? = chat.send\n#endif\nguard let send else { return }", "let send = \(closure)", []),
+        ] {
+            let source = """
+                struct Endpoint {
+                    func send(_ path: String) {}
+                    func load(\(parameters)) {
+                        do {
+                            #if DEBUG
+                            \(debug)
+                            #else
+                            \(release)
+                            #endif
+                            send("/x")
+                        }
+                        self.send("/control")
+                    }
+                }
+                """
+            #expect(Self.routes(Self.scan(source, [Self.positional()])) == expected + ["GET /control"], "\(source)")
+        }
+    }
+
     @Test("위치로 선언한 경로의 생성자 호출도 보지 못한 시그니처가 있으면 사실로 남긴다")
     func positionalPathsOfUnseenInitializersAreAccepted() {
         let wrapper = HTTPWrapperDeclaration(

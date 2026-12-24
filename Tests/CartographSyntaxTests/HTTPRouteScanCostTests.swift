@@ -87,7 +87,33 @@ struct HTTPRouteScanCostTests {
             """
         let collector = HTTPRouteCallScanner(wrappers: [wrapper]).collect(source: source, path: "/p/Endpoint.swift")
         #expect(collector.calls.count == 80)
-        #expect(collector.functionNames.scannedBlocks == 2)
+        // 두 블록의 선언과, 이름을 선언한 블록의 대입을 한 번씩.
+        #expect(collector.functionNames.scannedBlocks == 3)
+    }
+
+    @Test("끝없이 이어지는 대입은 한도까지만 거슬러 올라가고 그 뒤로는 래퍼 호출로 확정하지 않는다")
+    func stopsFollowingLongReassignmentChains() {
+        let wrapper = HTTPWrapperDeclaration(
+            language: "swift", kind: .function, owner: "Endpoint", name: "send", methodArg: nil,
+            pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root
+        )
+        func calls(_ reassignments: Int) -> Int {
+            let chain = (0..<reassignments).map { _ in "send = ready ? send : make()" }.joined(separator: "\n")
+            let source = """
+                final class Endpoint {
+                    func send(_ path: String) {}
+                    func load() {
+                        var send = self.send
+                        \(chain)
+                        send("/items")
+                    }
+                }
+                """
+            return HTTPRouteCallScanner(wrappers: [wrapper]).scan(source: source, path: "/p/Endpoint.swift").calls.count
+        }
+        #expect(calls(10) == 1)
+        #expect(calls(HTTPFunctionNameScope.referenceLimit - 1) == 1)
+        #expect(calls(HTTPFunctionNameScope.referenceLimit) == 0)
     }
 
     @Test("선언 표면에 이미 합친 파일은 스캔할 때 프로젝트 표면을 복사해 다시 합치지 않는다")

@@ -1013,6 +1013,11 @@ enum HTTPSyntax {
         return prefix + [SyntaxIdentifiers.unescaped(member.declName.baseName.text)]
     }
 
+    static func isSelfReference(_ expression: ExprSyntax) -> Bool {
+        let text = expression.as(DeclReferenceExprSyntax.self)?.baseName.text
+        return text == "self" || text == "Self"
+    }
+
     static func localKey(_ name: String, scope: Int?) -> String { "\(scope ?? -1)#\(name)" }
 
     /// 바인딩 수집기와 같은 규칙의 스코프 노드인지. 두 수집기가 같은 키를 써야 문맥이 맞는다.
