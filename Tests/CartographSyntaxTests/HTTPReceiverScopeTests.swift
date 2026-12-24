@@ -892,4 +892,45 @@ struct HTTPReceiverScopeTests {
         #expect(Self.channels(files: [declarations, calls]).isEmpty)
         #expect(Self.channels(files: [calls, declarations]).isEmpty)
     }
+
+    @Test(
+        "상속 절의 경로는 첫 이름을 선언한 자리에서 풀고 나머지를 그 타입과 상위 타입에서 찾는다",
+        arguments: ["class Network: Actual {}", "typealias Network = Actual"], [true, false]
+    )
+    func inheritancePathIsNotMatchedByItsSuffix(network: String, inheritsFactory: Bool) {
+        // `Factory: Network.Provider` 는 `Actual.Provider` 를 물려받는다. `Zeta.Network.Provider` 는 끝만 같다.
+        let factory = "static func APIClient() -> LocalBus { LocalBus() }"
+        let constructor = "struct APIClient { func send(_ path: String) {} }"
+        let declarations = """
+            struct LocalBus { func send(_ topic: String) {} }
+            enum Zeta {
+                enum Network {
+                    class Provider {
+                        enum Env { \(inheritsFactory ? constructor : factory) }
+                    }
+                }
+            }
+            class Actual {
+                class Provider {
+                    enum Env { \(inheritsFactory ? factory : constructor) }
+                }
+            }
+            \(network)
+            final class Factory: Network.Provider {}
+            struct Screen { let client = Factory.Env.APIClient() }
+            """
+        let calls = """
+            extension Screen {
+                func load() {
+                    client.send("/event")
+                    self.client.send("/event-self")
+                }
+            }
+            """
+        // 별칭을 거친 경로는 증명하지 못한다. 그때는 어느 `Provider` 인지 모르므로 수신자도 모른다.
+        let isProven = network.hasPrefix("class")
+        let expected = isProven && !inheritsFactory ? ["/event", "/event-self"] : []
+        #expect(Self.channels(files: [declarations, calls]) == expected)
+        #expect(Self.channels(files: [calls, declarations]) == expected)
+    }
 }

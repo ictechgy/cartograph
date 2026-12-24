@@ -100,8 +100,8 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     var typeAliasNames: Set<String> = []
     /// 타입의 제네릭 매개변수와 연관 타입의 이름들. 표준 타입과 이름이 같으면 표기만으로 무슨 타입인지 모른다.
     private(set) var placeholderTypeNames: Set<String> = []
-    /// 타입 사슬 → 상속 절에 적힌 타입의 이름(`Provider`, `Network.Provider`). `inheritedNames` 는 원문이라 `@unchecked Sendable` 과 합성이 남는다.
-    var supertypeNames: [String: Set<String>] = [:]
+    /// 타입 사슬 → 상속 절에 적힌 타입들(`Provider`, `Network.Provider`). `inheritedNames` 는 원문이라 `@unchecked Sendable` 과 합성이 남는다.
+    var supertypeNames: [String: Set<HTTPWrittenSupertype>] = [:]
     /// 상속 절에 이름으로 읽지 못한 타입이 있는 사슬.
     var chainsWithUnreadableSupertypes: Set<String> = []
     var associatedTypes: [String: [HTTPAssociatedTypeDeclaration]] = [:]
@@ -301,8 +301,8 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         }
     }
 
-    /// 한정자(`Env`, `Outer.Env`)가 부르는 자리에서 가리키는 타입.
-    private enum QualifiedOwner {
+    /// 한정자(`Env`, `Outer.Env`)가 쓴 자리에서 가리키는 타입.
+    enum QualifiedOwner {
         /// 소스에 선언된 타입 사슬.
         case declared(String)
         /// 별칭을 거쳐 무엇인지 모른다.
@@ -313,19 +313,24 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
 
     /// 한정자의 첫 이름을 안쪽 타입부터 모듈까지 찾고, 나머지 이름은 찾은 타입에서 차례로 찾는다.
     ///
-    /// - Parameter path: 한정자를 쓴 파일.
-    private func qualifiedOwner(_ qualifier: [String], from chain: [String], path: String) -> QualifiedOwner {
+    /// - Parameters:
+    ///   - path: 한정자를 쓴 파일. nil 이면 접근 수준을 가리지 않는다.
+    ///   - resolving: 이 한정자를 풀려고 상위 타입을 찾고 있는 사슬들. `supertypes(of:resolving:)` 이 넘긴다.
+    func qualifiedOwner(
+        _ qualifier: [String], from chain: [String], path: String?, resolving: Set<String> = []
+    ) -> QualifiedOwner {
         guard let root = qualifier.first else { return .undeclared }
         let viewer = chain.joined(separator: ".")
         var found = QualifiedOwner.undeclared
         for depth in stride(from: chain.count, through: 0, by: -1) {
-            found = nestedType(named: root, in: chain.prefix(depth).joined(separator: "."), from: viewer, path: path)
+            let scope = chain.prefix(depth).joined(separator: ".")
+            found = nestedType(named: root, in: scope, from: viewer, path: path, resolving: resolving)
             if case .undeclared = found { continue }
             break
         }
         for name in qualifier.dropFirst() {
             guard case let .declared(owner) = found else { break }
-            found = nestedType(named: name, in: owner, from: viewer, path: path)
+            found = nestedType(named: name, in: owner, from: viewer, path: path, resolving: resolving)
         }
         return found
     }
@@ -338,12 +343,15 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     ///
     /// 타입이 직접 중첩한 것이 먼저다. 상위 타입에서 찾은 것은 하나로 정해질 때만 믿는다. 상위 타입의 이름이 타입
     /// 여럿을 가리키거나 서로 다른 상위 타입이 그 이름을 중첩했으면 어느 것인지 모른다.
-    private func nestedType(named name: String, in scope: String, from viewer: String, path: String) -> QualifiedOwner {
+    private func nestedType(
+        named name: String, in scope: String, from viewer: String, path: String?, resolving: Set<String>
+    ) -> QualifiedOwner {
         /// 그 타입이 직접 중첩한 것. 없거나 볼 수 없으면 `.undeclared` 다.
         func declared(in holder: String) -> QualifiedOwner {
             let key = holder.isEmpty ? name : holder + "." + name
             if !typeAliases[key, default: []].isEmpty { return .unknown }
             guard typeChains.contains(key) else { return .undeclared }
+            guard let path else { return .declared(key) }
             let visibility = typeAccess[key, default: []].map {
                 Self.isVisible($0.access, declaredIn: holder, path: $0.path, from: viewer, path: path)
             }
@@ -352,7 +360,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         }
         let direct = declared(in: scope)
         guard case .undeclared = direct, !scope.isEmpty else { return direct }
-        let supertypes = supertypes(of: scope)
+        let supertypes = supertypes(of: scope, resolving: resolving)
         var inherited: Set<String> = []
         for holder in supertypes.chains {
             switch declared(in: holder) {
@@ -747,7 +755,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
         surface.addGenericParameters(
             genericTypeNames.reduce(into: Set<String>()) { $0.formUnion($1) }, to: chain
         )
-        surface.addSupertypes(inheritance, to: chain)
+        surface.addSupertypes(inheritance, to: chain, isExtension: isExtension)
         if !isExtension {
             let modifiers = node.asProtocol(WithModifiersSyntax.self)?.modifiers ?? []
             surface.typeAccess[chain.joined(separator: "."), default: []].insert(
