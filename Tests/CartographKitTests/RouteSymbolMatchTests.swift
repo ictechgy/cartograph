@@ -136,6 +136,54 @@ struct RouteSymbolMatchTests {
         ])
     }
 
+    @Test("한 타깃만 컴파일한 동명 선언이 하나뿐이어도 다른 선언의 USR 을 얻지 않는다")
+    func namesakesOfAnAsymmetricBuildDoNotLendUSRs() throws {
+        // App 만 RELEASE 를 켜고 STAGING 은 아무도 켜지 않은 빌드. `load()` 심볼은 `Api.load` 하나뿐이다.
+        let source = """
+            #if RELEASE
+            struct Api {
+                func load() { _ = URLRequest(url: URL(string: "https://api.example.com/real")!) }
+            }
+            #endif
+            #if STAGING
+            struct Beta {
+                func load() { _ = URLRequest(url: URL(string: "https://api.example.com/preview")!) }
+            }
+            #endif
+            struct Common {
+                func go() { _ = URLRequest(url: URL(string: "https://api.example.com/common")!) }
+            }
+            """
+        let result = try document(source: source) { builder in
+            builder.symbol("s:App-load", name: "load()", kind: .method, module: "App", line: 3, column: 10)
+            for module in ["AppDev", "App"] {
+                builder.symbol("s:\(module)-go", name: "go()", kind: .method, module: module, line: 12, column: 10)
+            }
+        }
+        #expect(Self.usrs(result) == ["/real": "s:App-load", "/preview": nil, "/common": "s:App-go"])
+        #expect(result.limitations == [
+            "missing-route-usrs: 1 route-call fact(s) lack indexed identities; 1 matched no indexed declaration",
+            "route-usrs-multi-module: 1 route-call fact(s) are inside declarations that several modules compile from the "
+                + "same source, so each carries only the first of their USRs; modules: [\"App\",\"AppDev\"]",
+        ])
+    }
+
+    @Test("이름 위치를 모르는 선언만 이름으로 찾고, 위치를 알면 가까운 유일한 동명 심볼도 붙이지 않는다")
+    func nameMatchingNeedsAnUnknownPosition() {
+        var builder = SnapshotBuilder(module: "App", path: Self.path)
+        builder.symbol("s:only", name: "load()", kind: .method, line: 3, column: 10)
+        let resolver = BridgeSymbolResolver(snapshot: builder.build(), freshPaths: [Self.path])
+        for (column, usr) in [(nil, "s:only"), (10, "s:only"), (11, nil)] as [(Int?, String?)] {
+            let declaration = EnclosingDeclaration(
+                name: "load", indexName: "load()", qualifiedName: "Api.load", line: 3,
+                nameLocation: column.map { SourceLocation(path: Self.path, line: 3, column: $0) }
+            )
+            let match = resolver.symbol(for: declaration, at: SourceLocation(path: Self.path, line: 3, column: 1))
+            #expect(match.symbol?.usr == usr, "\(String(describing: column))")
+            #expect(match.outcome == (usr == nil ? .notIndexed : .matched), "\(String(describing: column))")
+        }
+    }
+
     @Test("속성과 수식어가 앞줄에 있거나 이름을 백틱으로 감싸도 이름 토큰의 위치로 같은 선언을 찾는다")
     func nameTokenPositionSkipsAttributesAndModifiers() throws {
         let result = try document(source: """

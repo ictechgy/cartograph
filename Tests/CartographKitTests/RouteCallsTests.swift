@@ -142,7 +142,7 @@ struct RouteCallsTests {
     func attachesUSRsAndRelativeLocations() throws {
         var builder = SnapshotBuilder(module: "App", path: "/p/Sources/Api.swift")
         builder.symbol("s:Endpoint", name: "Endpoint", kind: .structType, line: 2)
-        builder.symbol("s:items", name: "items()", kind: .method, line: 4, parent: "s:Endpoint")
+        builder.symbol("s:items", name: "items()", kind: .method, line: 4, column: 17, parent: "s:Endpoint")
         let service = makeService(
             files: ["/p/Sources/Api.swift": Self.apiSource, "/w/http-wrappers.json": Self.wrappersFile],
             snapshot: builder.build()
@@ -503,8 +503,8 @@ struct RouteCallsTests {
             """
         var builder = SnapshotBuilder(module: "App", path: "/p/Sources/UserAPI.swift")
         builder.symbol("s:UserAPI", name: "UserAPI", kind: .enumType, line: 2)
-        builder.symbol("s:list", name: "list", kind: .enumCase, line: 3, parent: "s:UserAPI")
-        builder.symbol("s:detail", name: "detail(id:)", kind: .enumCase, line: 4, parent: "s:UserAPI")
+        builder.symbol("s:list", name: "list", kind: .enumCase, line: 3, column: 10, parent: "s:UserAPI")
+        builder.symbol("s:detail", name: "detail(id:)", kind: .enumCase, line: 4, column: 10, parent: "s:UserAPI")
         let files = ["/p/Sources/UserAPI.swift": api, "/p/Sources/UserAPI+Target.swift": target]
         var configuration = CartographConfiguration.default
         configuration.projectPath = "/p"

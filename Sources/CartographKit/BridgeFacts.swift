@@ -650,13 +650,14 @@ struct BridgeSymbolResolver {
     /// 사실 종류와 무관하게 감싸는 선언 하나의 심볼. route-call 처럼 실행 근거가 없는 사실이 쓴다.
     ///
     /// 선언이 없으면(파일 최상위) 파일의 가상 최상위 심볼이 소유자다. 그것도 없으면 nil 이다.
-    /// 이름 토큰이 인덱스의 정의 위치와 같은 심볼을 먼저 찾는다. 없으면 `resolve` 의 이름 대조 규칙으로 유일한 것을
-    /// 쓴다 — 라벨까지 같은 심볼, 여럿이면 줄이 가장 가까운 유일한 것.
+    /// 이름 토큰이 인덱스의 정의 위치와 같은 심볼만 그 선언의 것으로 본다. 거기에 없으면 이름이 같은 심볼이 하나뿐이어도
+    /// 붙이지 않는다. 인덱스에 없는 선언(어느 타깃도 켜지 않은 `#if` 안의 타입, 지역 함수)이 이름만 같은 다른 선언의
+    /// USR 을 얻고, 그 USR 로 역추적하면 부르지 않은 메서드를 따라간다. 이름 위치를 모르는 선언만 `resolve` 의 이름
+    /// 대조 규칙으로 유일한 것을 쓴다 — 라벨까지 같은 심볼, 여럿이면 줄이 가장 가까운 유일한 것.
     ///
     /// 같은 파일을 두 타깃(운영용과 개발용 등)이 함께 컴파일하면 선언마다 모듈 이름만 다른 USR 이 둘 생겨 언제나
-    /// 동률이 되고, 그 저장소에서는 USR 이 하나도 붙지 않는다. 구문의 이름 토큰과 같은 위치에 있고 이름·종류도 같은
-    /// 심볼이 모듈만 다르면 같은 소스 선언이므로 USR 사전순 첫 값을 붙이고 그 사실을 알린다. 위치를 맞추지 않으면
-    /// 인덱스에 없는 선언(`#if` 로 빠진 타입, 지역 함수)이 이름만 같은 다른 선언의 USR 을 얻는다.
+    /// 동률이 되고, 그 저장소에서는 USR 이 하나도 붙지 않는다. 같은 위치에 있고 이름·종류도 같은 심볼이 모듈만 다르면
+    /// 같은 소스 선언이므로 USR 사전순 첫 값을 붙이고 그 사실을 알린다.
     /// `bridges` 의 `resolve` 는 바꾸지 않는다. 거기서 고른 USR 은 `dead` 의 보존 근거가 된다.
     func symbol(for declaration: EnclosingDeclaration?, at location: SourceLocation) -> RouteSymbolMatch {
         guard let declaration else {
@@ -673,11 +674,12 @@ struct BridgeSymbolResolver {
         }
         let placed = Self.placed(declaration, among: candidates)
         guard let first = placed.min(by: { $0.usr < $1.usr }) else {
-            if let found = Self.match(declaration, among: candidates) { return attaching(found.usr, .matched) }
             // 위치를 아는데 거기에 맞는 심볼이 없으면 남은 후보는 이름만 같은 다른 선언들이다.
-            let isNamed = candidates.contains { !Self.labelled(declaration, among: [$0]).isEmpty
-                || !Self.sameBase(declaration, among: [$0]).isEmpty }
-            return attaching(nil, declaration.nameLocation == nil && isNamed ? .ambiguous : .notIndexed)
+            guard declaration.nameLocation == nil else { return attaching(nil, .notIndexed) }
+            if let found = Self.match(declaration, among: candidates) { return attaching(found.usr, .matched) }
+            let isNamed = !Self.labelled(declaration, among: candidates).isEmpty
+                || !Self.sameBase(declaration, among: candidates).isEmpty
+            return attaching(nil, isNamed ? .ambiguous : .notIndexed)
         }
         let usrs = Set(placed.map(\.usr))
         if usrs.count == 1 { return attaching(first.usr, .matched) }
