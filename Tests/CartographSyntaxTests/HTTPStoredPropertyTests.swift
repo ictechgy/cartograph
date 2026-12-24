@@ -1088,6 +1088,105 @@ struct HTTPStoredPropertyTests {
         #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
     }
 
+    private static let liveAndOld = """
+        enum Live: String { case users = "https://accounts.example.org/users" }
+        enum Old: String { case users = "https://api.example.com/items" }
+
+        """
+
+    @Test(
+        "별칭으로 적은 익스텐션의 이니셜라이저도 상위 클래스의 것이라 열거형 인자의 타입을 다툰다",
+        arguments: ["private struct Base {}\n", ""]
+    )
+    func initializerInAnAliasedExtensionOfTheSuperclass(unrelated: String) {
+        // Swift 는 `Endpoint(.users)` 로 `extension Backend` 가 적은 `init(_: Live)` 를 부른다. 그 사슬의 끝은
+        // `Base` 가 아니라 이름만으로는 `Base` 의 익스텐션으로 모이지 않는다. 다른 파일의 `Base` 는 다른 타입이다.
+        let types = { (alias: String, extended: String, label: String) in
+            Self.liveAndOld + """
+                private class Base { var route = "" }
+                private class Unrelated { var route = "" }
+                \(alias)
+                extension \(extended) {
+                    convenience init(\(label) value: Live) {
+                        self.init()
+                        route = value.rawValue
+                    }
+                }
+                private final class Endpoint: Base {
+                    convenience init(_ value: Old, retries: Int = 0) {
+                        self.init()
+                        route = value.rawValue
+                    }
+                }
+                func load() {
+                    let e = Endpoint(.users)
+                    print(e.route)
+                }
+
+                """
+        }
+        let alias = "private typealias Backend = Base"
+        // `#if` 안의 별칭은 하나로 정해지지 않고, 별칭의 별칭은 따라가지 않는다. 그래도 `Base` 의 것일 수 있다.
+        let conditional = "#if DEBUG\n\(alias)\n#else\n\(alias)\n#endif"
+        let chained = "\(alias)\nprivate typealias Deep = Backend"
+        let supplied = [(alias, "Backend"), (alias, "Base"), (conditional, "Backend"), (chained, "Deep")]
+        for (alias, extended) in supplied {
+            for files in [[unrelated, types(alias, extended, "_")], [types(alias, extended, "_"), unrelated]] {
+                let calls = Self.scan(files: files).flatMap(\.calls)
+                #expect(calls.map(\.fact.isDynamic) == [true], "\(alias) \(extended)")
+                #expect(calls.first?.fact.authority == nil, "\(alias) \(extended)")
+            }
+        }
+        // 이 호출의 레이블로 부를 수 없는 이니셜라이저와 무관한 타입을 가리키는 별칭의 것은 후보가 아니다.
+        let unrelatedAlias = "private typealias Backend = Unrelated"
+        for (alias, extended, label) in [(alias, "Backend", "live"), (unrelatedAlias, "Backend", "_")] {
+            let kept = Self.scan(files: [unrelated, types(alias, extended, label)])
+            #expect(kept.flatMap(Self.routes) == ["GET /items"], "\(alias) \(label)")
+            #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com", "\(alias) \(label)")
+        }
+    }
+
+    @Test(
+        "별칭으로 적은 익스텐션의 이니셜라이저가 담은 속성을 바꾸면 이전 URL 을 확정하지 않는다",
+        arguments: ["Backend", "Base"]
+    )
+    func storedPropertyOfAnInitializerInAnAliasedExtension(extended: String) {
+        let types = { (alias: String, statement: String) in
+            """
+            class Base {
+                var route = ""
+                var retries = 0
+            }
+            \(alias)
+            extension \(extended) {
+                convenience init(_ input: String) {
+                    self.init()
+                    self.route = input
+                }
+            }
+            final class Endpoint: Base {}
+            func load() {
+                let e = Endpoint("https://api.example.com/items")
+                \(statement)
+            }
+
+            """
+        }
+        let alias = "typealias Backend = Base"
+        let conditional = "#if DEBUG\n\(alias)\n#else\n\(alias)\n#endif"
+        for alias in [alias, conditional] {
+            let changed = Self.scan(files: [types(alias, "e.route = \"https://accounts.example.org/users\"")])
+            #expect(changed.flatMap(Self.routes) == ["GET ?"], "\(alias)")
+            #expect(changed.flatMap(\.calls).first?.fact.authority == nil, "\(alias)")
+            #expect(changed.flatMap(Self.mutatedNames) == [["route"]], "\(alias)")
+        }
+        for statement in ["print(e.route)", "e.retries = 3"] {
+            let kept = Self.scan(files: [types(alias, statement)])
+            #expect(kept.flatMap(Self.routes) == ["GET /items"], "\(statement)")
+            #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com", "\(statement)")
+        }
+    }
+
     @Test(
         "다른 파일이 같은 표기로 선언한 다른 타입이 있어도 Swift 가 고르지 않는 오버로드의 본문은 따르지 않는다",
         arguments: [true, false]
@@ -1150,10 +1249,73 @@ struct HTTPStoredPropertyTests {
         }
     }
 
-    @Test("위임하는 이니셜라이저가 어느 타입의 것인지 풀지 못하면 경로를 담은 속성을 정하지 않는다")
-    func delegationFromAnUnresolvedOwnerIsIncomplete() {
-        // 별칭은 따라가지 않는다. `Alias.Endpoint` 가 `Outer.Endpoint` 인지 모르면 `self.init(input)` 이 어디로
-        // 가는지도 모른다. 매개변수의 이름만 보고 `route` 를 빼면 바꾼 뒤에도 이전 URL 을 확정한다.
+    @Test(
+        "이름 하나로 적은 상위 클래스도 그 타입을 확장한 다른 파일의 익스텐션이 적은 이니셜라이저를 물려받는다",
+        arguments: ["private", "fileprivate"], ["Env", "Actual.Provider.Env"]
+    )
+    func initializerInAnotherFilesExtensionOfASuperclassWrittenByOneName(access: String, superclass: String) {
+        // `extension Actual.Provider` 안에서 적은 `Env` 는 앞 파일의 `extension Network.Provider` 가 선언한 타입이다.
+        // 이름으로만 모으면 뒤 파일의 `extension Network.Provider.Env` 가 같은 타입을 확장한다는 것을 놓친다.
+        let variants = [
+            (own: "", added: "convenience init(_ input: String) {\n        self.init()\n        route = input\n    }"),
+            (
+                own: "convenience init(_ input: String) { self.init(label: input) }",
+                added: "convenience init(label: String) {\n        self.init()\n        route = label\n    }"
+            ),
+        ]
+        let endpoint = "extension Actual.Provider { final class Endpoint: \(superclass) {} }\n"
+        for variant in variants {
+            let declarations = """
+                class Actual { class Provider {} }
+                \(access) class Network: Actual {}
+                extension Network.Provider {
+                    class Env {
+                        var route = ""
+                        var retries = 0
+                        \(variant.own)
+                    }
+                }
+
+                """
+            let uses = { (statement: String) in
+                """
+                \(access) class Network: Actual {}
+                extension Network.Provider.Env {
+                    \(variant.added)
+                }
+                func load() {
+                    let e = Actual.Provider.Endpoint("https://api.example.com/items")
+                    \(statement)
+                }
+
+                """
+            }
+            // `Endpoint` 는 주 선언의 파일에도, 익스텐션의 파일에도 둘 수 있다.
+            let layouts: [(String) -> [String]] = [
+                { [declarations + endpoint, $0] }, { [$0, declarations + endpoint] }, { [declarations, $0 + endpoint] },
+            ]
+            for files in layouts {
+                let changed = Self.scan(files: files(uses("e.route = \"https://accounts.example.org/users\"")))
+                #expect(changed.flatMap(Self.routes) == ["GET ?"], "\(variant.own)")
+                #expect(changed.flatMap(\.calls).first?.fact.authority == nil, "\(variant.own)")
+                #expect(changed.flatMap(Self.mutatedNames) == [["route"]], "\(variant.own)")
+                for statement in ["print(e.route)", "e.retries = 3"] {
+                    let kept = Self.scan(files: files(uses(statement)))
+                    #expect(kept.flatMap(Self.routes) == ["GET /items"], "\(variant.own) \(statement)")
+                    #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com", "\(statement)")
+                }
+            }
+        }
+    }
+
+    @Test(
+        "위임하는 이니셜라이저가 어느 타입의 것인지 풀지 못하면 경로를 담은 속성을 정하지 않는다",
+        arguments: [("typealias Alias = Outer", true), ("typealias Link = Outer\ntypealias Alias = Link", false)]
+    )
+    func delegationFromAnUnresolvedOwnerIsIncomplete(alias: String, isResolved: Bool) {
+        // 별칭 하나는 따라가 `Alias.Endpoint` 를 `Outer.Endpoint` 로 읽는다. 별칭의 별칭은 따라가지 않는다. 어느
+        // 타입인지 모르면 `self.init(input)` 이 어디로 가는지도 모른다. 매개변수의 이름만 보고 `route` 를 빼면 바꾼
+        // 뒤에도 이전 URL 을 확정한다.
         let types = """
             struct Outer {
                 struct Endpoint {
@@ -1162,7 +1324,7 @@ struct HTTPStoredPropertyTests {
                     init(_ input: String) { route = input }
                 }
             }
-            typealias Alias = Outer
+            \(alias)
             extension Alias.Endpoint {
                 init(_ input: String, retries: Int) {
                     self.init(input)
@@ -1181,6 +1343,9 @@ struct HTTPStoredPropertyTests {
         let kept = Self.scan(files: [types + uses("let", "print(e.route)")])
         #expect(kept.flatMap(Self.routes) == ["GET /items"])
         #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
+        // 어디로 위임하는지 알면 `retries` 는 경로를 담은 속성이 아니다. 모르면 어느 속성이든 그럴 수 있다.
+        let other = Self.scan(files: [types + uses("var", "e.retries = 3")])
+        #expect(other.flatMap(Self.routes) == [isResolved ? "GET /items" : "GET ?"])
     }
 
     @Test("블록이 끝나면 거기서 선언한 지역 변수가 옮겨 받은 값도 끝난다")

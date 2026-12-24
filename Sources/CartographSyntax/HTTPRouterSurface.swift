@@ -420,7 +420,7 @@ struct HTTPRouterSurfaceRecorder {
                     isProtocol: Bool, isExtension: Bool, into surface: inout HTTPDeclarationSurface) {
         let key = chain.joined(separator: ".")
         let names = inheritance?.inheritedTypes.compactMap { $0.type.trimmedDescription.split(separator: ".").last.map(String.init) } ?? []
-        surface.addInheritance(key, names: names, isProtocol: isProtocol)
+        surface.addInheritance(key, names: names, isProtocol: isProtocol, path: path)
         guard !isExtension, let converter, let name = chain.last else { return }
         surface.addTypeSite(key, HTTPTypeDeclarationSite(
             name: name, start: location(node.positionAfterSkippingLeadingTrivia, converter),

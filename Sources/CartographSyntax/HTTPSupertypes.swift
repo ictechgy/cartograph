@@ -10,6 +10,19 @@ struct HTTPWrittenSupertype: Hashable, Sendable {
     let path: String
 }
 
+/// 별칭 선언 하나와 그것을 볼 수 있는 범위.
+struct HTTPTypeAliasSite: Hashable, Sendable {
+    /// 별칭의 사슬(`Outer.Backend`).
+    let chain: String
+    let access: HTTPCallableTraits.Access
+    /// 선언이 있는 파일. 모르면 빈 문자열이다.
+    let path: String
+    /// 가리키는 타입의 이름들. 이름으로 읽지 못한 타입(`[String]`, 함수 타입)이면 nil 이다.
+    let target: [String]?
+    /// `#if` 안에 있어 빌드에 따라 없을 수 있는지.
+    let isConditional: Bool
+}
+
 /// 주 선언 하나. 사슬과, 그 사슬을 파일마다 따로 선언했으면 그 가운데 어느 파일의 선언인지다.
 ///
 /// `A.swift` 와 `main.swift` 가 저마다 `private class Network` 를 선언하면 `Network.Provider.Env` 는 파일마다 다른
@@ -85,7 +98,7 @@ struct HTTPSupertypes {
     var own: [HTTPTypeSpelling] = []
     /// 상위 타입일 수 있는 프로젝트의 타입들. 상위 타입을 다른 경로로 확장한 익스텐션의 사슬도 든다.
     ///
-    /// 상속 절이 경로를 적었고(`Network.Provider`) 그 경로를 선언한 자리에서 풀었으면 그 타입 하나다. 그 밖에는
+    /// 상속 절에 적은 이름(`Env`)이나 경로(`Network.Provider`)를 선언한 자리에서 풀었으면 그 타입 하나다. 그 밖에는
     /// 이름이 같은 것을 모두 담으므로 실제보다 많을 수 있다.
     var chains: [HTTPTypeSpelling] = []
     /// 상위 타입을 모두 봤는지. 소스 밖의 타입이 있으면 거기서 온 메서드를 모른다.
@@ -266,7 +279,7 @@ extension HTTPDeclarationSurface {
                     result.isComplete = false
                 }
                 let isKnown = declared.contains { isConcreteType($0.chain) || protocolChains.contains($0.chain) }
-                if typeAliasNames.contains(name) || (!isKnown && !Self.inertSupertypes.contains(name)) {
+                if mayNameAlias(name, from: written.path) || (!isKnown && !Self.inertSupertypes.contains(name)) {
                     result.isComplete = false
                 }
                 for inherited in declared where visited.insert(inherited).inserted {
@@ -376,9 +389,9 @@ extension HTTPDeclarationSurface {
 
     /// 상속 절에 적은 이름이 가리키는 타입들을 어떻게 골랐는지.
     private enum WrittenChains {
-        /// 경로를 선언한 자리에서 풀었다. 그 타입과, 같은 타입을 다른 경로로 확장한 익스텐션의 사슬이다.
+        /// 이름이나 경로를 선언한 자리에서 풀었다. 그 타입과, 같은 타입을 다른 경로로 확장한 익스텐션의 사슬이다.
         case exact(Set<HTTPTypeSpelling>)
-        /// 이름 하나거나 첫 이름이 소스의 타입이 아니다. 그 이름으로 끝나는 타입 모두다.
+        /// 첫 이름이 소스의 타입이 아니거나, 이름 하나가 무엇인지 풀지 못했다. 그 이름으로 끝나는 타입 모두다.
         case named
         /// 경로가 무엇을 가리키는지 증명하지 못했다.
         case unproven
@@ -391,12 +404,22 @@ extension HTTPDeclarationSurface {
     /// 볼 수 없는 `Outer.Network.Provider` 도 아니다. 첫 이름이 소스의 타입이 아니면 모듈 이름이거나 소스 밖의
     /// 타입이라 이름으로 고른다. 별칭(`typealias Network = Actual`)을 거치거나 찾은 타입에 그 이름이 없거나 볼 수
     /// 있는지 모르면 증명하지 못한 것이다.
+    ///
+    /// 이름 하나(`Env`)도 같은 자리에서 찾는다. `extension Actual.Provider { final class Endpoint: Env {} }` 의
+    /// `Env` 는 `Actual.Provider` 에 중첩한 타입이고, 그 타입을 확장한 다른 파일의 익스텐션도 그 타입의 것이다.
+    /// 이름만으로 모으면 그 익스텐션이 어느 선언을 확장하는지 잃는다.
     private func chains(writtenAs written: HTTPWrittenSupertype, in lookup: HTTPSupertypeLookup) -> WrittenChains {
         let components = written.name.split(separator: ".").map(String.init)
-        guard components.count > 1 else { return .named }
+        guard let first = components.first else { return .named }
         let scope = written.scope.split(separator: ".").map(String.init)
-        let root = lexicalType(named: components[0], from: scope, path: written.path, in: lookup)
+        let root = lexicalType(named: first, from: scope, path: written.path, in: lookup)
         if case .undeclared = root { return .named }
+        // 이름 하나도 적은 자리에서 먼저 푼다. 풀리면 그 선언 하나다. 별칭이거나 보이는지 몰라 풀지 못하면 그
+        // 이름의 타입을 모두 남긴다.
+        guard components.count > 1 else {
+            guard case let .declared(key) = root else { return .named }
+            return .exact(Set(spellings(of: key, in: lookup)))
+        }
         let found = nestedType(following: components.dropFirst(), in: root, from: written.scope, path: written.path, in: lookup)
         guard case let .declared(key) = found else { return .unproven }
         return .exact(Set(spellings(of: key, in: lookup)))
@@ -441,7 +464,7 @@ extension HTTPDeclarationSurface {
                 }
             }
             var result = [own]
-            for other in typeChainsByLastName[name, default: []].sorted() where other != chain {
+            for other in extensionChains(of: name) where other != chain {
                 let files = extensionPaths[other, default: []].filter { extends(other, at: $0) == true }
                 guard !files.isEmpty else { continue }
                 var extended = HTTPTypeSpelling(other)
@@ -452,15 +475,32 @@ extension HTTPDeclarationSurface {
         }
     }
 
-    /// 그 타입을 확장하는지 풀지 못한 익스텐션의 사슬들. 이름의 끝이 같은 것이다.
+    /// 그 이름으로 끝나는 타입을 확장했을 수 있는 익스텐션의 사슬들. 끝이 같은 것과, 끝이 그 이름을 가리킬 수 있는
+    /// 별칭인 것이다. 순서는 언제나 같다.
     ///
-    /// `typealias Network = Actual` 의 `extension Network.Provider` 는 `Actual.Provider` 를 확장하지만 별칭을
-    /// 따라가지 않아 잇지 못한다. 그 익스텐션의 멤버가 그 타입에 없다고 말할 수는 없다.
+    /// `typealias Backend = Base` 의 `extension Backend` 는 `Base` 를 확장하지만 사슬의 끝이 다르다. 별칭의 별칭도
+    /// 따라가고, 대상을 이름으로 읽지 못한 별칭은 어느 타입이든 가리킬 수 있다고 본다.
+    private func extensionChains(of name: String) -> [String] {
+        var chains = typeChainsByLastName[name, default: []]
+        var names: Set<String> = [name]
+        var pending = aliasNamesByTarget[name, default: []].union(aliasNamesByTarget["", default: []])
+        while let alias = pending.popFirst() {
+            guard names.insert(alias).inserted else { continue }
+            chains.formUnion(typeChainsByLastName[alias, default: []].filter { extensionPaths[$0] != nil })
+            pending.formUnion(aliasNamesByTarget[alias, default: []])
+        }
+        return chains.sorted()
+    }
+
+    /// 그 타입을 확장하는지 풀지 못한 익스텐션의 사슬들. 이름의 끝이 같거나 그 이름을 가리킬 수 있는 별칭인 것이다.
+    ///
+    /// `#if` 안의 `typealias Network = Actual` 로 적은 `extension Network.Provider` 는 `Actual.Provider` 를 확장할
+    /// 수 있지만 잇지 못한다. 그 익스텐션의 멤버가 그 타입에 없다고 말할 수는 없다.
     func unresolvedExtensions(
         of chain: String, in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()
     ) -> [HTTPTypeSpelling] {
         guard let name = chain.split(separator: ".").last.map(String.init) else { return [] }
-        return typeChainsByLastName[name, default: []].sorted().compactMap { other in
+        return extensionChains(of: name).compactMap { other in
             let files = extensionPaths[other, default: []].filter {
                 declaredType(writtenAs: other, at: $0, in: lookup) == .unknown
             }
@@ -476,7 +516,9 @@ extension HTTPDeclarationSurface {
     /// 그 파일에 그 사슬의 주 선언이 있으면 그 선언이다. 없으면 익스텐션에 적은 이름이라 그 파일에서 보이는 이름으로
     /// 푼다. `private class Network: Actual {}` 와 같은 파일의 `extension Network.Provider` 는 `Actual.Provider` 를
     /// 확장한다. 다른 파일이 `private class Network { class Provider {} }` 로 같은 표기의 주 선언을 가졌어도 그렇다.
-    /// 소스에서 찾지 못한 사슬은 소스 밖의 타입이라 그 사슬이 곧 타입이다. 별칭을 거쳐 풀지 못하면 `.unknown` 이다.
+    /// 소스에서 찾지 못한 사슬은 소스 밖의 타입이라 그 사슬이 곧 타입이다. 별칭이 낀 사슬은 그 별칭이 가리키는
+    /// 타입으로 잇는다. `typealias Backend = Base` 의 `extension Backend` 는 `Base` 를 확장한다. 별칭이 하나로
+    /// 정해지지 않거나 그 대상을 풀지 못하면 `.unknown` 이다.
     func declaredType(
         writtenAs chain: String, at path: String, in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()
     ) -> QualifiedOwner {
@@ -489,9 +531,12 @@ extension HTTPDeclarationSurface {
         if prefixes(of: chain).allSatisfy(isDeclaredForEveryFile) { return .declared(written) }
         let key = chain + "\0" + path
         return lookup.resolve(.written(key), key: key, cached: \.written, cyclic: .declared(written)) {
-            let found = qualifiedOwner(chain.split(separator: ".").map(String.init), from: [], path: path, in: lookup)
-            if case .undeclared = found { return .declared(written) }
-            return found
+            let names = chain.split(separator: ".").map(String.init)
+            switch qualifiedOwner(names, from: [], path: path, in: lookup) {
+            case .undeclared: return .declared(written)
+            case .unknown: return aliasedType(names, at: path, in: lookup)
+            case let .declared(found): return .declared(found)
+            }
         }
     }
 
@@ -499,7 +544,78 @@ extension HTTPDeclarationSurface {
     private func isDeclaredForEveryFile(_ chain: String) -> Bool {
         let declarations = typeAccess[chain, default: []]
         return !declarations.isEmpty && declarations.allSatisfy { $0.access >= .internalAccess }
-            && typeAliases[chain, default: []].isEmpty
+            && aliases(writtenAs: chain).isEmpty
+    }
+
+    // MARK: 별칭
+
+    /// 그 사슬로 선언한 별칭들.
+    private func aliases(writtenAs chain: String) -> [HTTPTypeAliasSite] {
+        guard let name = chain.split(separator: ".").last.map(String.init) else { return [] }
+        return aliasSites[name, default: []].filter { $0.chain == chain }
+    }
+
+    /// 그 이름이 `path` 파일에서 보이는 별칭일 수 있는지. 다른 파일의 `private typealias Base = Int` 는 이 파일의
+    /// `Base` 가 아니다.
+    private func mayNameAlias(_ name: String, from path: String) -> Bool {
+        aliasSites[name, default: []].contains {
+            $0.access >= .internalAccess || $0.path.isEmpty || path.isEmpty || $0.path == path
+        }
+    }
+
+    /// 파일 최상위에 적은 사슬(익스텐션의 머리)을 별칭을 따라가며 푼다. 풀지 못하면 `.unknown` 이다.
+    ///
+    /// 한정자와 상속 절의 이름은 별칭을 따라가지 않는다. 익스텐션은 무엇을 확장하는지 알아야 거기 적은 멤버와
+    /// 이니셜라이저가 누구의 것인지 안다. 모르면 그 익스텐션은 이름이 닿는 모든 타입의 것일 수 있다.
+    private func aliasedType(_ names: [String], at path: String, in lookup: HTTPSupertypeLookup) -> QualifiedOwner {
+        var owner = HTTPDeclaredType("")
+        for name in names {
+            var found = nestedType(named: name, in: owner, from: "", path: path, in: lookup)
+            if case .unknown = found { found = aliasTarget(named: name, in: owner, from: path, in: lookup) }
+            guard case let .declared(next) = found else { return .unknown }
+            owner = next
+        }
+        return .declared(owner)
+    }
+
+    /// 타입(빈 사슬이면 모듈)이 직접 선언한 그 이름의 별칭이 가리키는 타입. 하나로 정해지지 않으면 `.unknown` 이다.
+    ///
+    /// `path` 파일의 최상위에서 보이는 별칭이 하나뿐이고 `#if` 밖에 있으며 같은 이름의 타입 선언이 없을 때만
+    /// 따라간다. 대상은 별칭을 선언한 자리에서 푼다. 대상이 다시 별칭이면 풀지 못한다. 소스에 없는 대상은 소스
+    /// 밖의 타입이라 적힌 이름이 곧 타입이다.
+    private func aliasTarget(
+        named name: String, in scope: HTTPDeclaredType, from path: String, in lookup: HTTPSupertypeLookup
+    ) -> QualifiedOwner {
+        let holders = scope.chain.isEmpty
+            ? [HTTPTypeRecords(chain: "") { _ in true }] : records(of: spellings(of: scope, in: lookup))
+        var visible: [HTTPTypeAliasSite] = []
+        for holder in holders {
+            let key = holder.chain.isEmpty ? name : holder.chain + "." + name
+            func isVisible(_ access: HTTPCallableTraits.Access, at declarationPath: String) -> Bool? {
+                self.isVisible(
+                    access, declaredIn: holder.chain, path: declarationPath, from: "", path: path, in: lookup
+                )
+            }
+            let hidesAlias = typeAccess[key, default: []].contains {
+                holder.holds($0.path) && isVisible($0.access, at: $0.path) != false
+            }
+            if hidesAlias { return .unknown }
+            for alias in aliases(writtenAs: key) where holder.holds(alias.path) {
+                switch isVisible(alias.access, at: alias.path) {
+                case true?: visible.append(alias)
+                case false?: continue
+                case nil: return .unknown
+                }
+            }
+        }
+        guard visible.count == 1, let alias = visible.first, !alias.isConditional, let target = alias.target else {
+            return .unknown
+        }
+        let scope = alias.chain.split(separator: ".").dropLast().map(String.init)
+        switch qualifiedOwner(target, from: scope, path: alias.path, in: lookup) {
+        case .undeclared: return .declared(type(target.joined(separator: "."), seenFrom: alias.path))
+        case let found: return found
+        }
     }
 
     /// `path` 파일에서 감싸는 타입으로 적힌 사슬이 가리키는 타입. 풀지 못하면 적힌 사슬 그대로다.
@@ -655,7 +771,13 @@ extension HTTPDeclarationSurface {
             var found: [String: Set<String>] = [:]
             for holder in holders {
                 let key = key(in: holder.chain)
-                if !typeAliases[key, default: []].isEmpty { return .unknown }
+                // 쓰는 자리에서 볼 수 있는 별칭만 그 이름을 가린다. 다른 파일의 `private typealias` 는 아니다.
+                let isAliased = aliases(writtenAs: key).contains { alias in
+                    holder.holds(alias.path) != false && isVisible(
+                        alias.access, declaredIn: holder.chain, path: alias.path, from: viewer, path: path, in: lookup
+                    ) != false
+                }
+                if isAliased { return .unknown }
                 var visibility: Set<Bool?> = []
                 for declaration in typeAccess[key, default: []] {
                     guard let isHeld = holder.holds(declaration.path) else {

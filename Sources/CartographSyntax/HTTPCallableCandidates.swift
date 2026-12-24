@@ -99,11 +99,21 @@ struct HTTPCallableCandidates {
     }
 
     let all: [HTTPCallableCandidate]
+    /// 무엇을 확장하는지 풀지 못한 익스텐션이 적은 시그니처들. 소유 타입이나 그 상위 타입의 것일 수 있다.
+    ///
+    /// `#if` 안의 `typealias Backend = Base` 로 적은 `extension Backend` 의 `init` 은 `Base` 의 것인지 모른다.
+    /// `all` 에 넣으면 남의 본문을 따르고, 버리면 그 이니셜라이저를 부른 호출을 본 것만으로 확정한다.
+    let unresolved: [HTTPCallableCandidate]
     let coverage: Coverage
 
     /// 레이블과 후행 클로저 수가 호출과 맞는 시그니처들.
     func viable(_ labels: [String?], trailingClosures: Int) -> [HTTPViableSignature] {
         all.compactMap { HTTPViableSignature($0, labels: labels, trailingClosures: trailingClosures) }
+    }
+
+    /// 풀지 못한 익스텐션의 시그니처 가운데 이 호출이 부른 것일 수 있는 것이 있는지.
+    func mayBeUnresolved(_ labels: [String?], trailingClosures: Int) -> Bool {
+        unresolved.contains { HTTPViableSignature($0, labels: labels, trailingClosures: trailingClosures) != nil }
     }
 }
 
@@ -128,18 +138,23 @@ extension HTTPDeclarationSurface {
         // 이름으로 고른 사슬은 파일마다 다른 타입일 수 있다. 가리킬 수 있는 타입마다 물려받은 것을 모은다.
         let types = Set(owners.flatMap { declaredTypes(writtenAs: $0, in: lookup) })
             .union(owners.map { HTTPDeclaredType($0) }).sorted()
-        let inherited = records(of: types.flatMap { supertypes(of: $0, in: lookup).memberChains })
-            .filter { !owners.contains($0.chain) }
+        let members = types.flatMap { supertypes(of: $0, in: lookup).memberChains }
+        let inherited = records(of: members).filter { !owners.contains($0.chain) }
         let all = ownCandidates(of: declaration) + inherited.flatMap { candidates(of: declaration, in: $0) }
+        // 이름으로 고른 소유 사슬은 이미 `all` 에 있다. 그 밖의 풀지 못한 익스텐션만 따로 둔다.
+        let extensions = Set(members.map(\.chain)).sorted().flatMap { unresolvedExtensions(of: $0, in: lookup) }
+        let unresolved = records(of: extensions).filter { !owners.contains($0.chain) }
+            .flatMap { candidates(of: declaration, in: $0) }
         let coverage: HTTPCallableCandidates.Coverage
-        if all.isEmpty, !owners.contains(where: isConcreteType) {
+        if all.isEmpty, unresolved.isEmpty, !owners.contains(where: isConcreteType) {
             coverage = .absent
         } else if owners.isEmpty {
             coverage = inheritsFunction(named: declaration.name, in: caller) ? .partial : .complete
         } else {
-            coverage = owners.allSatisfy { showsEveryCandidate($0, kind: declaration.kind) } ? .complete : .partial
+            let isShown = unresolved.isEmpty && owners.allSatisfy { showsEveryCandidate($0, kind: declaration.kind) }
+            coverage = isShown ? .complete : .partial
         }
-        return HTTPCallableCandidates(all: all, coverage: coverage)
+        return HTTPCallableCandidates(all: all, unresolved: unresolved, coverage: coverage)
     }
 
     /// 소유 타입이 직접 선언한 시그니처 가운데 호출과 맞는 것.

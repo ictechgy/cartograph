@@ -864,20 +864,26 @@ struct HTTPReceiverScopeTests {
         #expect(Self.channels(files: [calls, declarations]) == expected)
     }
 
-    @Test("상위 타입의 이름이 타입 여럿을 가리키면 그 가운데 하나의 중첩 타입을 고르지 않는다", arguments: ["Alpha", "Zeta"])
-    func ambiguousSupertypeNameLeavesTheNestedTypeUnknown(unrelated: String) {
-        // 경로 없이 적은 `Provider` 는 이름만으로 어느 것인지 가리지 못한다. 정렬에서 앞선 것을 고르지 않는다.
+    @Test(
+        "이름 하나로 적은 상위 타입도 적은 자리에서 푼다. 끝이 같은 다른 타입의 중첩 타입을 고르지 않는다",
+        arguments: ["Alpha", "Zeta"], [true, false]
+    )
+    func singleSupertypeNameIsResolvedWhereItIsWritten(unrelated: String, inheritsFactory: Bool) {
+        // `Network` 안에서 적은 `Provider` 는 `Network.Provider` 다. 이름의 끝이 같은 `Alpha.Provider` 는 정렬에서
+        // 앞서도 상위 타입이 아니다.
+        let factory = "static func APIClient() -> LocalBus { LocalBus() }"
+        let constructor = "struct APIClient { func send(_ path: String) {} }"
         let declarations = """
             struct LocalBus { func send(_ topic: String) {} }
             enum \(unrelated) {
                 class Provider {
-                    enum Env { static func APIClient() -> LocalBus { LocalBus() } }
+                    enum Env { \(inheritsFactory ? constructor : factory) }
                 }
             }
             enum Network {
                 class Provider {
                     enum Env {
-                        struct APIClient { func send(_ path: String) {} }
+                        \(inheritsFactory ? factory : constructor)
                     }
                 }
                 final class Factory: Provider {}
@@ -889,8 +895,9 @@ struct HTTPReceiverScopeTests {
                 func load() { client.send("/event") }
             }
             """
-        #expect(Self.channels(files: [declarations, calls]).isEmpty)
-        #expect(Self.channels(files: [calls, declarations]).isEmpty)
+        let expected = inheritsFactory ? [] : ["/event"]
+        #expect(Self.channels(files: [declarations, calls]) == expected)
+        #expect(Self.channels(files: [calls, declarations]) == expected)
     }
 
     @Test(
@@ -1263,14 +1270,21 @@ struct HTTPReceiverScopeTests {
         #expect(surface.spellings(of: other).map(\.chain) == ["Other.Provider"])
     }
 
-    @Test("무엇을 확장하는지 풀지 못한 익스텐션의 함수도 그 이름의 타입이 가진 팩터리일 수 있다")
-    func functionOfAnUnresolvedExtensionMayBeAFactory() {
-        // 별칭은 따라가지 않는다. `Network.Provider` 가 `Actual.Provider` 인지 모르면 생성자라고 확정하지 않는다.
+    @Test(
+        "별칭으로 적은 익스텐션의 함수도 그 이름의 타입이 가진 팩터리일 수 있다",
+        arguments: [
+            "typealias Network = Actual", "typealias Link = Actual\ntypealias Network = Link",
+            "#if DEBUG\ntypealias Network = Actual\n#else\ntypealias Network = Actual\n#endif",
+        ]
+    )
+    func functionOfAnAliasedExtensionMayBeAFactory(alias: String) {
+        // 별칭 하나는 따라가 `Network.Provider` 를 `Actual.Provider` 로 읽는다. 별칭의 별칭과 `#if` 안의 별칭은
+        // 따라가지 않는다. 그때도 `Actual.Provider` 의 익스텐션일 수 있으므로 생성자라고 확정하지 않는다.
         let source = """
             struct LocalBus { func send(_ topic: String) {} }
             struct APIClient { func send(_ path: String) {} }
             class Actual { class Provider {} }
-            typealias Network = Actual
+            \(alias)
             extension Network.Provider {
                 static func APIClient() -> LocalBus { LocalBus() }
             }
@@ -1797,6 +1811,70 @@ struct HTTPReceiverScopeTests {
             \(access) class Network: Other {}
             extension Network.Provider {
                 struct APIClient { var name: String }
+            }
+            func load() {
+                let client = Actual.Provider.APIClient(host: "foo")
+                client.send("/event")
+            }
+
+            """
+        #expect(Self.channels(files: [declarations, calls]) == ["/event"])
+        #expect(Self.channels(files: [calls, declarations]) == ["/event"])
+    }
+
+    @Test(
+        "다른 파일의 비공개 프로토콜이나 별칭은 이 파일에 같은 이름으로 선언한 상위 클래스를 가리지 않는다",
+        arguments: [
+            "", "private struct Base {}", "private protocol Base {}", "fileprivate protocol Base {}",
+            "private typealias Base = Int", "fileprivate typealias Base = Int",
+        ]
+    )
+    func superclassBesideAnotherFilesPrivateProtocolOrAlias(other: String) {
+        // `APIClient` 는 이 파일의 `private class Base` 에서 `init(host:)` 를 물려받는다. 다른 파일의 `Base` 는 여기서
+        // 보이지 않는다. 그것을 섞어 `Base` 가 프로토콜이거나 별칭이라고 보면 물려받은 이니셜라이저를 모른다고 한다.
+        let calls = """
+            struct LocalBus { func send(_ topic: String) {} }
+            protocol Service {}
+            extension Service { static func APIClient(host: String) -> LocalBus { LocalBus() } }
+            private class Base { init(host: String) {} }
+            private struct Provider: Service {
+                class APIClient: Base {
+                    func send(_ path: String) {}
+                }
+            }
+            func load() {
+                let client = Provider.APIClient(host: "foo")
+                client.send("/event")
+            }
+
+            """
+        #expect(Self.channels(files: [other + "\n", calls]) == ["/event"])
+        #expect(Self.channels(files: [calls, other + "\n"]) == ["/event"])
+    }
+
+    @Test(
+        "다른 타입을 확장한 다른 파일의 익스텐션이 같은 표기로 선언한 프로토콜이나 별칭도 상위 클래스를 가리지 않는다",
+        arguments: ["struct Base {}", "protocol Base {}", "typealias Base = Int"]
+    )
+    func superclassBesideANamesakeNestedInAnotherType(nested: String) {
+        let declarations = """
+            struct LocalBus { func send(_ topic: String) {} }
+            class Actual { class Provider {} }
+            private class Network: Actual {}
+            protocol Service {}
+            extension Service { static func APIClient(host: String) -> LocalBus { LocalBus() } }
+            extension Network.Provider: Service {
+                class Base { init(host: String) {} }
+                class APIClient: Base { func send(_ path: String) {} }
+            }
+
+            """
+        // 이 파일의 `Network.Provider.Base` 는 `Other.Provider` 에 중첩한 다른 것이다.
+        let calls = """
+            class Other { class Provider {} }
+            private class Network: Other {}
+            extension Network.Provider {
+                \(nested)
             }
             func load() {
                 let client = Actual.Provider.APIClient(host: "foo")

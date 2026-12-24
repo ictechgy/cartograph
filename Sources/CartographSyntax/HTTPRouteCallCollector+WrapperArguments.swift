@@ -326,11 +326,15 @@ extension HTTPRouteCallCollector {
         of declaration: HTTPWrapperDeclaration, node: FunctionCallExprSyntax
     ) -> (path: HTTPStoredProperties, suffix: HTTPStoredProperties) {
         let labels = HTTPSyntax.labels(node.arguments)
-        let signatures = surface.candidates(of: declaration)
-            .viable(labels, trailingClosures: HTTPSyntax.trailingClosureCount(node)).withoutBeaten
+        let trailingClosures = HTTPSyntax.trailingClosureCount(node)
+        let candidates = surface.candidates(of: declaration)
+        let signatures = candidates.viable(labels, trailingClosures: trailingClosures).withoutBeaten
+        // 무엇을 확장하는지 풀지 못한 익스텐션의 이니셜라이저가 이 호출을 받을 수 있으면 어느 본문이 인자를 담는지
+        // 모른다. 본 것만으로 정하면 바꾼 속성을 놓쳐 이전 경로를 확정한다.
+        let isComplete = !candidates.mayBeUnresolved(labels, trailingClosures: trailingClosures)
         func properties(of binding: HTTPWrapperDeclaration.ArgumentBinding) -> HTTPStoredProperties {
             let argument = HTTPWrapperBinding.argumentIndex(for: binding, labels: labels)
-            return signatures.reduce(into: HTTPStoredProperties()) { result, viable in
+            return signatures.reduce(into: HTTPStoredProperties(isComplete: isComplete)) { result, viable in
                 let omitted = viable.parameterIndex(for: binding).flatMap { viable.mapping.contains($0) ? nil : $0 }
                 guard let parameter = argument.map({ viable.mapping[$0] }) ?? omitted else { return }
                 result.formUnion(surface.storedProperties(of: viable, at: parameter))

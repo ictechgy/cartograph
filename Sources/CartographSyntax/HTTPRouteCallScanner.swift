@@ -83,6 +83,9 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     public private(set) var inheritedNames: [String: Set<String>] = [:]
     /// 프로토콜로 선언된 타입 사슬.
     public private(set) var protocolChains: Set<String> = []
+    /// 프로토콜 사슬 → 그 선언이 있는 파일들. 다른 파일의 `private protocol Base {}` 는 이 파일의 `private class
+    /// Base` 를 프로토콜로 만들지 않는다.
+    private var protocolPaths: [String: Set<String>] = [:]
     /// enum 사슬 → case 선언들(선언 순서).
     public private(set) var enumCases: [String: [HTTPEnumCaseDeclaration]] = [:]
     /// 타입 사슬 → 주 선언 위치. 여러 곳이면 위치가 가장 앞선 것.
@@ -103,6 +106,10 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     var typeAliases: [String: [HTTPTypeAliasDeclaration]] = [:]
     /// 별칭 이름들. 상속 절의 이름이 별칭이면 무엇을 상속하는지 이름으로 알 수 없다.
     var typeAliasNames: Set<String> = []
+    /// 별칭의 마지막 이름 → 그 이름의 별칭 선언들. 대상을 읽지 못한 별칭도 든다.
+    var aliasSites: [String: Set<HTTPTypeAliasSite>] = [:]
+    /// 대상의 마지막 이름 → 그 타입을 가리키는 별칭의 이름들. 대상을 읽지 못한 별칭은 빈 이름 아래에 둔다.
+    var aliasNamesByTarget: [String: Set<String>] = [:]
     /// 타입의 제네릭 매개변수와 연관 타입의 이름들. 표준 타입과 이름이 같으면 표기만으로 무슨 타입인지 모른다.
     private(set) var placeholderTypeNames: Set<String> = []
     /// 타입 사슬 → 상속 절에 적힌 타입들(`Provider`, `Network.Provider`). `inheritedNames` 는 원문이라 `@unchecked Sendable` 과 합성이 남는다.
@@ -139,8 +146,11 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         supertypeNames.merge(other.supertypeNames) { $0.union($1) }
         chainsWithUnreadableSupertypes.formUnion(other.chainsWithUnreadableSupertypes)
         typeAliasNames.formUnion(other.typeAliasNames)
+        aliasSites.merge(other.aliasSites) { $0.union($1) }
+        aliasNamesByTarget.merge(other.aliasNamesByTarget) { $0.union($1) }
         placeholderTypeNames.formUnion(other.placeholderTypeNames)
         protocolChains.formUnion(other.protocolChains)
+        protocolPaths.merge(other.protocolPaths) { $0.union($1) }
         // 같은 파일을 두 번 합치면(스캔이 이 파일의 표면을 다시 더한다) case 가 겹친다. 위치로 중복을 없앤다.
         // 경로 없이 만든 표면(임베더 기본값)은 위치만으로 파일을 가를 수 없어 중복으로 보지 않는다.
         enumCases.merge(other.enumCases) { first, second in
@@ -333,9 +343,24 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         return kinds.count == 1 ? kinds.first ?? .unknown : .unknown
     }
 
-    mutating func addInheritance(_ chain: String, names: [String], isProtocol: Bool) {
+    /// - Parameter path: 선언이 있는 파일. 모르면 빈 문자열이다.
+    mutating func addInheritance(_ chain: String, names: [String], isProtocol: Bool, path: String) {
         inheritedNames[chain, default: []].formUnion(names)
-        if isProtocol { protocolChains.insert(chain) }
+        guard isProtocol else { return }
+        protocolChains.insert(chain)
+        protocolPaths[chain, default: []].insert(path)
+    }
+
+    /// 그 타입이 프로토콜인지. 사슬을 파일마다 따로 선언했으면 그 타입의 선언이 있는 파일의 것만 본다.
+    func isProtocol(_ type: HTTPDeclaredType) -> Bool {
+        protocolPaths[type.chain, default: []].contains { declares(type, at: $0) }
+    }
+
+    /// 별칭 선언 하나를 기록한다. 대상을 읽지 못했어도 그 이름이 별칭이라는 것은 남긴다.
+    mutating func addAliasSite(_ site: HTTPTypeAliasSite) {
+        guard let name = site.chain.split(separator: ".").last.map(String.init) else { return }
+        aliasSites[name, default: []].insert(site)
+        aliasNamesByTarget[site.target?.last ?? "", default: []].insert(name)
     }
 
     mutating func addCase(_ chain: String, _ declaration: HTTPEnumCaseDeclaration) {
@@ -592,7 +617,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
             qualifiedOwner(type, from: scope, path: $0.path, in: lookup)
         })
         guard found.count == 1, case let .declared(inherited) = found.first else { return .unknown }
-        let isProtocol = protocolChains.contains(inherited.chain)
+        let isProtocol = isProtocol(inherited)
         let kinds = Set(primaryDeclarations(of: inherited).map(\.kind))
         guard !isProtocol || kinds.isEmpty else { return .unknown }
         if isProtocol { return .protocolType }
@@ -914,15 +939,29 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
 
     override func visit(_ node: TypeAliasDeclSyntax) -> SyntaxVisitorContinueKind {
         guard !DeclarationCollector.isInsideBody(node) else { return .skipChildren }
-        surface.typeAliasNames.insert(SyntaxIdentifiers.unescaped(node.name.text))
+        let name = SyntaxIdentifiers.unescaped(node.name.text)
+        surface.typeAliasNames.insert(name)
+        surface.addAliasSite(HTTPTypeAliasSite(
+            chain: (chain + [name]).joined(separator: "."), access: .readable(node.modifiers, of: node),
+            path: recorder.path, target: Self.namedType(node.initializer.value), isConditional: conditionalDepth > 0
+        ))
         guard let target = HTTPRouterSurfaceRecorder.typeComponents(node.initializer.value) else { return .skipChildren }
         let location = recorderLocation(of: node)
         surface.addTypeAlias(
-            typeNames.flatMap { $0.split(separator: ".").map(String.init) },
-            name: SyntaxIdentifiers.unescaped(node.name.text), target: target, location: location,
+            chain, name: name, target: target, location: location,
             isConditional: conditionalDepth > 0
         )
         return .skipChildren
+    }
+
+    /// 이름을 점으로 이은 타입 표기의 이름들. 제네릭 인자는 뺀다. 옵셔널·배열·함수 타입처럼 이름 하나로 말할 수
+    /// 없는 타입이면 nil 이다.
+    private static func namedType(_ type: TypeSyntax) -> [String]? {
+        if let identifier = type.as(IdentifierTypeSyntax.self) {
+            return [SyntaxIdentifiers.unescaped(identifier.name.text)]
+        }
+        guard let member = type.as(MemberTypeSyntax.self), let base = namedType(member.baseType) else { return nil }
+        return base + [SyntaxIdentifiers.unescaped(member.name.text)]
     }
 
     private func recorderLocation(of node: some SyntaxProtocol) -> CartographCore.SourceLocation {
