@@ -431,6 +431,83 @@ struct HTTPWrapperArgumentTests {
         #expect(result.counts.mutatedWrapperSites.isEmpty)
     }
 
+    // MARK: 경로 인자의 삼항식
+
+    private static func ternary(
+        _ path: String, _ rest: String = "", wrappers: [HTTPWrapperDeclaration] = [wrapper(), wrapper(path: "path")]
+    ) -> RouteCallScanResult {
+        scan("func load(id: String) { _ = Endpoint(\(path)\(rest)) }", wrappers: wrappers, types: """
+            enum PathKind: String { case items = "/a/b", users = "/users", orders = "/orders" }
+            final class Endpoint {
+                init(pathKind: PathKind, suffix: String? = nil) {}
+                init(path: String, suffix: String? = nil) {}
+            }
+
+            """)
+    }
+
+    @Test("경로 인자가 삼항식이면 괄호와 중첩을 풀어 가지마다 사실을 내고 호출은 한 번만 센다")
+    func ternaryPathsEmitEveryBranch() {
+        for (path, expected) in [
+            ("pathKind: flag ? .items : .users", ["GET /a/b", "GET /users"]),
+            ("pathKind: (flag ? (.items) : (.users))", ["GET /a/b", "GET /users"]),
+            ("pathKind: a ? .items : b ? .users : .orders", ["GET /a/b", "GET /users", "GET /orders"]),
+            ("pathKind: a ? (b ? .items : .users) : .orders", ["GET /a/b", "GET /users", "GET /orders"]),
+            ("path: flag ? \"/v1/x\" : PathKind.users.rawValue", ["GET /v1/x", "GET /users"]),
+            ("pathKind: flag ? .items : .items", ["GET /a/b"]),
+        ] {
+            let result = Self.ternary(path)
+            #expect(Self.routes(result) == expected, "\(path)")
+            #expect(result.callsByWrapper.values.reduce(0, +) == 1, "\(path)")
+            #expect(result.counts == RouteCallScanCounts(), "\(path)")
+        }
+    }
+
+    @Test("삼항식의 읽지 못한 가지는 숨기지 않고 dynamic 으로 남긴다")
+    func unreadableBranchesStayVisible() {
+        let result = Self.ternary("pathKind: flag ? .items : other.kind")
+        #expect(Self.routes(result) == ["GET /a/b", "GET ?"])
+        #expect(result.calls.last?.fact.channel == "other.kind")
+        #expect(Self.routes(Self.ternary("path: flag ? \"/v1/x\" : \"/v2/\" + name() + \"-x\"")) == ["GET /v1/x", "GET ?/v2/"])
+    }
+
+    @Test("읽은 가지가 없거나 가지가 8개를 넘으면 식 전체를 dynamic 사실 하나로 낸다")
+    func wholeTernaryStaysOneDynamicFact() {
+        #expect(Self.routes(Self.ternary("pathKind: flag ? first() : second()")) == ["GET ?"])
+        let names = (0..<9).map { "\"/p\($0)\"" }
+        func chain(_ count: Int) -> String {
+            "path: " + names.prefix(count - 1).map { "flag ? \($0) : " }.joined() + names[count - 1]
+        }
+        #expect(Self.routes(Self.ternary(chain(8))) == (0..<8).map { "GET /p\($0)" })
+        let overflow = Self.ternary(chain(9))
+        #expect(Self.routes(overflow) == ["GET ?"])
+        #expect(overflow.callsByWrapper == [1: 1])
+    }
+
+    @Test("매개변수를 그대로 흘려보내는 가지는 한 번 세고 나머지 가지는 사실로 낸다")
+    func passThroughBranchIsCounted() {
+        let mixed = Self.ternary("path: flag ? id : \"/v1/x\"")
+        #expect(Self.routes(mixed) == ["GET /v1/x"])
+        #expect(mixed.counts.undeclaredWrapperSinks == 1)
+        let both = Self.ternary("path: flag ? id : id")
+        #expect(both.calls.isEmpty)
+        #expect(both.counts.undeclaredWrapperSinks == 1)
+    }
+
+    @Test("가지가 여럿이어도 suffix 는 가지마다 붙이고 빈틈은 호출당 한 번만 센다")
+    func ternaryBranchesShareSuffixAndCounts() {
+        let declared = Self.wrapper([.argument(.init(label: "suffix"), shape: .scalar)])
+        let flag = "pathKind: flag ? .items : .users"
+        #expect(Self.routes(Self.ternary(flag, ", suffix: id", wrappers: [declared])) == ["GET /a/b/{}", "GET /users/{}"])
+        #expect(Self.routes(Self.ternary(flag, wrappers: [declared])) == ["GET /a/b", "GET /users"])
+        let explicitNil = Self.ternary(flag, ", suffix: nil", wrappers: [declared])
+        #expect(Self.routes(explicitNil) == ["GET ?/a/b", "GET ?/users"])
+        #expect(explicitNil.counts.wrapperSuffixUnresolved == 1)
+        let undeclared = Self.ternary(flag, ", suffix: id")
+        #expect(Self.routes(undeclared) == ["GET ?/a/b", "GET ?/users"])
+        #expect(undeclared.counts.undeclaredPathArgumentSites.count == 1)
+    }
+
     // MARK: 맞지 않는 생성자 호출
 
     @Test("소유 타입의 생성자를 부르지만 선언된 경로 인자가 없으면 레이블과 함께 센다")

@@ -406,33 +406,46 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
             callsByWrapper[index, default: 0] += 1
             return
         }
-        let pathExpression = arguments[pathIndex].expression
-        let hasTrailingClosures = HTTPSyntax.trailingClosureCount(node) > 0
-        let parts = implicitEnumPathParts(
-            pathExpression, declaration: declaration, labels: arguments.map(\.label),
-            hasTrailingClosures: hasTrailingClosures, context: context
-        )
-            ?? parts(of: pathExpression, context: context)
-        guard recordPassThrough(parts, node: node) == .none else { return }
-        let baseResolution = HTTPRouteURLResolver.resolve(
-            parts.map(\.part), join: .wrapper(declaration.pathAnchor)
-        )
-            ?? .init(template: nil, pathAnchor: declaration.pathAnchor)
+        let paths = wrapperPaths(arguments[pathIndex].expression, node: node) { [self] expression in
+            implicitEnumPathParts(
+                expression, declaration: declaration, labels: arguments.map(\.label),
+                hasTrailingClosures: HTTPSyntax.trailingClosureCount(node) > 0, context: context
+            ) ?? parts(of: expression, context: context)
+        }
+        guard !paths.isEmpty else { return }
+        emitWrapperPaths(paths, method: method, declaration: declaration, node: node, arguments: arguments, context: context)
+        callsByWrapper[index, default: 0] += 1
+    }
+
+    /// 읽은 경로마다 suffix 를 붙여 사실로 낸다. 후보가 여럿이어도 빈틈은 호출당 한 번만 센다.
+    private func emitWrapperPaths(
+        _ paths: [HTTPWrapperPath], method: String?, declaration: HTTPWrapperDeclaration, node: FunctionCallExprSyntax,
+        arguments: HTTPWrapperArguments, context: BindingCollector.Context
+    ) {
         let suffix = readWrapperSuffix(
             declaration, arguments: arguments, trailingClosures: HTTPSyntax.trailingClosureCount(node), context: context
         )
-        let composed = HTTPWrapperSuffixComposer.append(suffix.expansion, to: baseResolution)
+        let resolved = paths.map { path in
+            let base = HTTPRouteURLResolver.resolve(path.parts.map(\.part), join: .wrapper(declaration.pathAnchor))
+                ?? .init(template: nil, pathAnchor: declaration.pathAnchor)
+            return (base: base, composed: HTTPWrapperSuffixComposer.append(suffix.expansion, to: base), source: path.source)
+        }
         if !suffix.undeclared.isEmpty {
             counts.undeclaredSuffixSites.append(site(of: node, names: suffix.undeclared))
-        } else if suffix.expansion == .dynamic || (!declaration.pathSuffix.isEmpty && composed.isDynamic) {
+        } else if suffix.expansion == .dynamic
+            || (!declaration.pathSuffix.isEmpty && resolved.contains(where: \.composed.isDynamic)) {
             counts.wrapperSuffixUnresolvedSites.append(site(of: node, names: suffix.unresolved))
         }
         let gaps = wrapperPathGaps(declaration, node: node, arguments: arguments)
-        if !composed.isDynamic { countPathGaps(gaps, node: node) }
-        let resolution = gaps.blocksPath
-            ? HTTPWrapperSuffixComposer.withholding(baseResolution, keepsPrefix: gaps.keepsPrefix) : composed
-        emit(resolution, method: method, source: pathExpression, service: declaration.service, node: node)
-        callsByWrapper[index, default: 0] += 1
+        if resolved.contains(where: { !$0.composed.isDynamic }) { countPathGaps(gaps, node: node) }
+        var emitted: Set<RouteCallFact> = []
+        for path in resolved {
+            let resolution = gaps.blocksPath
+                ? HTTPWrapperSuffixComposer.withholding(path.base, keepsPrefix: gaps.keepsPrefix) : path.composed
+            let fact = fact(resolution, method: method, source: path.source, service: declaration.service, node: node)
+            guard emitted.insert(fact).inserted else { continue }
+            calls.append(ScannedRouteCall(fact: fact, declaration: declarations.last))
+        }
     }
 
     private func implicitEnumPathParts(
@@ -835,15 +848,20 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     /// 매개변수 뒤에 경로 리터럴이 붙으면(`"\(base)/items"`) 그 매개변수는 base 식이고 경로는
     /// 읽힌다. 뒤가 없거나 query·fragment 뿐일 때만 경로 전체가 매개변수에서 온다.
     func recordPassThrough(_ parts: [HTTPScannedPart], node: FunctionCallExprSyntax) -> HTTPPassThrough {
+        let outcome = passThrough(parts, node: node)
+        if outcome == .undeclared { counts.undeclaredWrapperSites.append(site(of: node)) }
+        return outcome
+    }
+
+    /// 조각들이 매개변수를 그대로 흘려보내는지. 세지는 않는다.
+    func passThrough(_ parts: [HTTPScannedPart], node: FunctionCallExprSyntax) -> HTTPPassThrough {
         guard let first = parts.first, first.part.isValue, let expression = first.expression else { return .none }
         let nextLiteral = parts.dropFirst().lazy.compactMap { part -> String? in
             if case let .literal(text) = part.part { return text }
             return nil
         }.first
         if let nextLiteral, !nextLiteral.hasPrefix("?"), !nextLiteral.hasPrefix("#") { return .none }
-        let outcome = passThrough(expression, node: node)
-        if outcome == .undeclared { counts.undeclaredWrapperSites.append(site(of: node)) }
-        return outcome
+        return passThrough(expression, node: node)
     }
 
     /// 읽지 못한 URL 식. 매개변수 통과가 아니면 읽지 못한 싱크로 센다.
@@ -885,12 +903,19 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     }
 
     func emit(_ resolution: HTTPRouteResolution, method: String?, source: ExprSyntax?, service: String?, node: FunctionCallExprSyntax) {
-        let fact = RouteCallFact(
+        calls.append(ScannedRouteCall(
+            fact: fact(resolution, method: method, source: source, service: service, node: node), declaration: declarations.last
+        ))
+    }
+
+    private func fact(
+        _ resolution: HTTPRouteResolution, method: String?, source: ExprSyntax?, service: String?, node: FunctionCallExprSyntax
+    ) -> RouteCallFact {
+        RouteCallFact(
             resolution: resolution, method: method,
             dynamicText: resolution.isDynamic ? source.flatMap(HTTPSyntax.sanitizedText) : nil,
             service: service, isTestSource: isTestSource, location: location(of: node)
         )
-        calls.append(ScannedRouteCall(fact: fact, declaration: declarations.last))
     }
 }
 

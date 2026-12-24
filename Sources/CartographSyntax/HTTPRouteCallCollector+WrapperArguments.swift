@@ -4,6 +4,12 @@ import SwiftSyntax
 /// 래퍼 호출의 인자 목록.
 typealias HTTPWrapperArguments = [(label: String?, expression: ExprSyntax)]
 
+/// 래퍼 호출의 경로 인자가 가질 수 있는 경로 하나와 그 원문 식.
+struct HTTPWrapperPath {
+    let parts: [HTTPScannedPart]
+    let source: ExprSyntax
+}
+
 /// 구성된 suffix 를 읽은 결과와, 읽지 못했을 때 그 까닭이 된 인자들.
 struct HTTPWrapperSuffixReading {
     var expansion: HTTPWrapperSuffixComposer.Expansion
@@ -26,6 +32,51 @@ struct HTTPWrapperPathGaps {
     var keepsPrefix = true
 
     var blocksPath: Bool { !pathArguments.isEmpty || !mutatedProperties.isEmpty }
+}
+
+// MARK: - 경로 인자의 후보
+
+extension HTTPRouteCallCollector {
+    /// 삼항식 하나에서 펼치는 경로 수. 넘으면 하나의 dynamic 사실로 둔다.
+    private static let maximumPathCandidates = 8
+
+    /// 경로 인자가 가질 수 있는 경로들. 삼항식은 가지마다 읽는다. 사실로 낼 것이 없으면 빈 배열이다.
+    ///
+    /// 읽지 못한 가지도 dynamic 으로 남긴다. 읽은 가지만 내면 나머지 경로가 없는 것처럼 보인다. 매개변수를 그대로
+    /// 흘려보내는 가지는 호출자가 경로를 정하므로 사실로 내지 않고 센다. 읽은 가지가 없으면 식 전체를 하나로 둔다.
+    func wrapperPaths(
+        _ expression: ExprSyntax, node: FunctionCallExprSyntax, read: (ExprSyntax) -> [HTTPScannedPart]
+    ) -> [HTTPWrapperPath] {
+        let value = BindingCollector.unparenthesized(expression)
+        guard value.is(TernaryExprSyntax.self) else {
+            let parts = read(expression)
+            return recordPassThrough(parts, node: node) == .none ? [HTTPWrapperPath(parts: parts, source: expression)] : []
+        }
+        let whole = [HTTPWrapperPath(parts: [.value(value)], source: expression)]
+        guard let leaves = Self.ternaryLeaves(value) else { return whole }
+        let candidates = leaves.map { HTTPWrapperPath(parts: read($0), source: $0) }
+        let outcomes = candidates.map { passThrough($0.parts, node: node) }
+        if outcomes.contains(.undeclared) { counts.undeclaredWrapperSites.append(site(of: node)) }
+        let paths = zip(candidates, outcomes).filter { $0.1 == .none }.map(\.0)
+        guard !paths.isEmpty else { return [] }
+        return paths.contains { $0.parts.contains(where: \.isMeaningfulLiteral) } ? paths : whole
+    }
+
+    /// 중첩된 삼항식과 괄호를 풀어 고를 수 있는 식들을 소스 순서로 모은다. 한도를 넘으면 nil.
+    private static func ternaryLeaves(_ expression: ExprSyntax) -> [ExprSyntax]? {
+        var pending = [expression]
+        var leaves: [ExprSyntax] = []
+        while let next = pending.popLast() {
+            let value = BindingCollector.unparenthesized(next)
+            if let ternary = value.as(TernaryExprSyntax.self) {
+                pending += [ternary.elseExpression, ternary.thenExpression]
+            } else {
+                leaves.append(value)
+            }
+            guard leaves.count + pending.count <= maximumPathCandidates else { return nil }
+        }
+        return leaves
+    }
 }
 
 // MARK: - 구성된 suffix
