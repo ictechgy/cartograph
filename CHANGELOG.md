@@ -52,8 +52,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   file or inherited), and only an unqualified name that is neither is read as a file-scope value. The
   innermost type that declares or inherits the name decides, even when its type is not written, and a
   written annotation (`let client: APIClient = MyClient()`) comes before the initializer. When a
-  supertype is outside the sources, is named through a `typealias`, or its name fits several project
-  types, the name may be inherited from a type the sources do not show: the receiver stays unproven,
+  supertype is outside the sources, is named through a `typealias`, or its name cannot be resolved
+  from where it is written and fits several project types, the name may be inherited from a type the
+  sources do not show: the receiver stays unproven,
   also when another supertype or a same-named class declares that property. A property the call cannot
   read does not hide the name: a superclass's `private` property, or a `fileprivate` one in another
   file, is skipped and the unqualified name goes on to the next scope. A level written on the member
@@ -70,8 +71,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `Provider.Env`. A path written in the inheritance clause (`Factory: Network.Provider`) is resolved
   from where it is written, the first name by scope and the rest in that type and its supertypes: it
   selects `Network.Provider` over a same-named `Alpha.Provider`, and `Actual.Provider` when `class
-  Network: Actual {}`, not a `Zeta.Network.Provider` that only ends the same. A path that goes through a
-  `typealias` is not resolved; then, and where a supertype's name fits several types, every same-named
+  Network: Actual {}`, not a `Zeta.Network.Provider` that only ends the same. A single name is resolved
+  the same way: `final class Endpoint: Env {}` inside `extension Actual.Provider` inherits from the
+  `Env` nested in `Actual.Provider`, together with what another file's extension of that `Env` adds,
+  and `Factory: Provider` inside `enum Network` is `Network.Provider`, not a same-named
+  `Alpha.Provider`. A path that goes through a
+  `typealias` is not resolved; then, and where a name cannot be resolved there and fits several types,
+  every same-named
   type stays a candidate for the initializers that store the path, a type nested in one of them is not
   picked and the receiver stays unproven. The path is looked up from the file its clause is in: a
   `private` or `fileprivate` `Outer.Network` declared in another file is skipped and the top-level
@@ -105,8 +111,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `extension Network.Provider.Env` gives its functions, properties, initializers, nested types and
   conformances to the `Env` the first file declared, and an extension that resolves to a different
   type stays excluded.
-  An extension whose target cannot be resolved (written through a `typealias`) may extend any type its
-  name ends with, so a call to one of its functions stays unproven instead of becoming a constructor.
+  An extension written through a `typealias` (`typealias Backend = Base`, `extension Backend`) extends
+  the type the alias names, looked up from where the alias is declared, and what it writes is that
+  type's. Where the alias cannot be followed (declared inside `#if`, an alias of an alias, a target that
+  is not a plain name), the extension may extend any type its name ends with or the alias may name: a
+  call to one of its functions stays unproven instead of becoming a constructor, and an initializer it
+  writes may be the one a call reached.
+  A `private` or `fileprivate` protocol or `typealias` in another file no longer stands in for this
+  file's type of the same name: `class APIClient: Base` beside `private class Base` inherits that
+  class's initializers although another file declares `private protocol Base {}` or `private typealias
+  Base = Int`.
   Where only a protocol gives the
   function (`extension Service { static func APIClient() }`) and the type nests a type of that name the
   call can construct, the call is that constructor. Whether the call can construct it also counts what
@@ -171,7 +185,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   which the suffix: changing the first drops prefix and host, changing the second keeps the prefix. A
   value handed on (`self.init(value: raw)`, `super.init(…)`) is followed into the initializer it reaches,
   an argument left to its default is traced like one that is passed, and an overload Swift is known not
-  to pick is ignored. Where the initializer it reaches does not show the property, the label it was
+  to pick is ignored, also when another file declares a different type under the same spelling (each
+  initializer belongs to the declaration its own file resolves to). Where the initializer it reaches
+  does not show the property, the label it was
   passed under and the parameter's name are kept. A local the value is copied into (`let copy: Kind;
   copy = value; self.kind = copy`) is followed under its own name and is not itself a property; the
   parameter's name is kept beside what such a copy proves. A local is one only inside the scope that
@@ -192,7 +208,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the type its own file extends, not those of another type a different file extends under the same
   spelling. Initializers that call each other in a circle, or
   more than eight deep, make a change to any property count, and so does a delegating initializer in
-  an extension whose type cannot be resolved (written through a `typealias`). `partition(by:)`, `popFirst()`,
+  an extension whose type cannot be resolved (written through a `typealias` that cannot be followed), or
+  an initializer of such an extension that the call may have reached. `partition(by:)`, `popFirst()`,
   `replace(_:with:)`, `trimPrefix(_:)` and the `withUnsafeMutableBufferPointer` family count as in-place
   changes of a suffix array like `reverse()` did.
 - Every `git` child runs through one runner with `/dev/null` as standard input. `--since` and the
@@ -222,7 +239,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   another type. So does a class whose superclass gets a fitting initializer from an extension written under
   another path: with `class Network: Actual {}`, `extension Network.Base { convenience init(_ value: Live) }` is
   inherited by `final class Endpoint: Network.Base`, and `Endpoint(.users)` is no longer read with the type of
-  `Endpoint`'s own `init(_ value: Old, retries: Int = 0)`.
+  `Endpoint`'s own `init(_ value: Old, retries: Int = 0)`; an extension written through a `typealias` of the
+  superclass (`typealias Backend = Base`, `extension Backend`) counts the same. An initializer the call cannot
+  reach does not decide the type either: called from outside the type, `private convenience init(_ value: Old)`
+  leaves `Endpoint(.users)` to an inherited initializer or to one a protocol extension adds
+  (`extension Service { init(_ value: Live) }`), so the path stays `dynamic`. Where the call can reach it, the
+  type's own initializer comes before a protocol extension's.
 - `routes` resolves a `pathSuffix` argument the call omits instead of always emitting `dynamic`: an overload
   without that parameter and a `nil` or `[]` default add nothing, and a non-empty literal default is appended.
   It stays `dynamic` when the signature is unknown, matching overloads disagree, or the default is `""` or not

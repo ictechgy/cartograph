@@ -1610,9 +1610,9 @@ An explicit `nil` stays `dynamic`. A path the declaration cannot vouch for is no
   followed into that initializer's body; where that body does not show the property either, the label
   it was passed under and the parameter's name are used as well. An argument the call leaves to its
   default is traced like one it passes. An overload Swift is known not to pick is not consulted. When initializers call each
-  other in a circle or more than eight deep, or the delegating initializer sits in an extension whose
-  type cannot be resolved (written through a `typealias`), a change to any property makes the fact
-  `dynamic`.
+  other in a circle or more than eight deep, or an initializer the call may have reached sits in an
+  extension whose type cannot be resolved (written through a `typealias` that cannot be followed, such
+  as one inside `#if` or an alias of an alias), a change to any property makes the fact `dynamic`.
 - A ternary path argument yields one fact per branch, up to eight; a branch that cannot be read is
   emitted as `dynamic` next to the others. If no branch can be read, the whole expression is one
   `dynamic` fact. A branch that passes a parameter of the enclosing function through is not emitted but
@@ -1643,7 +1643,8 @@ cycles and expressions exceeding the depth or path-length limits stay dynamic.
 Constructor wrappers select a declaration whose configured path argument actually matches the call.
 An implicit path enum case is resolved only when a complete, unambiguous initializer signature
 proves its String-backed enum type, including safe project type aliases. Missing or competing
-initializer surfaces, inherited/memberwise possibilities, and generic/local shadows stay dynamic.
+initializer surfaces, inherited/memberwise possibilities, initializers the call cannot reach
+(`private` ones called from outside the type), and generic/local shadows stay dynamic.
 
 
 Common libraries need no declaration. Each rule follows the library's source and was checked against
