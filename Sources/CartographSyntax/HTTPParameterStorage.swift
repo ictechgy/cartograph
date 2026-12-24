@@ -7,6 +7,9 @@ import SwiftSyntax
 struct HTTPParameterStorage: Hashable, Sendable {
     /// 본문이 이 매개변수에서 온 값을 대입한 속성들(`self.kind = kind`, `route = "/" + path`).
     var properties: Set<String> = []
+    /// 이 매개변수를 인자로 받은 호출의 결과를 대입한 속성들(`self.log = String(describing: kind)`,
+    /// `self.kind = Kind(rawValue: kind.rawValue)!`). 값이 거기 담겼을 수 있지만 경로를 담는 속성을 찾았다는 증명은 아니다.
+    var callResults: Set<String> = []
     /// 이 매개변수를 다른 이니셜라이저에 넘긴 자리들(`self.init(value: raw)`).
     var delegations: Set<HTTPInitializerDelegation> = []
     /// 값을 지역 변수에 옮겨 담았는지(`let copy = value`). 그 뒤의 흐름을 끝까지 따라갔다고 말하지 못한다.
@@ -32,8 +35,9 @@ struct HTTPInitializerDelegation: Hashable, Sendable {
 
 /// 이니셜라이저 본문의 대입과 위임에서 매개변수가 흘러가는 곳을 모은다.
 ///
-/// 값을 옮기는 식을 따라간다: 이름 그 자체, 그 멤버와 메서드(`kind.rawValue`), 그 값을 인자로 받은 호출
-/// (`Kind(rawValue: kind.rawValue)`), 괄호·`try`·`!`·`as`, `??`·`+`·삼항 식의 가지, 문자열 보간. 조건에만 쓰인 매개변수(`self.timeout = kind == .items ? 3 : 5`)는
+/// 값을 옮기는 식을 따라간다: 이름 그 자체, 그 멤버와 메서드(`kind.rawValue`), 괄호·`try`·`!`·`as`,
+/// `??`·`+`·삼항 식의 가지, 문자열 보간. 그 값을 인자로 받은 호출과 첨자(`Kind(rawValue: kind.rawValue)`,
+/// `routes[kind]`)의 결과는 값이 왔을 수 있는 곳으로만 따로 적는다. 무엇을 돌려주는지 모르기 때문이다. 조건에만 쓰인 매개변수(`self.timeout = kind == .items ? 3 : 5`)는
 /// 그 속성에 담긴 것이 아니다.
 ///
 /// 지역 변수는 속성이 아니다. `let copy: Kind; copy = value` 의 `copy` 를 속성으로 읽으면 담는 곳을 증명한 것처럼
@@ -43,10 +47,21 @@ struct HTTPInitializerDelegation: Hashable, Sendable {
 /// 그 본문에서 끝나고, `guard let` 이 묶은 이름만 뒤의 문장에 남는다. 블록이 끝나면 거기서 선언한 이름과 그 이름이
 /// 옮겨 받은 값도 함께 끝난다. 같은 이름을 다시 선언한 다른 블록의 `tmp` 는 앞 블록의 `tmp` 가 아니다.
 final class HTTPParameterStorageCollector: SyntaxVisitor {
+    /// 값이 매개변수에서 온 길. 뒤의 것이 더 확실하다.
+    private enum Flow: Comparable {
+        /// 매개변수를 인자로 받은 호출이 돌려준 값이다.
+        case throughCall
+        /// 매개변수의 값 그대로거나 그 멤버다.
+        case direct
+    }
+
+    /// 값을 준 매개변수의 위치 → 온 길.
+    private typealias Sources = [Int: Flow]
+
     private let names: [String]
     private var storage: [HTTPParameterStorage]
     /// 지금 자리를 감싸는 스코프마다 거기서 선언한 지역 이름 → 그 지역 변수가 값을 옮겨 받은 매개변수들. 안쪽이 뒤다.
-    private var scopes: [[String: Set<Int>]] = [[:]]
+    private var scopes: [[String: Sources]] = [[:]]
 
     /// 매개변수마다 하나. 본문이 없으면 모두 비어 있다.
     static func read(names: [String], body: CodeBlockSyntax?) -> [HTTPParameterStorage] {
@@ -145,9 +160,9 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
     }
 
     /// 이름을 지금 스코프의 지역 변수로 선언한다. 매개변수에서 온 값을 받았으면 그 이름으로 계속 따라간다.
-    private func declareLocal(_ name: String, holding sources: Set<Int> = []) {
+    private func declareLocal(_ name: String, holding sources: Sources = [:]) {
         scopes[scopes.count - 1][SyntaxIdentifiers.unescaped(name)] = sources
-        for index in sources { storage[index].hasLocalCopy = true }
+        for index in sources.keys { storage[index].hasLocalCopy = true }
     }
 
     /// 그 이름을 선언한 가장 안쪽 스코프의 위치. 지역 변수가 아니면 nil 이다.
@@ -157,12 +172,12 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
     ///
     /// `let copy = value`, `if let copy = value`(같은 이름을 푸는 `if let value` 도), `case let .some(copy) = value`,
     /// `switch value { case let copy: }`, `for copy in value` 를 본다. `let (a, b) = …` 처럼 짝을 알 수 없으면 비어 있다.
-    private func sources(boundTo pattern: IdentifierPatternSyntax) -> Set<Int> {
+    private func sources(boundTo pattern: IdentifierPatternSyntax) -> Sources {
         var current = pattern.parent
         while let syntax = current {
             if let binding = syntax.as(PatternBindingSyntax.self) {
-                guard binding.pattern.id == pattern.id else { return [] }
-                return binding.initializer.map { sources(of: $0.value) } ?? []
+                guard binding.pattern.id == pattern.id else { return [:] }
+                return binding.initializer.map { sources(of: $0.value) } ?? [:]
             }
             if let condition = syntax.as(OptionalBindingConditionSyntax.self) {
                 guard let initializer = condition.initializer else {
@@ -176,22 +191,26 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
                 // case 와 switch 사이에 `#if` 가 낄 수 있다. case 를 가진 가장 가까운 switch 를 찾는다.
                 var owner = syntax.parent
                 while let node = owner, !node.is(SwitchExprSyntax.self) { owner = node.parent }
-                return owner?.as(SwitchExprSyntax.self).map { sources(of: $0.subject) } ?? []
+                return owner?.as(SwitchExprSyntax.self).map { sources(of: $0.subject) } ?? [:]
             }
             if syntax.is(CodeBlockItemSyntax.self) || syntax.is(ClosureExprSyntax.self) || syntax.is(CatchClauseSyntax.self) {
-                return []
+                return [:]
             }
             current = syntax.parent
         }
-        return []
+        return [:]
     }
 
-    private func sources(of value: ExprSyntax) -> Set<Int> { Set(names.indices.filter { derives(value, from: $0) }) }
+    private func sources(of value: ExprSyntax) -> Sources {
+        names.indices.reduce(into: Sources()) { result, index in result[index] = flow(of: value, from: index) }
+    }
 
     /// 그 이름이 지금 자리에서 값을 담고 있는 매개변수들. 지역 변수가 가리면 그 변수가 옮겨 받은 것만이다.
-    private func holders(of name: String) -> Set<Int> {
-        if let scope = scope(declaring: name) { return scopes[scope][name] ?? [] }
-        return Set(names.indices.filter { names[$0] == name })
+    private func holders(of name: String) -> Sources {
+        if let scope = scope(declaring: name) { return scopes[scope][name] ?? [:] }
+        return names.indices.reduce(into: Sources()) { result, index in
+            if names[index] == name { result[index] = .direct }
+        }
     }
 
     // 지역 타입과 지역 함수의 본문은 이 이니셜라이저의 `self` 와 매개변수가 아니다.
@@ -211,13 +230,17 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
             // `let copy: Kind` 뒤의 `copy = value` 다. 선언한 스코프의 변수가 값을 받는다.
             if let name = local(of: target), let scope = scope(declaring: name) {
                 let sources = sources(of: value)
-                scopes[scope][name, default: []].formUnion(sources)
-                for index in sources { storage[index].hasLocalCopy = true }
+                scopes[scope][name, default: [:]].merge(sources) { max($0, $1) }
+                for index in sources.keys { storage[index].hasLocalCopy = true }
                 continue
             }
             guard let property = property(of: target) else { continue }
-            for index in names.indices where derives(value, from: index) {
-                storage[index].properties.insert(property)
+            for (index, flow) in sources(of: value) {
+                if flow == .direct {
+                    storage[index].properties.insert(property)
+                } else {
+                    storage[index].callResults.insert(property)
+                }
             }
         }
         return .visitChildren
@@ -232,7 +255,7 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
         }
         let labels = HTTPSyntax.labels(node.arguments)
         for (offset, argument) in node.arguments.enumerated() {
-            for index in names.indices where derives(argument.expression, from: index) {
+            for index in names.indices where flow(of: argument.expression, from: index) != nil {
                 storage[index].delegations.insert(HTTPInitializerDelegation(
                     isSuper: isSuper, labels: labels, trailingClosures: HTTPSyntax.trailingClosureCount(node),
                     argument: offset
@@ -266,38 +289,47 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
         return names.contains(name) || scope(declaring: name) != nil ? nil : name
     }
 
-    /// 식의 값이 그 매개변수에서 왔는지. 그 값을 옮겨 담은 지역 변수에서 온 것도 같다.
-    private func derives(_ expression: ExprSyntax, from index: Int) -> Bool {
+    /// 식의 값이 그 매개변수에서 온 길. 오지 않았으면 nil 이다. 그 값을 옮겨 담은 지역 변수에서 온 것도 같다.
+    private func flow(of expression: ExprSyntax, from index: Int) -> Flow? {
         let value = HTTPSyntax.uncast(expression)
         if let reference = value.as(DeclReferenceExprSyntax.self) {
-            return holders(of: SyntaxIdentifiers.unescaped(reference.baseName.text)).contains(index)
+            return holders(of: SyntaxIdentifiers.unescaped(reference.baseName.text))[index]
         }
         if let member = value.as(MemberAccessExprSyntax.self) {
-            return member.base.map { derives($0, from: index) } ?? false
+            return member.base.flatMap { flow(of: $0, from: index) }
         }
         if let call = value.as(FunctionCallExprSyntax.self) {
             // `path.lowercased()` 는 그 값에서 왔다. `Kind(rawValue: value.rawValue)`·`Optional(value)` 처럼 인자로
-            // 받은 값을 무엇으로 돌려주는지는 모르지만, 무관한 값이라고 말하지도 못한다. 그 값에서 왔다고 본다.
+            // 받은 값을 무엇으로 돌려주는지는 모르지만, 무관한 값이라고 말하지도 못한다.
             let receiver = call.calledExpression.as(MemberAccessExprSyntax.self)?.base
-            return receiver.map { derives($0, from: index) } == true
-                || call.arguments.contains { derives($0.expression, from: index) }
+            return receiver.flatMap { flow(of: $0, from: index) } ?? flow(throughArguments: call.arguments, from: index)
         }
-        if let element = value.as(SubscriptCallExprSyntax.self) { return derives(element.calledExpression, from: index) }
+        if let element = value.as(SubscriptCallExprSyntax.self) {
+            return flow(of: element.calledExpression, from: index) ?? flow(throughArguments: element.arguments, from: index)
+        }
         if let ternary = value.as(TernaryExprSyntax.self) {
-            return derives(ternary.thenExpression, from: index) || derives(ternary.elseExpression, from: index)
+            return flow(ofAny: [ternary.thenExpression, ternary.elseExpression], from: index)
         }
         if let infix = value.as(InfixOperatorExprSyntax.self),
            let operation = infix.operator.as(BinaryOperatorExprSyntax.self)?.operator.text, operation == "??" || operation == "+" {
-            return derives(infix.leftOperand, from: index) || derives(infix.rightOperand, from: index)
+            return flow(ofAny: [infix.leftOperand, infix.rightOperand], from: index)
         }
         if let literal = value.as(StringLiteralExprSyntax.self) {
-            return literal.segments.contains { segment in
-                segment.as(ExpressionSegmentSyntax.self)?.expressions.contains { derives($0.expression, from: index) } == true
-            }
+            let interpolated = literal.segments.flatMap { $0.as(ExpressionSegmentSyntax.self)?.expressions.map(\.expression) ?? [] }
+            return flow(ofAny: interpolated, from: index)
         }
         if let array = value.as(ArrayExprSyntax.self) {
-            return array.elements.contains { derives($0.expression, from: index) }
+            return flow(ofAny: array.elements.map(\.expression), from: index)
         }
-        return false
+        return nil
+    }
+
+    /// 여러 식 가운데 가장 확실한 길.
+    private func flow(ofAny expressions: [ExprSyntax], from index: Int) -> Flow? {
+        expressions.compactMap { flow(of: $0, from: index) }.max()
+    }
+
+    private func flow(throughArguments arguments: LabeledExprListSyntax, from index: Int) -> Flow? {
+        arguments.contains { flow(of: $0.expression, from: index) != nil } ? .throughCall : nil
     }
 }

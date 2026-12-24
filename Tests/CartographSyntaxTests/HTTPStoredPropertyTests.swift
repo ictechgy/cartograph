@@ -188,7 +188,15 @@ struct HTTPStoredPropertyTests {
         "init(_ raw: Kind) { self.init(value: raw) }\ninit(value: Kind) {\n"
             + "guard let value = Kind(rawValue: value.rawValue) else { self.kind = .items; return }\nself.kind = value\n}",
         "init(_ raw: Kind) { self.init(value: raw) }\n"
-            + "init(value: Kind) { guard let value = Optional(value) else { return }; self.kind = value }",
+            + "init(value: Kind) { guard let value = Optional(value) else { self.kind = .items; return }; self.kind = value }",
+        // 본문이 상수만 대입해 경로 속성을 증명하지 못한다. 값을 인자로 받은 호출의 결과를 담은 `log` 가 있어도
+        // 매개변수 이름과 넘긴 레이블을 버리지 않는다.
+        "init(_ kind: Kind) {\nswitch kind {\ncase .items: self.kind = .items\ncase .users: self.kind = .users\n}\n"
+            + "self.log = String(describing: kind)\n}",
+        "init(_ kind: Kind) { self.init(value: kind) }\ninit(value: Kind) {\nswitch value {\n"
+            + "case .items: self.kind = .items\ncase .users: self.kind = .users\n}\nself.log = String(describing: value)\n}",
+        "static let routes: [Kind: Kind] = [.items: .items, .users: .users]\n"
+            + "init(_ kind: Kind) { self.kind = Self.routes[kind]!; self.log = String(describing: kind) }",
         "init(_ raw: Kind) { self.init(value: raw) }\n"
             + "init(value: Kind) { if let value = Kind(rawValue: value.rawValue) { self.kind = value } else { self.kind = .items } }",
         "init(_ raw: Kind) { self.init(value: raw) }\n"
@@ -215,6 +223,7 @@ struct HTTPStoredPropertyTests {
                     var kind: Kind
                     var previous = Kind.items
                     var retries = 0
+                    var log = ""
                     \(members)
                 }
 
@@ -318,7 +327,7 @@ struct HTTPStoredPropertyTests {
         #expect(proven("shadowing") == [["kind"]])
     }
 
-    @Test("매개변수를 인자로 받은 호출의 값은 그 매개변수에서 온 것이고, 무관한 값은 같은 이름으로 묶어도 아니다")
+    @Test("매개변수를 인자로 받은 호출의 결과를 담은 속성은 짐작이고, 무관한 값은 같은 이름으로 묶어도 아니다")
     func callArgumentsCarryTheParameter() {
         let surface = HTTPRouteCallScanner.declarations(source: """
             struct Endpoint {
@@ -326,7 +335,7 @@ struct HTTPStoredPropertyTests {
                 var route: Kind
                 var backup: Kind
                 init(rebound value: Kind) { let value = Kind(rawValue: value.rawValue)!; kind = value; backup = .items }
-                init(wrapped value: Kind) { guard let value = Optional(value) else { return }; kind = value }
+                init(wrapped value: Kind) { guard let value = Optional(value) else { kind = .items; return }; kind = value }
                 init(direct value: Kind) { kind = make(value); backup = make(Kind.items) }
                 init(labelled value: Kind) { kind = Kind.make(from: value, fallback: .items) }
                 init(constant value: Kind) { let value = Kind.items; backup = value; kind = .users }
@@ -337,17 +346,95 @@ struct HTTPStoredPropertyTests {
             language: "swift", kind: .constructor, owner: "Endpoint", name: "init", methodArg: nil,
             pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root
         )
-        let proven = { (label: String) in
+        let stored = { (label: String) in
             surface.candidates(of: wrapper).viable([label], trailingClosures: 0)
-                .map { surface.storedProperties(of: $0, at: 0).proven }
+                .map { surface.storedProperties(of: $0, at: 0) }
         }
+        // 호출이 무엇을 돌려주는지 모르므로 증명은 아니다. 값이 담겼을 수 있는 `kind` 와 매개변수 이름을 함께 남긴다.
         for label in ["rebound", "wrapped", "direct", "labelled"] {
-            #expect(proven(label) == [["kind"]], "\(label)")
+            #expect(stored(label).map(\.proven) == [[]], "\(label)")
+            #expect(stored(label).map(\.guessed) == [["kind", "value"]], "\(label)")
         }
         // 매개변수와 무관한 값을 같은 이름으로 묶으면 그 이름은 매개변수를 가린다. `backup` 은 경로를 담지 않는다.
         for label in ["constant", "remade"] {
-            #expect(proven(label) == [[]], "\(label)")
+            #expect(stored(label).map(\.proven) == [[]], "\(label)")
+            #expect(stored(label).map(\.guessed) == [["value"]], "\(label)")
         }
+    }
+
+    @Test("호출의 인자로 넘긴 값이 담긴 속성을 찾아도 경로를 담는 속성을 다 찾았다고 보지 않는다")
+    func callResultsDoNotProveWhereThePathIsStored() {
+        let surface = HTTPRouteCallScanner.declarations(source: """
+            struct Endpoint {
+                var kind: Kind
+                var log = ""
+                static let routes: [Kind: Kind] = [.items: .items, .users: .users]
+                init(logged kind: Kind) {
+                    switch kind {
+                    case .items: self.kind = .items
+                    case .users: self.kind = .users
+                    }
+                    self.log = String(describing: kind)
+                }
+                init(looked kind: Kind) { self.kind = Self.routes[kind]! }
+                init(both kind: Kind) { self.kind = kind; self.log = String(describing: kind) }
+                init(member kind: Kind) { self.kind = kind; self.log = kind.rawValue.uppercased() }
+            }
+            """)
+        let wrapper = HTTPWrapperDeclaration(
+            language: "swift", kind: .constructor, owner: "Endpoint", name: "init", methodArg: nil,
+            pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root
+        )
+        let stored = { (label: String) in
+            surface.candidates(of: wrapper).viable([label], trailingClosures: 0)
+                .map { surface.storedProperties(of: $0, at: 0) }
+        }
+        // `log` 가 값을 받았을 수 있다는 것만으로 매개변수 이름 `kind` 를 버리지 않는다.
+        #expect(stored("logged").map(\.proven) == [[]])
+        #expect(stored("logged").map(\.guessed) == [["kind", "log"]])
+        // 첨자의 인자도 호출의 인자와 같다.
+        #expect(stored("looked").map(\.proven) == [[]])
+        #expect(stored("looked").map(\.guessed) == [["kind"]])
+        // 직접 대입은 증명이고, 호출의 결과는 그 옆의 짐작이다.
+        #expect(stored("both").map(\.proven) == [["kind"]])
+        #expect(stored("both").map(\.guessed) == [["kind", "log"]])
+        // 값의 멤버와 메서드는 그 값 그대로다.
+        #expect(stored("member").map(\.proven) == [["kind", "log"]])
+        #expect(stored("member").map(\.guessed) == [[]])
+    }
+
+    @Test(
+        "상속 절의 경로는 선언한 자리에서 푼다. 끝이 같은 무관한 타입의 이니셜라이저로 좁히지 않는다",
+        arguments: ["class Network: Actual {}", "typealias Network = Actual"]
+    )
+    func inheritancePathIsResolvedFromItsDeclaration(network: String) {
+        // `Network.Provider` 는 `Actual.Provider` 다. `Zeta.Network.Provider` 는 이름의 끝만 같다.
+        let types = """
+            enum Zeta {
+                enum Network {
+                    class Provider {
+                        var backup: String
+                        init(_ input: String) { backup = input }
+                    }
+                }
+            }
+            class Actual {
+                class Provider {
+                    var route: String
+                    init(_ input: String) { route = input }
+                }
+            }
+            \(network)
+            final class Endpoint: Network.Provider {}
+            """
+        let construction = "let e = Endpoint(\"https://api.example.com/items\")"
+        let changed = Self.scan("", construction + "\ne.route = \"https://accounts.example.org/users\"", types: types)
+        #expect(Self.routes(changed) == ["GET ?"])
+        #expect(changed.calls.first?.fact.authority == nil)
+        #expect(Self.mutatedNames(changed) == [["route"]])
+        let kept = Self.scan("", construction + "\nprint(e.route)", types: types)
+        #expect(Self.routes(kept) == ["GET /items"])
+        #expect(kept.calls.first?.fact.authority == "api.example.com")
     }
 
     @Test("블록이 끝나면 거기서 선언한 지역 변수가 옮겨 받은 값도 끝난다")

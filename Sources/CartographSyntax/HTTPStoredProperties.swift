@@ -2,7 +2,8 @@
 struct HTTPStoredProperties {
     /// 이니셜라이저 본문의 대입이 증명한 속성들.
     var proven: Set<String> = []
-    /// 본문이 담는 곳을 증명하지 못해 이름으로 짐작한 속성들. 매개변수의 이름과 위임에 쓴 레이블이다.
+    /// 본문이 담는 곳을 증명하지 못해 짐작한 속성들. 매개변수의 이름과 위임에 쓴 레이블, 그리고 그 값을 인자로
+    /// 받은 호출의 결과를 담은 속성이다.
     var guessed: Set<String> = []
     /// 위임을 끝까지 따라갔는지. 서로를 부르는 이니셜라이저나 한도를 넘은 사슬이면 어느 속성인지 모른다.
     var isComplete = true
@@ -30,7 +31,8 @@ extension HTTPDeclarationSurface {
     /// 증명한 속성과 이름으로 짐작한 속성을 따로 둔다. 대상이 소스에 없거나(멤버와이즈, 표면 밖 상위 클래스) 대상의
     /// 본문이 담는 곳을 증명하지 못하면(`let copy = value; self.kind = copy`) 넘긴 레이블과 이 매개변수의 이름이
     /// 같은 이름의 속성을 가리킨다고 짐작한다. 대상의 짐작(`value`)만 받고 제 이름(`kind`)을 버리면, 이름이 같은
-    /// 속성을 바꿔도 이전 경로를 확정한다. 아무 데도 담지 않는 매개변수도 그 이름의 속성으로 짐작한다.
+    /// 속성을 바꿔도 이전 경로를 확정한다. 아무 데도 담지 않는 매개변수도 그 이름의 속성으로 짐작한다. 값을 인자로
+    /// 받은 호출의 결과를 담은 속성(`self.kind = Kind(rawValue: value.rawValue)!`)도 짐작이다.
     func storedProperties(of viable: HTTPViableSignature, at parameter: Int) -> HTTPStoredProperties {
         storedProperties(of: viable.candidate, at: parameter, through: [])
     }
@@ -40,9 +42,10 @@ extension HTTPDeclarationSurface {
     ) -> HTTPStoredProperties {
         let signature = candidate.signature
         let storage = signature.storage[parameter]
-        var result = HTTPStoredProperties(proven: storage.properties)
-        // 지역 변수에 옮겨 담은 값은 끝까지 따라갔다고 말하지 못한다. 증명한 속성이 있어도 이름을 버리지 않는다.
-        if storage.hasLocalCopy { result.guessed.insert(signature.names[parameter]) }
+        var result = HTTPStoredProperties(proven: storage.properties, guessed: storage.callResults)
+        // 지역 변수에 옮겨 담았거나 호출에 인자로 넘긴 값은 끝까지 따라갔다고 말하지 못한다. `self.log =
+        // String(describing: kind)` 는 경로가 `log` 에 담긴다는 증명이 아니다. 속성을 찾았어도 이름을 버리지 않는다.
+        if storage.hasLocalCopy || !storage.callResults.isEmpty { result.guessed.insert(signature.names[parameter]) }
         let visited = visited + [candidate]
         for delegation in storage.delegations {
             let names = Set([delegation.label, signature.names[parameter]].compactMap(\.self))
