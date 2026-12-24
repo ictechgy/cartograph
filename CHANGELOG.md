@@ -22,9 +22,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tracked, or when the CLI source no longer contains the declared `serve` and `--project` (a source-text
   tripwire in `Scripts/verify-plugin-manifest.py`). The execution guarantee is the MCP harness, which
   starts its first server from the declaration, so CI and the release gate run it with the real binary.
+- `routes` limitations about calls end with the places to look at: `sites` lists the project-relative path,
+  line and enclosing declaration, and `arguments` the labels involved, at most 64 entries and 8 KiB each with
+  the omitted count. The messages said how many calls were affected but not which ones. No URL or expression
+  text is included. The leading sentence and prefix of each message are unchanged.
+- `routes` reads a ternary passed as a wrapper's path argument (`flag ? .items : .users`) branch by branch, up
+  to eight, and emits one fact each. A branch it cannot read is emitted as `dynamic` next to the others, so
+  one call site can now carry several facts.
+- `routes` reports what a wrapper declaration does not cover. `http-wrapper-unresolved:` now also counts
+  constructor calls of a declared owner that have no declared path argument, which used to disappear without
+  a trace, and `pathSuffix` arguments that no scanned signature has, which usually means a misspelled label.
+  `http-wrapper-arguments-unmodelled:` lists undeclared `String` and `[String]` arguments that leave the path
+  as it is; isthmus does not treat that prefix as a gap.
 
 ### Changed
 
+- **Upgrade note:** `routes` emits more wrapper calls as `dynamic`. A call that passes a path segment the
+  declaration does not mention (`suffix:`, `subpath:`, `pathComponents:`), or that changes such a property
+  after construction (`endpoint.suffixes = […]`), was emitted with only its leading path as if it were
+  complete, and isthmus could report a call to a route the server does not have. These facts keep the leading
+  path as `channelPrefix` and are counted under `http-wrapper-unresolved:`, so some isthmus findings may move
+  to their `-unverified` form. Declare the arguments with `pathSuffix` in an `http-wrappers` v2 file to get
+  static paths back. Other undeclared arguments (`headers:`, `timeout:`, `body:`) do not change the path.
+- **Upgrade note:** `routes --index-store` exits with 2 when the store has no declarations of the project, like
+  the other commands, instead of succeeding without a single USR. `--allow-empty-index` keeps the old
+  behavior, and an automatically found empty store still only adds a limitation.
 - **Upgrade note:** layer `path` matching now uses only the project-relative path for files inside the
   project. Previously the absolute path was also a candidate for every pattern, so a directory name
   above the project root (a checkout under `~/NetworkApps/` with `*Network*`) placed every node in that
@@ -36,6 +58,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `routes` picks the wrapper declaration that fits the call when overloads are declared separately. The first
+  one that matched `pathArg` was used, so a `suffix:` call was read with the declaration without a suffix, and
+  the result depended on the order in the file. The declaration with the most `pathSuffix` arguments present
+  in the call now wins, then the one with the fewest absent, then the earlier one. When several declarations
+  share a name, limitations add their position (`Endpoint.init (wrappers[2])`).
+- `routes` resolves a `pathSuffix` argument the call omits instead of always emitting `dynamic`: an overload
+  without that parameter and a `nil` or `[]` default add nothing, and a non-empty literal default is appended.
+  It stays `dynamic` when the signature is unknown, matching overloads disagree, or the default is `""` or not
+  a literal, and an explicit `nil` stays `dynamic` too.
+- `routes` attaches USRs in projects where several modules compile the same files (a production and a
+  development target, for example). Every declaration then has one USR per module on the same line, the tie was
+  rejected, and no fact had a USR. The first USR in sorted order is used when name, kind, line and column all
+  match, and `route-usrs-multi-module:` names the modules. `bridges` still rejects such ties, because the USR
+  it picks becomes retention evidence for `dead`.
+- `missing-route-usrs:` says why: no index store, a store without this project's declarations, several matching
+  declarations, or none.
+- The READMEs link to isthmus by URL. `../isthmus/…` only worked with both repositories checked out side by
+  side and was dead in the release archive. They also document the `http-wrappers` v2 fields with an overload
+  example, and `routes --help` mentions v2. The release workflow check rejects relative links that leave the
+  repository.
 - `fix` no longer deletes an import a file started using after the last build. Import positions come from
   the current source and usage evidence from the index, so in a file edited since its index unit was
   written a needed import looked unused and `fix --apply` could remove it. Such files now report no

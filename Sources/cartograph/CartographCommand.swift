@@ -656,7 +656,7 @@ struct RoutesCommand: ParsableCommand {
         commandName: "routes",
         abstract: "Export the HTTP requests Swift code makes, for isthmus to join against server routes.",
         discussion: """
-            Reads calls to the HTTP wrappers you declare in an http-wrappers v1 file (--wrappers) and, \
+            Reads calls to the HTTP wrappers you declare in an http-wrappers v1 or v2 file (--wrappers) and, \
             without any declaration, requests made through common libraries whose verb and path are \
             statically provable: URLRequest / URLSession, URLComponents, Alamofire Session requests and \
             routers (URLRequestConvertible), and Moya targets (TargetType, one fact per enum case, attributed \
@@ -665,11 +665,13 @@ struct RoutesCommand: ParsableCommand {
             a whole-segment interpolation becomes {}, a query tail is stripped, same-file constants and enum \
             raw values are substituted, and userinfo, query, fragment and high-entropy segments never reach \
             the output. The output is the bridge-facts exchange format with `target: "http"` and \
-            `roles: ["client"]`, one `route-call` fact per call site or router case.
+            `roles: ["client"]`, one `route-call` fact per call site or router case, and one per branch when a \
+            wrapper's path argument is a ternary.
 
             Test sources (Tests/, *Tests directories and *Tests.swift files) are skipped unless you pass \
             --include-tests, which marks their facts `testSource`. The index is optional: without one the \
-            facts carry qualified names only and `missing-route-usrs` says so.
+            facts carry qualified names only and `missing-route-usrs` says so. An --index-store without this \
+            project's declarations fails unless you pass --allow-empty-index.
 
             This command states facts, not verdicts. A path that cannot be resolved is kept and marked \
             `dynamic`; a request that cannot be read at all is counted under `limitations`.
@@ -681,7 +683,7 @@ struct RoutesCommand: ParsableCommand {
     @Option(name: .customLong("format"), help: "json (the exchange format) or text (one line per call).")
     var format: BridgesFormat = .json
 
-    @Option(name: .customLong("wrappers"), help: "http-wrappers v1 file declaring your HTTP wrapper constructors and functions.")
+    @Option(name: .customLong("wrappers"), help: "http-wrappers v1 or v2 file declaring your HTTP wrapper constructors and functions.")
     var wrappersPath: String?
 
     @Flag(name: .customLong("include-tests"), help: "Also read test sources and mark their facts testSource.")

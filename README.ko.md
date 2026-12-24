@@ -768,7 +768,7 @@ cartograph impact 's:3App6ClientC5fetchyyF' --format language-traversal --direct
 cartograph impact --format language-traversal --roots-from routes.json   # 파일(또는 - 로 표준 입력)에서 root 읽기
 ```
 
-이 형식은 `isthmus trace`가 읽는 [`language-traversal` v1](../isthmus/docs/LANGUAGE-TRAVERSAL.md)
+이 형식은 `isthmus trace`가 읽는 [`language-traversal` v1](https://github.com/ictechgy/isthmus/blob/main/docs/LANGUAGE-TRAVERSAL.md)
 문서 하나를 냅니다. 선언 인자 전부가 입력 순서대로 root입니다. root id와 도달 정점의
 `symbol.usr`는 인덱스 USR과 바이트까지 같으므로 `routes`·`bridges` 사실의 `symbol.usr`를 그대로
 넘기세요. 도달 정점마다 거기에 닿는 **모든** root를 싣습니다(`roots`, 오름차순, 64개 초과 시
@@ -1236,7 +1236,7 @@ Flutter 메서드 채널 핸들러나 React Native 모듈은 Dart나 JavaScript�
 `FlutterMethodChannel(name:)`의 채널 이름, 핸들러 안의 `case "takePhoto":`, 클래스의
 `@objc(CalendarManager)`, `.m` 파일의 `RCT_EXPORT_METHOD(addEvent:)`. `bridges`는 그
 리터럴을 SwiftSyntax(와 Objective-C Flutter 핸들러·React Native export 매크로용 스캐너)로
-소스에서 읽고, 감싸는 선언의 USR을 인덱스에서 붙여, [isthmus](../isthmus)가 다른 플랫폼의
+소스에서 읽고, 감싸는 선언의 USR을 인덱스에서 붙여, [isthmus](https://github.com/ictechgy/isthmus)가 다른 플랫폼의
 사실과 조인하는 `bridge-facts` 교환 형식으로 씁니다.
 
 출력의 `project`는 루트의 POSIX `realpath`입니다. 심볼릭 링크를 해결해 `/tmp`와
@@ -1377,7 +1377,7 @@ cartograph schema --format text          # 사실마다 한 줄, 훑어보기용
 `sqlite3_prepare_v2(db, "DELETE FROM sessions …")`를 실행하는 Swift 파일은 컴파일러 인덱스가
 모르는 테이블을 참조합니다 — 그 이름은 문자열 리터럴 안에만 존재합니다. `schema`는 소스에서 그
 리터럴을 읽어 `target: "persistence"`인 `relation-use` 사실로 같은 `bridge-facts` 교환 형식에
-담습니다. 그러면 [isthmus](../isthmus)가 schemagraph가 라이브 카탈로그에서 낸 `relation-decl`
+담습니다. 그러면 [isthmus](https://github.com/ictechgy/isthmus)가 schemagraph가 라이브 카탈로그에서 낸 `relation-decl`
 사실과 조인해, 삭제된 테이블을 참조하는 코드나 아무 코드도 건드리지 않는 테이블이 추측이 아니라
 check 발견이 됩니다.
 
@@ -1413,9 +1413,10 @@ cartograph routes --wrappers http-wrappers.json --include-tests --format text
 
 앱은 리터럴 URL로 `URLSession`을 부르는 일이 드뭅니다. 자체 엔드포인트 타입이나
 `send(path:method:)` 같은 도우미를 거치고, 어느 인자가 경로인지는 소스가 말해 주지 않습니다.
-그런 래퍼를 `http-wrappers` v1 파일(스키마는 isthmus 소유, `../isthmus/docs/HTTP-WRAPPERS.md`)에
-선언하면 `routes`가 호출 지점마다 `route-call` 사실을 `target: "http"`·`roles: ["client"]`인
-`bridge-facts` 교환 형식으로 냅니다. [isthmus](../isthmus)가 이것을 (동사, 경로 템플릿)으로 서버
+그런 래퍼를 `http-wrappers` v1 또는 v2 파일(스키마는 isthmus 소유,
+[`HTTP-WRAPPERS.md`](https://github.com/ictechgy/isthmus/blob/main/docs/HTTP-WRAPPERS.md))에
+선언하면 `routes`가 호출 지점마다(경로 인자가 삼항식이면 가지마다) `route-call` 사실을
+`target: "http"`·`roles: ["client"]`인 `bridge-facts` 교환 형식으로 냅니다. [isthmus](https://github.com/ictechgy/isthmus)가 이것을 (동사, 경로 템플릿)으로 서버
 라우트 선언·OpenAPI operation과 조인합니다.
 
 ```json
@@ -1426,8 +1427,12 @@ cartograph routes --wrappers http-wrappers.json --include-tests --format text
 ]}
 ```
 
+`owner`는 타입(최상위 함수면 모듈)이고 `name`은 `init` 또는 함수 이름입니다. `pathArg`와
+`methodArg`는 `label`, 0부터 세는 `index`, 또는 둘 다로 인자를 가리킵니다. `methodArg`와
+`defaultMethod` 중 하나 이상을 선언하고, `methodEnum`은 enum case를 동사로 바꿉니다. `pathAnchor`는
+경로가 호스트 바로 뒤에서 시작하면 `root`, base URL 뒤에 붙으면 `base`입니다. `service`는 선택입니다.
 
-`http-wrappers` v2는 명시적인 `pathSuffix` 목록도 지원합니다.
+`http-wrappers` v2는 기본 경로 뒤에 세그먼트를 붙이는 인자를 위한 명시적인 `pathSuffix` 목록도 지원합니다.
 
 ```json
 {"format":"http-wrappers","version":2,"wrappers":[
@@ -1438,14 +1443,62 @@ cartograph routes --wrappers http-wrappers.json --include-tests --format text
 ```
 
 각 항목은 디코딩된 단일 경로 세그먼트를 나타냅니다. 리터럴 `/`는 한 세그먼트 안의 `%2F`로
-인코딩하므로 여러 세그먼트는 여러 항목으로 선언하세요. 미상 scalar는 `{}`로 남기며,
-array 확장은 길이를 아는 리터럴·상수 배열만 지원합니다. 미상 길이는 dynamic입니다.
+인코딩하므로 여러 세그먼트는 여러 항목으로 선언하세요. `scalar` 인자는 정확히 한 세그먼트이고 미상
+값은 `{}`로 남깁니다. `array` 인자는 원소마다 한 세그먼트라 길이를 아는 리터럴·상수 배열만
+펼칩니다. 미상 길이는 dynamic입니다.
 파일은 1 MiB, 선언은 suffix 32항목, 확장은 64세그먼트로 제한합니다.
 미상 main 경로는 dynamic으로 유지하며 suffix를 확정하지 못한 발생은 한계로 셉니다.
 v2를 아직 지원하지 않는 자매 생산자에는 별도의 v1 설정을 사용하세요.
 생성자 레이블·타입 추론 수정은 v1과 v2 모두에 적용하며, 이 버전에서 suffix 없는 v2는
 v1과 같은 동작을 합니다. wrapper의 `service`로 선언한 HTTP 서비스를 구분할 수 있습니다.
 
+오버로드마다 경로 인자가 다르면 하나씩 선언하세요.
+
+```json
+{"format":"http-wrappers","version":2,"wrappers":[
+  {"language":"swift","kind":"constructor","owner":"Endpoint","name":"init",
+   "methodArg":{"label":"method"},"pathArg":{"label":"pathKind"},
+   "methodEnum":{"get":"GET","post":"POST"},"pathAnchor":"root"},
+  {"language":"swift","kind":"constructor","owner":"Endpoint","name":"init",
+   "methodArg":{"label":"method"},"pathArg":{"label":"pathKind"},
+   "methodEnum":{"get":"GET","post":"POST"},"pathAnchor":"root",
+   "pathSuffix":[{"argument":{"label":"suffix"},"shape":"scalar"}]},
+  {"language":"swift","kind":"constructor","owner":"Endpoint","name":"init",
+   "methodArg":{"label":"method"},"pathArg":{"label":"pathKind"},
+   "methodEnum":{"get":"GET","post":"POST"},"pathAnchor":"root",
+   "pathSuffix":[{"argument":{"label":"suffixes"},"shape":"array"}]}
+]}
+```
+
+`PathKind.items`가 `"/a/b"`이면 `Endpoint(pathKind: .items, method: .get)`은 `/a/b`이고, `suffix: id`를
+더하면 `/a/b/{}`, `suffixes: [id, "x"]`를 더하면 `/a/b/{}/x`입니다. 호출과 맞는 선언이 여럿이면
+호출에 있는 `pathSuffix` 인자가 가장 많은 선언, 그다음 없는 인자가 가장 적은 선언, 그다음 먼저 적은
+선언을 고릅니다. 그래서 여기서는 순서가 결과를 바꾸지 않습니다.
+
+호출이 생략한 `pathSuffix` 인자는 스캔한 시그니처로 정합니다. 맞는 오버로드가 모두 같은 답일 때만입니다.
+
+| 생략한 인자 | 경로 |
+|---|---|
+| 그 오버로드에 매개변수가 없거나 기본값이 `nil`·`[]` | 아무것도 붙지 않음 |
+| 기본값이 비어 있지 않은 문자열 리터럴이거나 그런 배열 | 기본값을 붙임 |
+| 기본값이 `""`이거나 리터럴이 아님, 또는 시그니처 미상(소스 밖 타입, memberwise나 상속했을 수 있는 이니셜라이저) | `dynamic` |
+
+명시한 `nil`은 `dynamic`으로 둡니다. 선언만으로 보증할 수 없는 경로도 확정하지 않습니다.
+
+- 선언이 언급하지 않은 인자는, 같은 래퍼의 다른 선언이 `pathSuffix`에 적었거나 이름이 경로 조각을
+  뜻하고(`path`·`subpath`·`suffix`·`segment`·`component`와 복수형. `keyPath`·`filePath` 따위는 제외)
+  타입이 다른 것이라고 알려져 있지 않으면 사실을 `dynamic`으로 내리고 기본 경로를 `channelPrefix`로
+  남깁니다. `http-wrapper-unresolved:`로 셉니다.
+- 선언에 없는 그 밖의 `String`·`[String]` 인자(`body:`, `token:`)는 경로를 바꾸지 않고
+  `http-wrapper-arguments-unmodelled:`에 적습니다. isthmus는 이것을 공백으로 보지 않습니다. 그중
+  세그먼트를 붙이는 인자가 있으면 선언하세요.
+- 생성한 뒤 지역 변수로 경로 속성을 바꾸면(`e.suffixes = […]`, `+=`, `.append`, 조건문 안도 포함)
+  사실은 `dynamic`입니다. 바뀐 값은 풀지 않습니다.
+- 경로 인자가 삼항식이면 가지마다 사실을 냅니다(최대 8개). 읽지 못한 가지도 `dynamic`으로 함께 냅니다.
+- 선언된 소유 타입의 생성자를 부르지만 선언한 경로 인자가 없는 호출은 사라지지 않고 셉니다.
+
+저장 프로퍼티, 클로저의 `$0.suffixes`, 별칭, 다른 함수를 거친 변경은 보지 못합니다. 생성 뒤에 동사
+속성을 다시 대입하는 것도 보지 못합니다.
 
 인자는 레이블을 먼저, 위치를 다음으로 묶습니다. 동사 인자를 생략하면 `defaultMethod`, enum
 case(암시적 멤버 `.get` 포함)는 `methodEnum`으로 바꾸고, 그 밖은 `methodDynamic`입니다. 동사와
@@ -1499,12 +1552,18 @@ Foundation의 `appendingPathComponent`·`appending(path:)`·`URLComponents.path`
 `route-call-coverage:`, URL을 바꾸는 Moya endpoint 매핑·Alamofire 요청 어댑터는
 `url-rewrite-interceptors:`, OpenAPI 생성 클라이언트 런타임을 import한 파일은
 `generated-client-unscanned:`, 매개변수를
-경로로 흘려보내는 함수는 `http-wrapper-undeclared:`, 선언과 맞는 심볼이나 호출이 없는 래퍼는
-`http-wrapper-unresolved:`, 알 수 없는 base 뒤의 상대 경로는 `ambiguous-base-join:`입니다.
+경로로 흘려보내는 함수는 `http-wrapper-undeclared:`, 선언과 맞는 심볼이나 호출이 없는 래퍼와 위에서
+설명한 래퍼 호출은 `http-wrapper-unresolved:`, 알 수 없는 base 뒤의 상대 경로는
+`ambiguous-base-join:`입니다. 호출에 대한 항목은 확인할 자리(`sites`: 프로젝트 상대 경로, 줄, 감싸는
+선언. 최대 64개)로 끝납니다.
 이 공백들은 숨긴 호출의 경로 상한을 증명할 수 없어 `limitationScopes`를 싣지 않습니다 — 계약대로
 스코프 없는 한계는 모든 선언에 적용됩니다.
 여기서는 인덱스가 선택입니다: 찾으면 USR을 붙이고, 없으면 qualifiedName만 싣고
-`missing-route-usrs:`로 알립니다. `bridges`가 거부하는 인자는 같은 이유로 거부합니다.
+`missing-route-usrs:`로 까닭을 알립니다. 인덱스 스토어 없음, 이 프로젝트의 선언이 없는 스토어, 맞는
+선언이 여럿, 맞는 선언 없음을 구분합니다. `--index-store`로 지정한 스토어에 프로젝트 선언이 하나도
+없으면 다른 명령처럼 종료 코드 2로 실패합니다(`--allow-empty-index`면 이어 갑니다). 여러 모듈이 같은
+파일을 컴파일하면 선언마다 모듈 수만큼 USR이 있습니다. 사실에는 사전순 첫 USR을 싣고
+`route-usrs-multi-module:`에 모듈 이름을 적습니다. `bridges`가 거부하는 인자는 같은 이유로 거부합니다.
 
 ### `skill` — 코딩 에이전트에게 이 도구 쓰는 법 설치하기
 

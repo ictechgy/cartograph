@@ -139,7 +139,8 @@ cartograph
 `conformance/` 의 파일과 `conformance/conformance.lock` 을 함께 갱신하고(새 suite 는 lock 에 새 항목), 새 `ruleId` 가
 생기면 `HTTPConformanceTests` 가 실행기 없음으로 실패합니다. 호출 측 스코프를 내지 않으므로
 `http-limitation-scope` 는 해시만 대조하고 실행을 미룹니다(`deferredSuites`). `route-decl`·`order` 를 내지 않으므로
-`http-dispatch` 도 같습니다. 호출 측 한계는 계약의 닫힌 접두사 목록에서만 고르세요 — 모르는 접두사는 소비자가 공백으로 읽지 않습니다.
+`http-dispatch` 도 같습니다. 호출 측 한계는 계약의 닫힌 접두사 목록에서만 고르세요 — 모르는 접두사는 소비자가 공백으로 읽지 않습니다. 판정을 바꾸면 안 되는
+정보성 문구(`http-wrapper-arguments-unmodelled:`, `route-usrs-multi-module:`)만 일부러 목록 밖 접두사를 씁니다.
 
 **라이브러리 규칙은 실측으로만 바꿉니다.** Foundation·Alamofire·Moya 의 인코딩·결합·기본 동사는
 `HTTPFoundationPath`·`HTTPLibraryMethod`·`HTTPTargetRouteRules`(Core)에 있고, 근거는 라이브러리 소스와
