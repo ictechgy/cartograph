@@ -1029,8 +1029,11 @@ final class BindingCollector: SyntaxVisitor {
     }
 
     /// `let x = Type(…)` 처럼 생성자 호출로 묶인 이름의 타입 이름. 모르면 nil.
-    func instanceTypeName(named name: String, in context: Context) -> String? {
-        guard case let .instance(typeName)?? = binding(named: name, in: context, membersOnly: false) else { return nil }
+    ///
+    /// `membersOnly` 면 지역 스코프를 건너뛰고 감싸는 타입의 멤버와 파일 최상위 값만 본다. `self.x` 와, 지역 선언이
+    /// 없음을 이미 확인한 이름에 쓴다.
+    func instanceTypeName(named name: String, in context: Context, membersOnly: Bool = false) -> String? {
+        guard case let .instance(typeName)?? = binding(named: name, in: context, membersOnly: membersOnly) else { return nil }
         return typeName
     }
 

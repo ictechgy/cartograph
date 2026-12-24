@@ -363,23 +363,37 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         !chain.isEmpty && surface.functions[chain.joined(separator: ".") + "\0" + name] != nil
     }
 
-    /// 수신자 식의 타입 이름. 파일 안에서 한 가지로만 표기됐거나 생성자로 묶였을 때만 안다.
+    /// 수신자 식(`client`·`self.client`)의 타입 이름. 그 자리에서 보이는 선언이 증명할 때만 안다.
+    ///
+    /// Swift 의 이름 조회 순서를 따른다: 가장 가까운 지역 선언(지역 변수·매개변수·클로저 인자·조건 바인딩),
+    /// 감싸는 타입의 프로퍼티, 모듈 값. 앞 단계가 이름을 묶었으면 그 타입을 모르더라도 뒤 단계로 넘어가지 않는다.
+    /// 파일의 다른 함수가 같은 이름에 붙인 타입 표기를 빌려 오면, `client: APIClient` 가 한 번 나온 파일의
+    /// `let client = LocalBus()` 나 `{ client in client.send(…) }` 가 모두 래퍼 호출이 된다.
     func receiverType(of base: ExprSyntax) -> String? {
         let name: String
+        var isBareName = false
         if let reference = base.as(DeclReferenceExprSyntax.self) {
             name = SyntaxIdentifiers.unescaped(reference.baseName.text)
+            switch functionNames.localType(of: name, at: reference) {
+            case let .local(type): return type?.last
+            case .member: break
+            case .notLocal: isBareName = true
+            }
         } else if let member = base.as(MemberAccessExprSyntax.self), let owner = member.base, HTTPSyntax.isSelfReference(owner) {
             name = SyntaxIdentifiers.unescaped(member.declName.baseName.text)
         } else {
             return nil
         }
-        if let types = locals.annotatedTypes[name], types.count == 1 { return types.first }
         let context = HTTPSyntax.context(of: base)
-        if let instance = bindings.instanceTypeName(named: name, in: context) {
+        if let instance = bindings.instanceTypeName(named: name, in: context, membersOnly: true) {
             return instance.split(separator: ".").last.map(String.init)
         }
         // 프로퍼티가 다른 파일(주 선언)에 표기되고 호출은 익스텐션에 있는 흔한 모양.
-        return surface.memberType(named: name, in: HTTPSyntax.surfaceTypes(of: base))
+        let types = HTTPSyntax.surfaceTypes(of: base)
+        if let type = surface.memberType(named: name, in: types) { return type }
+        // 감싸는 타입이 같은 이름의 프로퍼티를 선언했으면 `self` 없이 쓴 이름도 모듈 값이 아니다.
+        guard isBareName, !surface.declaresMember(named: name, in: types) else { return nil }
+        return locals.globalType(named: name)
     }
 
     /// 선언된 래퍼 호출 하나를 사실로 낸다.

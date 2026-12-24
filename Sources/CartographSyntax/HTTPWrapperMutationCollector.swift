@@ -300,6 +300,8 @@ private enum HTTPNameScope {
     }
 
     private static func type(of binding: PatternBindingSyntax) -> (name: [String]?, constructor: DeclReferenceExprSyntax?) {
+        // `let (a, b) = …` 는 이름 하나의 타입을 말하지 않는다.
+        guard binding.pattern.is(IdentifierPatternSyntax.self) else { return (nil, nil) }
         if let annotation = binding.typeAnnotation { return (HTTPSyntax.typeComponents(annotation.type), nil) }
         guard let call = binding.initializer.map({ HTTPSyntax.unwrapped($0.value) })?.as(FunctionCallExprSyntax.self),
               let name = HTTPSyntax.dottedName(call.calledExpression) else { return (nil, nil) }
@@ -491,6 +493,16 @@ private enum HTTPNameScope {
     }
 }
 
+/// 값 이름을 쓴 자리에서 그 이름이 무엇으로 보이는지.
+enum HTTPLocalType: Equatable {
+    /// 지역 선언이 없다. 감싸는 타입의 멤버이거나 모듈 값이다.
+    case notLocal
+    /// 같은 이름의 `self` 멤버를 풀어 묶었다(`guard let client = self.client`).
+    case member
+    /// 가장 가까운 지역 선언의 타입. 구문으로 증명하지 못했으면 nil 이다.
+    case local([String]?)
+}
+
 /// 한정 없이 부른 함수 이름을 매개변수·지역 변수·지역 함수가 가리는지 본다. 가린 호출은 멤버나 모듈 함수의 것이 아니다.
 struct HTTPFunctionNameScope {
     private struct Key: Hashable {
@@ -597,6 +609,33 @@ struct HTTPFunctionNameScope {
             current = parent
         }
         return later
+    }
+
+    /// 값 이름을 쓴 자리에서 가장 가까운 지역 선언이 알리는 타입.
+    ///
+    /// 파일의 다른 함수가 같은 이름에 붙인 타입 표기는 보지 않는다. 가장 가까운 선언이 타입을 말하지 않으면
+    /// (`let client = makeClient()`, 클로저 인자 `{ client in … }`) 더 바깥이나 다른 선언으로 넘어가지 않고 모른다고 한다.
+    /// 같은 이름을 풀어 다시 묶은 것(`if let client`, `guard let client = client`)만 바깥 선언을 따라간다.
+    mutating func localType(of name: String, at node: some SyntaxProtocol) -> HTTPLocalType {
+        var reference = HTTPNameScope.Reference(node)
+        for _ in 0..<Self.referenceLimit {
+            guard let declaration = nearestDeclaration(of: name, from: reference)?.declaration else { return .notLocal }
+            if let type = declaration.type {
+                guard let constructor = declaration.constructor else { return .local(type) }
+                // 초기식의 `Endpoint()` 가 같은 이름의 지역 함수나 변수면 타입을 만든 것이 아니다.
+                let callee = SyntaxIdentifiers.unescaped(constructor.baseName.text)
+                let isType = type.last?.first?.isUppercase == true
+                    && nearestDeclaration(of: callee, from: HTTPNameScope.Reference(constructor)) == nil
+                return .local(isType ? type : nil)
+            }
+            guard declaration.values.count == 1 else { return .local(nil) }
+            switch declaration.values[0] {
+            case let .outer(outer): reference = outer
+            case let .member(base): return HTTPSyntax.isSelfReference(base) ? .member : .local(nil)
+            case .other: return .local(nil)
+            }
+        }
+        return .local(nil)
     }
 
     /// 묶은 멤버의 수신자가 어느 타입인지. 지역 값이면 멤버를 읽은 자리에서 가장 가까운 선언이 알리는 타입만 믿는다.

@@ -166,6 +166,12 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         memberKinds[key, default: []].insert(kind)
     }
 
+    /// 타입 문맥의 어느 단계든 그 이름의 프로퍼티를 선언했는지. 타입 표기가 없어도 선언은 선언이다.
+    func declaresMember(named name: String, in enclosingTypes: [String]) -> Bool {
+        let types = enclosingTypes.flatMap { $0.split(separator: ".").map(String.init) }
+        return types.indices.contains { memberKinds[(types.prefix($0 + 1) + [name]).joined(separator: ".")] != nil }
+    }
+
     /// 래퍼 소유 타입이 선언한 속성의 종류. 선언을 못 찾았거나 소유 타입마다 다르면 모른다.
     func memberKind(named name: String, of declaration: HTTPWrapperDeclaration) -> HTTPParameterKind {
         let kinds = chains(matching: declaration).reduce(into: Set<HTTPParameterKind>()) { result, owner in
@@ -739,15 +745,18 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
 
 // MARK: - 지역 URL 바인딩과 타입 표기
 
-/// 함수 안의 `let url = URL(…)`·`guard let url = URL(…)` 과, 이름에 붙은 타입 표기를 모은다.
+/// 함수 안의 `let url = URL(…)`·`guard let url = URL(…)` 과, 모듈 값에 붙은 타입 표기를 모은다.
 ///
 /// 브리지의 바인딩 수집기는 대문자 호출을 인스턴스로만 기록하고 `guard let` 은 그림자로
 /// 처리한다. 요청 URL 은 바로 그 두 모양으로 흔히 만들어지므로 따로 모은다.
 final class HTTPLocalCollector: SyntaxVisitor {
     /// `스코프 키#이름` → 초기식. 같은 키에 두 번 묶이면 nil 로 지워 모른다고 한다.
     private(set) var urlBindings: [String: ExprSyntax?] = [:]
-    /// 이름 → 타입 표기의 마지막 구성 요소들. 파일 안에서 둘 이상이면 증명하지 못한다.
-    private(set) var annotatedTypes: [String: Set<String>] = [:]
+    /// 파일 최상위에 선언한 값의 이름 → 타입 표기의 마지막 구성 요소들. 둘 이상이면 증명하지 못한다.
+    ///
+    /// 함수의 매개변수와 지역 변수, 타입의 프로퍼티는 담지 않는다. 그 이름들은 선언한 스코프 안에서만 보이므로
+    /// 쓰는 자리에서 따로 찾는다(`HTTPRouteCallCollector.receiverType`).
+    private var globalTypes: [String: Set<String>] = [:]
     /// `스코프 키#이름` → `URLComponents(…)` 초기식과 그 선언. 같은 키에 두 번 묶이면 nil.
     private var componentsBindings: [String: (value: ExprSyntax, node: Syntax)?] = [:]
     /// `타입 사슬.이름` → 멤버 URL 상수의 식(`static let base = URL(string: …)`, 단일 식 계산 프로퍼티).
@@ -757,7 +766,7 @@ final class HTTPLocalCollector: SyntaxVisitor {
 
     override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
         guard let name = node.pattern.as(IdentifierPatternSyntax.self)?.identifier.text else { return .visitChildren }
-        if let type = node.typeAnnotation?.type { noteType(name, type) }
+        if let type = node.typeAnnotation?.type, Self.isFileScope(node) { noteGlobalType(name, type) }
         if DeclarationCollector.isInsideBody(node) {
             if let value = node.initializer?.value {
                 bindURL(name, value, at: node)
@@ -831,14 +840,20 @@ final class HTTPLocalCollector: SyntaxVisitor {
         return .visitChildren
     }
 
-    override func visit(_ node: FunctionParameterSyntax) -> SyntaxVisitorContinueKind {
-        noteType((node.secondName ?? node.firstName).text, node.type)
-        return .visitChildren
+    /// 함수·클로저·접근자 본문과 타입 선언 밖, 파일 최상위의 선언인지.
+    private static func isFileScope(_ node: some SyntaxProtocol) -> Bool {
+        !DeclarationCollector.isInsideBody(node) && HTTPSyntax.context(of: node).enclosingTypes.isEmpty
     }
 
-    private func noteType(_ name: String, _ type: TypeSyntax) {
-        guard let base = HTTPSyntax.typeBaseName(type) else { return }
-        annotatedTypes[SyntaxIdentifiers.unescaped(name), default: []].insert(base)
+    private func noteGlobalType(_ name: String, _ type: TypeSyntax) {
+        // 읽지 못한 표기도 선언 하나다. 빈 이름으로 남겨 다른 선언의 표기 하나만으로 증명하지 않게 한다.
+        globalTypes[SyntaxIdentifiers.unescaped(name), default: []].insert(HTTPSyntax.typeBaseName(type) ?? "")
+    }
+
+    /// 파일 최상위에서 타입을 표기한 모듈 값의 타입 이름. 표기가 한 가지일 때만 안다.
+    func globalType(named name: String) -> String? {
+        guard let types = globalTypes[name], types.count == 1, let type = types.first, !type.isEmpty else { return nil }
+        return type
     }
 
     private func bindURL(_ name: String, _ value: ExprSyntax, at node: some SyntaxProtocol) {
