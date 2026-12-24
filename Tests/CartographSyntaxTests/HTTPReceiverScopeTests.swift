@@ -772,24 +772,27 @@ struct HTTPReceiverScopeTests {
     func inaccessibleNestedTypeIsNotTheQualifier(access: String) {
         // `Screen.Env.APIClient()` 는 생성자고 최상위의 `Env.APIClient()` 는 `LocalBus` 를 주는 함수다.
         let nested = "\(access) enum Env { struct APIClient { func send(_ path: String) {} } }"
-        let uses = """
-            static let client = Env.APIClient()
+        // 값의 타입이 비공개면 그 값을 담은 프로퍼티도 같은 수준이어야 Swift 가 받는다.
+        let uses = { (clientAccess: String) in
+            """
+            \(clientAccess) static let client = Env.APIClient()
                 static func load() {
                     client.send("/event")
                     let local = Env.APIClient()
                     local.send("/event-local")
                 }
             """
+        }
         let factory = "struct LocalBus { func send(_ topic: String) {} }\n"
             + "struct Env { static func APIClient() -> LocalBus { LocalBus() } }\n"
         // 다른 파일의 익스텐션은 `private`·`fileprivate` 중첩 타입을 보지 못한다.
         let declarations = factory + "struct Screen { \(nested) }"
-        let calls = "extension Screen {\n    \(uses)\n}"
+        let calls = "extension Screen {\n    \(uses(""))\n}"
         let expected = access.isEmpty ? ["/event", "/event-local"] : []
         #expect(Self.channels(files: [declarations, calls]) == expected)
         #expect(Self.channels(files: [calls, declarations]) == expected)
         // 같은 파일이면 어느 접근 수준이든 중첩 타입이 보인다.
-        let sameFile = factory + "struct Screen {\n    \(nested)\n    \(uses)\n}"
+        let sameFile = factory + "struct Screen {\n    \(nested)\n    \(uses(access))\n}"
         #expect(Self.channels(files: [sameFile]) == ["/event", "/event-local"])
     }
 
@@ -823,5 +826,70 @@ struct HTTPReceiverScopeTests {
         let expected = isFactory ? [] : ["/event", "/event-self", "/event-local"]
         #expect(Self.channels(files: [declarations, calls]) == expected)
         #expect(Self.channels(files: [calls, declarations]) == expected)
+    }
+
+    @Test(
+        "상속 절에 적은 경로가 상위 타입을 고른다. 이름이 같은 다른 타입의 중첩 타입은 한정자가 아니다",
+        arguments: ["Alpha", "Zeta"], [true, false]
+    )
+    func qualifiedSupertypePathSelectsTheNestedType(unrelated: String, inheritsFactory: Bool) {
+        // `Factory.Env` 는 `Network.Provider.Env` 다. 무관한 `Provider` 의 이름이 앞서든 뒤서든 답은 같다.
+        let factory = "static func APIClient() -> LocalBus { LocalBus() }"
+        let constructor = "struct APIClient { func send(_ path: String) {} }"
+        let declarations = """
+            struct LocalBus { func send(_ topic: String) {} }
+            enum \(unrelated) {
+                class Provider {
+                    enum Env { \(inheritsFactory ? constructor : factory) }
+                }
+            }
+            enum Network {
+                class Provider {
+                    enum Env { \(inheritsFactory ? factory : constructor) }
+                }
+            }
+            final class Factory: Network.Provider {}
+            struct Screen { let client = Factory.Env.APIClient() }
+            """
+        let calls = """
+            extension Screen {
+                func load() {
+                    client.send("/event")
+                    self.client.send("/event-self")
+                }
+            }
+            """
+        let expected = inheritsFactory ? [] : ["/event", "/event-self"]
+        #expect(Self.channels(files: [declarations, calls]) == expected)
+        #expect(Self.channels(files: [calls, declarations]) == expected)
+    }
+
+    @Test("상위 타입의 이름이 타입 여럿을 가리키면 그 가운데 하나의 중첩 타입을 고르지 않는다", arguments: ["Alpha", "Zeta"])
+    func ambiguousSupertypeNameLeavesTheNestedTypeUnknown(unrelated: String) {
+        // 경로 없이 적은 `Provider` 는 이름만으로 어느 것인지 가리지 못한다. 정렬에서 앞선 것을 고르지 않는다.
+        let declarations = """
+            struct LocalBus { func send(_ topic: String) {} }
+            enum \(unrelated) {
+                class Provider {
+                    enum Env { static func APIClient() -> LocalBus { LocalBus() } }
+                }
+            }
+            enum Network {
+                class Provider {
+                    enum Env {
+                        struct APIClient { func send(_ path: String) {} }
+                    }
+                }
+                final class Factory: Provider {}
+            }
+            struct Screen { let client = Network.Factory.Env.APIClient() }
+            """
+        let calls = """
+            extension Screen {
+                func load() { client.send("/event") }
+            }
+            """
+        #expect(Self.channels(files: [declarations, calls]).isEmpty)
+        #expect(Self.channels(files: [calls, declarations]).isEmpty)
     }
 }

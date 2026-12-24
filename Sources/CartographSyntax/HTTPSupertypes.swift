@@ -2,7 +2,8 @@ import SwiftSyntax
 
 /// 타입이 상속하거나 준수하는 것 중 스캔한 소스에서 보이는 것.
 struct HTTPSupertypes {
-    /// 상위 타입 이름으로 끝나는 프로젝트의 타입 사슬들. 이름만으로 고르므로 실제보다 많을 수 있다.
+    /// 상위 타입 이름으로 끝나는 프로젝트의 타입 사슬들. 상속 절이 경로를 적었으면(`Network.Provider`) 그 경로로
+    /// 끝나는 것만이다. 이름만으로 고르므로 실제보다 많을 수 있다.
     var chains: [String] = []
     /// 상위 타입을 모두 봤는지. 소스 밖의 타입이 있으면 거기서 온 메서드를 모른다.
     var isComplete = true
@@ -35,8 +36,8 @@ extension HTTPDeclarationSurface {
         while let type = pending.popLast() {
             if let composition = type.as(CompositionTypeSyntax.self) {
                 pending += composition.elements.map(\.type)
-            } else if let name = HTTPSyntax.typeComponents(type)?.last {
-                supertypeNames[key, default: []].insert(name)
+            } else if let components = HTTPSyntax.typeComponents(type), !components.isEmpty {
+                supertypeNames[key, default: []].insert(components.joined(separator: "."))
             } else if !type.is(SuppressedTypeSyntax.self) {
                 chainsWithUnreadableSupertypes.insert(key)
             }
@@ -56,8 +57,15 @@ extension HTTPDeclarationSurface {
         var pending = [chain]
         while let next = pending.popLast() {
             if chainsWithUnreadableSupertypes.contains(next) { result.isComplete = false }
-            for name in supertypeNames[next, default: []] {
-                let declared = typeChainsByLastName[name, default: []]
+            for written in supertypeNames[next, default: []] {
+                let name = written.split(separator: ".").last.map(String.init) ?? written
+                var declared = typeChainsByLastName[name, default: []]
+                // 상속 절이 경로를 적었으면(`Network.Provider`) 그 경로로 끝나는 타입만 후보다. `Alpha.Provider` 는
+                // 아니다. 맞는 타입이 없으면(모듈 이름을 붙인 경로) 이름으로 고른다.
+                if written != name {
+                    let qualified = declared.filter { $0 == written || $0.hasSuffix("." + written) }
+                    if !qualified.isEmpty { declared = qualified }
+                }
                 let isKnown = declared.contains { isConcreteType($0) || protocolChains.contains($0) }
                 if typeAliasNames.contains(name) || (!isKnown && !Self.inertSupertypes.contains(name)) {
                     result.isComplete = false

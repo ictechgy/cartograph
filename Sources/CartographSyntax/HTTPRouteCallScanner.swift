@@ -100,7 +100,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     var typeAliasNames: Set<String> = []
     /// 타입의 제네릭 매개변수와 연관 타입의 이름들. 표준 타입과 이름이 같으면 표기만으로 무슨 타입인지 모른다.
     private(set) var placeholderTypeNames: Set<String> = []
-    /// 타입 사슬 → 상속 절에 적힌 타입의 마지막 이름. `inheritedNames` 는 원문이라 `@unchecked Sendable` 과 합성이 남는다.
+    /// 타입 사슬 → 상속 절에 적힌 타입의 이름(`Provider`, `Network.Provider`). `inheritedNames` 는 원문이라 `@unchecked Sendable` 과 합성이 남는다.
     var supertypeNames: [String: Set<String>] = [:]
     /// 상속 절에 이름으로 읽지 못한 타입이 있는 사슬.
     var chainsWithUnreadableSupertypes: Set<String> = []
@@ -335,18 +335,34 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     /// `final class Factory: Provider {}` 의 `Factory.Env` 는 `Provider.Env` 다. 쓰는 자리에서 볼 수 없는 선언은
     /// 건너뛴다. 다른 파일의 `struct Screen { private struct Env {} }` 는 `extension Screen` 의 `Env` 가 아니고,
     /// 그 이름은 바깥의 `Env` 를 가리킨다. 보이는지 모르면 무엇을 가리키는지도 모른다.
+    ///
+    /// 타입이 직접 중첩한 것이 먼저다. 상위 타입에서 찾은 것은 하나로 정해질 때만 믿는다. 상위 타입의 이름이 타입
+    /// 여럿을 가리키거나 서로 다른 상위 타입이 그 이름을 중첩했으면 어느 것인지 모른다.
     private func nestedType(named name: String, in scope: String, from viewer: String, path: String) -> QualifiedOwner {
-        for holder in [scope] + (scope.isEmpty ? [] : supertypes(of: scope).chains) {
+        /// 그 타입이 직접 중첩한 것. 없거나 볼 수 없으면 `.undeclared` 다.
+        func declared(in holder: String) -> QualifiedOwner {
             let key = holder.isEmpty ? name : holder + "." + name
             if !typeAliases[key, default: []].isEmpty { return .unknown }
-            guard typeChains.contains(key) else { continue }
+            guard typeChains.contains(key) else { return .undeclared }
             let visibility = typeAccess[key, default: []].map {
                 Self.isVisible($0.access, declaredIn: holder, path: $0.path, from: viewer, path: path)
             }
             if visibility.isEmpty || visibility.contains(true) { return .declared(key) }
-            if visibility.contains(nil) { return .unknown }
+            return visibility.contains(nil) ? .unknown : .undeclared
         }
-        return .undeclared
+        let direct = declared(in: scope)
+        guard case .undeclared = direct, !scope.isEmpty else { return direct }
+        let supertypes = supertypes(of: scope)
+        var inherited: Set<String> = []
+        for holder in supertypes.chains {
+            switch declared(in: holder) {
+            case let .declared(key): inherited.insert(key)
+            case .unknown: return .unknown
+            case .undeclared: continue
+            }
+        }
+        guard let key = inherited.first else { return .undeclared }
+        return inherited.count == 1 && !supertypes.hasAmbiguousName ? .declared(key) : .unknown
     }
 
     /// 래퍼 소유 타입이 선언한 속성의 종류. 선언을 못 찾았거나 소유 타입마다 다르면 모른다.
