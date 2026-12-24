@@ -49,10 +49,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `session.request(…)` or a wrapper method on an unrelated value was emitted as an HTTP call. Such calls
   are no longer facts; a receiver that cannot be proven is counted under `route-call-coverage:`. A name
   is read as a local first, then as a property of the enclosing types (also one declared in another
-  file), and only an unqualified name that is neither is read as a file-scope value. The innermost type
-  that declares the name decides, even when its type is not written, and a written annotation
-  (`let client: APIClient = MyClient()`) comes before the initializer. `self.client` is never a
-  file-scope value, and a protocol requirement is not one either.
+  file or inherited), and only an unqualified name that is neither is read as a file-scope value. The
+  innermost type that declares or inherits the name decides, even when its type is not written, and a
+  written annotation (`let client: APIClient = MyClient()`) comes before the initializer. When a
+  supertype is outside the sources, or its name fits several project types, the name may be inherited
+  and the receiver stays unproven. `self.client` is looked up in the current type and its supertypes
+  only: never in an outer type, never as a file-scope value. A protocol requirement is not a file-scope
+  value, and an uppercase call that the sources declare as a function (`Factory.APIClient()` with
+  `static func APIClient()`) is not read as a constructor.
 - **Upgrade note:** `routes` no longer attaches a USR when the function or initializer indexed at the
   declaration's position has other argument labels (`load(id:)` in the index, `load(slug:)` or `load()` in
   the source). That index is older than the source, and the new request was attributed to the old method,
@@ -85,18 +89,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in an extension. With `extension Sum: Lending {}` and `dynamicallyCall` in an extension of `Lending`,
   `sum(2, 3)` leaves no call in the index and nothing led from `Sum` to `Lending`, so the protocol and
   whatever the method calls were reported as unused although removing them breaks the build. A live type
-  whose values can be called now leads through such an extension to the protocol that hands the method
-  down, and `--explain` shows that path. Only that conformance is followed: another protocol named in the
-  same extension (`extension Sum: Lending, Marker {}`) and a conformer that is not `@dynamicCallable`
-  keep nothing alive, so an unused protocol is still reported.
+  whose values can be called now leads through such an extension, also one of a superclass
+  (`extension Base: Lending {}` for `@dynamicCallable final class Sum: Base`), to the protocol that hands
+  the method down, and `--explain` shows that path. Only that conformance is followed: another protocol
+  named in the same extension (`extension Sum: Lending, Marker {}`) and a conformer that is not
+  `@dynamicCallable` keep nothing alive, so an unused protocol is still reported.
 - `routes` follows a wrapper's path argument into the property that stores it. With a path declared by
   position (`pathArg: {"index": 0}`) or stored under another name, `var e = Endpoint(.items); e.kind =
   .users` kept the static `GET /items`. The initializer body now says which property holds the path and
   which the suffix: changing the first drops prefix and host, changing the second keeps the prefix. A
   value handed on (`self.init(value: raw)`, `super.init(…)`) is followed into the initializer it reaches,
   an argument left to its default is traced like one that is passed, and an overload Swift is known not
-  to pick is ignored. Initializers that call each other in a circle, or more than eight deep, make a
-  change to any property count. `partition(by:)`, `popFirst()`,
+  to pick is ignored. Where the initializer it reaches does not show the property, the label it was
+  passed under and the parameter's name are kept. Initializers that call each other in a circle, or
+  more than eight deep, make a change to any property count. `partition(by:)`, `popFirst()`,
   `replace(_:with:)`, `trimPrefix(_:)` and the `withUnsafeMutableBufferPointer` family count as in-place
   changes of a suffix array like `reverse()` did.
 - Every `git` child runs through one runner with `/dev/null` as standard input. `--since` and the

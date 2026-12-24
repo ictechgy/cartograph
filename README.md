@@ -1599,8 +1599,9 @@ An explicit `nil` stays `dynamic`. A path the declaration cannot vouch for is no
   comes from the initializer body (`self.kind = kind`), so it also works for an argument declared by
   position (`{"index": 0}`) or stored under another name; without such an assignment the parameter's
   name is used. A value handed to another initializer (`self.init(value: raw)`, `super.init(…)`) is
-  followed into that initializer's body, and an argument the call leaves to its default is traced like
-  one it passes. An overload Swift is known not to pick is not consulted. When initializers call each
+  followed into that initializer's body; where that body does not show the property either, the label
+  it was passed under and the parameter's name are used as well. An argument the call leaves to its
+  default is traced like one it passes. An overload Swift is known not to pick is not consulted. When initializers call each
   other in a circle or more than eight deep, a change to any property makes the fact `dynamic`.
 - A ternary path argument yields one fact per branch, up to eight; a branch that cannot be read is
   emitted as `dynamic` next to the others. If no branch can be read, the whole expression is one
@@ -2057,7 +2058,7 @@ fill that gap, and every one of them records *why* so `--explain` can answer for
 | Cases of `Codable` enums without raw values (`retain_codable_properties`) | synthesized decoding creates them by name |
 | Stored properties of `Equatable`/`Hashable` (and `Comparable`) types | synthesized `==`/`hash(into:)` leaves no reference |
 | Members that override or satisfy a declaration outside the analyzed code | the framework calls them — the owning type is not kept by this rule |
-| `dynamicallyCall(withArguments:)`, `dynamicallyCall(withKeywordArguments:)` instance methods on `@dynamicCallable` types, on types that inherit the attribute from a superclass or protocol, and on the superclasses and protocols those types inherit the methods from | the compiler calls them for `value(1)` — only once the declaring type itself is reachable. A protocol whose extension declares them is also reached from a live type that can be called and conforms to it in an extension (`extension Sum: Lending {}`); other protocols named in that extension are not |
+| `dynamicallyCall(withArguments:)`, `dynamicallyCall(withKeywordArguments:)` instance methods on `@dynamicCallable` types, on types that inherit the attribute from a superclass or protocol, and on the superclasses and protocols those types inherit the methods from | the compiler calls them for `value(1)` — only once the declaring type itself is reachable. A protocol whose extension declares them is also reached from a live type that can be called and conforms to it in an extension (`extension Sum: Lending {}`), its own or a superclass's; other protocols named in that extension are not |
 | `subscript(dynamicMember:)`, `@_dynamicReplacement`, `dynamic` | dynamic dispatch |
 | Compiler-synthesized declarations | you cannot delete them — they do not keep their type alive either |
 | `// cartograph:ignore`, `// cartograph:ignore:all` | you said so |
