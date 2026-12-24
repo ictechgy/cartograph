@@ -44,7 +44,7 @@ struct RouteCallLimitations {
         if unreadable > 0 {
             result.append("route-call-coverage: \(unreadable) Swift source(s) could not be read; their HTTP calls are absent")
         }
-        if !counts.unreadableSinkSites.isEmpty {
+        if counts.unreadableSinks > 0 {
             result.append("route-call-coverage: \(counts.unreadableSinks) direct request sink(s) build a URL that could not "
                 + "be read statically, so they were not emitted" + sites(counts.unreadableSinkSites))
         }
@@ -57,7 +57,7 @@ struct RouteCallLimitations {
             result.append("route-call-coverage: \(unmodelled.values.reduce(0, +)) import(s) of HTTP client libraries that "
                 + "routes does not model (\(unmodelled.keys.sorted().joined(separator: ", "))); requests made through them are absent")
         }
-        if !counts.unprovenReceiverSites.isEmpty {
+        if counts.unprovenReceiverCalls > 0 {
             result.append("route-call-coverage: \(counts.unprovenReceiverCalls) call(s) match a declared wrapper function's "
                 + "name and labels but their receiver type could not be proven, so they were not emitted"
                 + sites(counts.unprovenReceiverSites))
@@ -67,7 +67,7 @@ struct RouteCallLimitations {
 
     private func suffixMessages() -> [String] {
         var result: [String] = []
-        if !counts.wrapperSuffixUnresolvedSites.isEmpty {
+        if counts.wrapperSuffixUnresolved > 0 {
             result.append("http-wrapper-unresolved: \(counts.wrapperSuffixUnresolved) call(s) had unresolved configured "
                 + "suffix segments" + details(counts.wrapperSuffixUnresolvedSites))
         }
@@ -114,7 +114,7 @@ struct RouteCallLimitations {
 
     private func wrapperMessages() -> [String] {
         var result: [String] = []
-        if !counts.undeclaredWrapperSites.isEmpty {
+        if counts.undeclaredWrapperSinks > 0 {
             result.append("http-wrapper-undeclared: \(counts.undeclaredWrapperSinks) request sink(s) pass a function "
                 + "parameter through as the path; declare the enclosing function in http-wrappers to resolve its callers"
                 + sites(counts.undeclaredWrapperSites))

@@ -19,6 +19,8 @@ public struct RouteCallSite: Hashable, Sendable {
 }
 
 /// 사실로 만들지 못해 세기만 한 것. 문서의 호출 측 한계가 된다.
+///
+/// 자리를 아는 것은 `…Sites` 에 담고, 개수만 아는 것은 짝이 되는 계수(`unreadableSinks` 등)에 더한다.
 public struct RouteCallScanCounts: Hashable, Sendable {
     /// 함수 매개변수를 경로로 그대로 흘려보내는 싱크(선언되지 않은 래퍼로 보이는 것).
     public var undeclaredWrapperSites: [RouteCallSite] = []
@@ -47,12 +49,42 @@ public struct RouteCallScanCounts: Hashable, Sendable {
     /// OpenAPI 생성 클라이언트 런타임을 import 한 소스 수.
     public var generatedClientImports = 0
 
+    /// 자리 없이 개수만 더한 것.
+    private var unlocatedWrapperSinks = 0
+    private var unlocatedUnreadableSinks = 0
+    private var unlocatedReceiverCalls = 0
+    private var unlocatedSuffixes = 0
+
     public init() {}
 
-    public var undeclaredWrapperSinks: Int { undeclaredWrapperSites.count }
-    public var unreadableSinks: Int { unreadableSinkSites.count }
-    public var unprovenReceiverCalls: Int { unprovenReceiverSites.count }
-    public var wrapperSuffixUnresolved: Int { wrapperSuffixUnresolvedSites.count }
+    /// 선언되지 않은 래퍼로 보이는 싱크 수. 늘리면 자리 없이 세고, 자리 수보다 줄이면 뒤쪽 자리를 버린다.
+    public var undeclaredWrapperSinks: Int {
+        get { undeclaredWrapperSites.count + unlocatedWrapperSinks }
+        set { Self.recount(&undeclaredWrapperSites, &unlocatedWrapperSinks, to: newValue) }
+    }
+
+    /// 요청 URL 을 읽지 못한 직접 싱크 수. 쓰는 규칙은 `undeclaredWrapperSinks` 와 같다.
+    public var unreadableSinks: Int {
+        get { unreadableSinkSites.count + unlocatedUnreadableSinks }
+        set { Self.recount(&unreadableSinkSites, &unlocatedUnreadableSinks, to: newValue) }
+    }
+
+    /// 수신자 타입을 증명하지 못한 래퍼 호출 수. 쓰는 규칙은 `undeclaredWrapperSinks` 와 같다.
+    public var unprovenReceiverCalls: Int {
+        get { unprovenReceiverSites.count + unlocatedReceiverCalls }
+        set { Self.recount(&unprovenReceiverSites, &unlocatedReceiverCalls, to: newValue) }
+    }
+
+    /// suffix 를 정적으로 적용하지 못한 호출 수. 쓰는 규칙은 `undeclaredWrapperSinks` 와 같다.
+    public var wrapperSuffixUnresolved: Int {
+        get { wrapperSuffixUnresolvedSites.count + unlocatedSuffixes }
+        set { Self.recount(&wrapperSuffixUnresolvedSites, &unlocatedSuffixes, to: newValue) }
+    }
+
+    private static func recount(_ sites: inout [RouteCallSite], _ unlocated: inout Int, to count: Int) {
+        sites = Array(sites.prefix(max(count, 0)))
+        unlocated = count - sites.count
+    }
 
     /// 파일별 계수를 문서 단위로 합친다.
     public static func + (lhs: Self, rhs: Self) -> Self {
@@ -61,6 +93,10 @@ public struct RouteCallScanCounts: Hashable, Sendable {
         result.unreadableSinkSites += rhs.unreadableSinkSites
         result.unprovenReceiverSites += rhs.unprovenReceiverSites
         result.wrapperSuffixUnresolvedSites += rhs.wrapperSuffixUnresolvedSites
+        result.unlocatedWrapperSinks += rhs.unlocatedWrapperSinks
+        result.unlocatedUnreadableSinks += rhs.unlocatedUnreadableSinks
+        result.unlocatedReceiverCalls += rhs.unlocatedReceiverCalls
+        result.unlocatedSuffixes += rhs.unlocatedSuffixes
         result.undeclaredSuffixSites += rhs.undeclaredSuffixSites
         result.undeclaredPathArgumentSites += rhs.undeclaredPathArgumentSites
         result.mutatedWrapperSites += rhs.mutatedWrapperSites
