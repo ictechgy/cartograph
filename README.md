@@ -1616,7 +1616,11 @@ An explicit `nil` stays `dynamic`. A path the declaration cannot vouch for is no
   `typealias` that cannot be followed, such as one inside `#if` or an alias of an alias), or the call
   or such a delegation fits no initializer it can reach in the sources while a supertype cannot be read
   (`final class Endpoint: Backend {}` with `typealias Backend = Base`, or a superclass outside the
-  sources), a change to any property makes the fact `dynamic`.
+  sources), a change to any property makes the fact `dynamic`. While a supertype cannot be read, an
+  initializer counts as the one called only when it is a member of the type the call names, reachable,
+  outside `#if`, without `@available`, `async` or a generic constraint, and every argument is a
+  literal of the parameter's type; a `self.init`/`super.init` needs such a target whose parameter is
+  written with the same type as the one passed on.
 - A ternary path argument yields one fact per branch, up to eight; a branch that cannot be read is
   emitted as `dynamic` next to the others. If no branch can be read, the whole expression is one
   `dynamic` fact. A branch that passes a parameter of the enclosing function through is not emitted but
@@ -1650,7 +1654,10 @@ proves its String-backed enum type, including safe project type aliases. Missing
 initializer surfaces, inherited/memberwise possibilities, initializers the call cannot reach
 (`private` ones called from outside the type, those of another file's `private` type), a called name
 that does not resolve to one type where the call is (only that type's initializers count, not those of
-a same-named `Other.Endpoint`), a type's own initializers that are all conditional, marked with an
+a same-named `Other.Endpoint`; a name hidden by a local `typealias`, type, value or parameter, or a
+nested type declared inside `#if` beside an outer type of the same name, does not resolve), a
+`.init(…)` whose type the context does not write (it is read from a function's result type or a
+binding's annotation only), a type's own initializers that are all conditional, marked with an
 attribute such as `@available`, `async` or generically constrained beside one a protocol extension adds
 or a supertype that cannot be read, and generic/local shadows stay dynamic.
 

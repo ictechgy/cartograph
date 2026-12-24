@@ -129,7 +129,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in two files, an initializer in one file's extension no longer displaces the overload the other
   file's `Endpoint<Marker>("…")` calls.
   A nested type declared only inside `#if` does not come before a factory a protocol gives: the build
-  may not have it, so `Provider.APIClient(host:)` is not read as constructing it.
+  may not have it, so `Provider.APIClient(host:)` is not read as constructing it. Only the type's own
+  declaration counts for that: an `#if DEBUG extension Provider.APIClient {}` before or after it, or a
+  conditional type of the same name in another file, no longer makes an unconditional
+  `class APIClient` look conditional, which had dropped the calls through it. A nested type declared
+  inside `#if` is also not taken as the one a name means when an enclosing scope has a type of that
+  name (`struct Client { #if false struct Endpoint … #endif }` beside a file-level `Endpoint`): the
+  build decides which one `Endpoint(.users)` constructs, so the name stays unresolved.
   A `private` or `fileprivate` protocol or `typealias` in another file no longer stands in for this
   file's type of the same name: `class APIClient: Base` beside `private class Base` inherits that
   class's initializers although another file declares `private protocol Base {}` or `private typealias
@@ -230,7 +236,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   fitting. A `self.init` or `super.init` that finds no initializer to go to while a supertype cannot
   be read (`super.init(label:)` in that `Endpoint`, or in a subclass of a class outside the sources)
   does the same instead of guessing from the label; a struct's `self.init` to its memberwise
-  initializer still goes by the label. `partition(by:)`, `popFirst()`,
+  initializer still goes by the label. While a supertype cannot be read, an initializer in the
+  sources settles the call only when it is shown to be the one called: a member of the type the call
+  names (not of a same-named `Other.Endpoint`), reachable from the call, outside `#if`, without
+  `@available` or `async` or a generic constraint, and with every argument a literal of the
+  parameter's type (`Endpoint("/items")` for `init(_ route: String)`; an `Int` overload, an
+  `#if false` one or a variable argument does not show it). A `self.init` or `super.init` there needs
+  a target under the same conditions whose parameter is written with the same type as the one passed
+  on. Otherwise an inherited initializer may be the one that runs, and a change to any property makes
+  the fact `dynamic`. `partition(by:)`, `popFirst()`,
   `replace(_:with:)`, `trimPrefix(_:)` and the `withUnsafeMutableBufferPointer` family count as in-place
   changes of a suffix array like `reverse()` did.
 - Every `git` child runs through one runner with `/dev/null` as standard input. `--since` and the
@@ -268,7 +282,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `private` or `fileprivate` type of the same name is not one the call can reach, whatever access the
   initializer itself has, and neither is one of a same-named type nested elsewhere (`Other.Endpoint`): the
   name the call writes is resolved where the call is, only that type's initializers decide, and the path stays
-  `dynamic` when the name cannot be resolved to one type. Where the call can reach it, the type's own
+  `dynamic` when the name cannot be resolved to one type. That includes a name hidden where the call is by a
+  local `typealias Endpoint = Other.Endpoint`, a local `struct Endpoint`, or a local value or parameter
+  called `Endpoint`; a declaration in a block that has ended hides nothing. A `.init(path: .users)` without a
+  type is read from the type its context writes, the result type of the function that returns it or the
+  annotation of the binding it initializes, and no longer as the enclosing type's own initializer; as an
+  argument or inside a closure it stays `dynamic`. Where the call can reach it, the type's own
   initializer comes before a protocol extension's, unless every such initializer is inside `#if`, carries an
   attribute such as `@available`, is `async` or has a generic constraint (`where T == Int`,
   `extension Endpoint<Int>`): the call may not be able to use those, so the path stays `dynamic`. The same
