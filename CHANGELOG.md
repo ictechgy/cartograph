@@ -67,7 +67,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   from a superclass (`final class Factory: Provider {}`) counts. A nested type the call cannot see
   (`struct Screen { private struct Env {} }` in another file) is not the qualifier, the outer `Env` is;
   each further name is also looked up among the types nested in a supertype, so `Factory.Env` finds
-  `Provider.Env`.
+  `Provider.Env`. A path written in the inheritance clause (`Factory: Network.Provider`) selects that
+  supertype over a same-named `Alpha.Provider`; where a supertype's name still fits several types, a
+  type nested in one of them is not picked and the receiver stays unproven.
 - **Upgrade note:** `routes` no longer attaches a USR when the function or initializer indexed at the
   declaration's position has other argument labels (`load(id:)` in the index, `load(slug:)` or `load()` in
   the source). That index is older than the source, and the new request was attributed to the old method,
@@ -117,7 +119,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   parameter's name is kept beside what such a copy proves. A local is one only inside the scope that
   declares it: a name bound by `if let`, `for … in` or `case let` ends with that body (`guard let` stays
   for the statements after it), and a block's `let tmp` ends with the block, together with the value it
-  held. Initializers that call each other in a circle, or
+  held. `case let` reads the switch's subject also when `#if` wraps the case, and a call that takes the
+  value as an argument (`Kind(rawValue: value.rawValue)`, `Optional(value)`) hands it on, so rebinding
+  the parameter's own name to such a call does not lose it. Initializers that call each other in a circle, or
   more than eight deep, make a change to any property count. `partition(by:)`, `popFirst()`,
   `replace(_:with:)`, `trimPrefix(_:)` and the `withUnsafeMutableBufferPointer` family count as in-place
   changes of a suffix array like `reverse()` did.
