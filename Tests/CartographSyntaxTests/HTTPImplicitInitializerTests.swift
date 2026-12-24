@@ -151,6 +151,16 @@ struct HTTPImplicitInitializerTests {
             ("class Base { init(host: String) {} }\nclass Target: Base {}", ["host"], true),
             ("class Base { init(host: String) {} }\nclass Target: Base {}", [], false),
             ("class Root { init(host: String) {} }\nclass Base: Root {}\nclass Target: Base {}", ["host"], true),
+            // 상위 클래스를 상속 경로로 적었다. `Network.Base` 는 `Root.Base` 다.
+            (
+                "class Root { class Base { init(host: String) {} } }\nclass Network: Root {}\n"
+                    + "class Target: Network.Base {}", ["host"], true
+            ),
+            (
+                "class Root { class Base { init(host: String) {} } }\nclass Network: Root {}\n"
+                    + "class Target: Network.Base {}", [], false
+            ),
+            ("class Root { class Base { init(host: String) {} } }\nclass Target: Root.Base {}", ["host"], true),
             // 상위 클래스의 익스텐션이 적은 편의 이니셜라이저도 물려받는다.
             (
                 "class Base {}\nextension Base { convenience init(host: String) { self.init() } }\nclass Target: Base {}",

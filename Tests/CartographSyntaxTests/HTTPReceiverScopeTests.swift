@@ -1542,6 +1542,33 @@ struct HTTPReceiverScopeTests {
         #expect(Self.channels(files: [declarations + adoption, calls]) == expected)
     }
 
+    @Test(
+        "상위 클래스를 상속 경로로 적어도 물려받은 이니셜라이저로 중첩 타입을 만든다",
+        arguments: ["Network.Base", "Actual.Base", "Base"], ["Network.Provider", "Actual.Provider"]
+    )
+    func superclassWrittenThroughAnInheritedPathSuppliesTheInitializer(superclass: String, qualifier: String) {
+        // `class Network: Actual {}` 의 `Network.Base` 는 `Actual.Base` 다. 사슬을 이어 붙인 이름으로는 찾지 못한다.
+        let source = """
+            struct LocalBus { func send(_ topic: String) {} }
+            class Actual {
+                class Base { init(host: String) {} }
+                class Provider {
+                    class APIClient: \(superclass) { func send(_ path: String) {} }
+                }
+            }
+            class Network: Actual {}
+            protocol Service {}
+            extension Service { static func APIClient(host: String) -> LocalBus { LocalBus() } }
+            extension Network.Provider: Service {}
+            func load() {
+                let client = \(qualifier).APIClient(host: "foo")
+                client.send("/event")
+            }
+
+            """
+        #expect(Self.channels(files: [source]) == ["/event"])
+    }
+
     @Test("파일마다 따로 선언한 비공개 타입의 멤버는 그 파일의 선언에 적은 것만 본다", arguments: ["private", "fileprivate"])
     func membersOfFilePrivateDeclarationsOfOneNameAreSeparate(access: String) {
         let bus = """

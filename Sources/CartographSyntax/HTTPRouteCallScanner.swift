@@ -545,21 +545,24 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     }
 
     /// 상속 절 위치의 이름 찾기로 프로젝트 내부 protocol과 class만 증명한다.
+    ///
+    /// 이름은 한정자와 같은 길로 푼다. 첫 이름을 그 클래스를 감싸는 타입부터 모듈까지 찾고 나머지를 찾은 타입과 그
+    /// 상위 타입에서 찾는다. `class Network: Actual {}` 가 있으면 `class APIClient: Network.Base` 의 상위 클래스는
+    /// `Actual.Base` 다. 사슬을 이어 붙인 `Network.Base` 는 선언된 적이 없다. 주 선언이 여러 파일에 있으면 어느
+    /// 파일에서 풀어도 같은 타입이어야 한다.
     private func knownInheritedType(_ type: [String], relativeTo owner: String) -> KnownInheritedType {
         let scope = owner.split(separator: ".").dropLast().map(String.init)
-        for depth in stride(from: scope.count, through: 0, by: -1) {
-            let key = (Array(scope.prefix(depth)) + type).joined(separator: ".")
-            let isProtocol = protocolChains.contains(key)
-            let kinds = primaryTypeKinds[key, default: []]
-            let aliases = typeAliases[key, default: []]
-            guard isProtocol || !kinds.isEmpty || typeChains.contains(key) || !aliases.isEmpty else { continue }
-            guard aliases.isEmpty else { return .unknown }
-            guard !isProtocol || kinds.isEmpty else { return .unknown }
-            if isProtocol { return .protocolType }
-            guard kinds.count == 1, let kind = kinds.first else { return .unknown }
-            return kind == .classType ? .classType(HTTPDeclaredType(key)) : .other
-        }
-        return .unknown
+        let lookup = HTTPSupertypeLookup()
+        let found = Set(typeAccess[owner, default: []].map {
+            qualifiedOwner(type, from: scope, path: $0.path, in: lookup)
+        })
+        guard found.count == 1, case let .declared(inherited) = found.first else { return .unknown }
+        let isProtocol = protocolChains.contains(inherited.chain)
+        let kinds = primaryTypeKinds[inherited.chain, default: []]
+        guard !isProtocol || kinds.isEmpty else { return .unknown }
+        if isProtocol { return .protocolType }
+        guard kinds.count == 1, let kind = kinds.first else { return .unknown }
+        return kind == .classType ? .classType(inherited) : .other
     }
 
     /// 호출이 경로 매개변수를 기본값으로 생략한 실행 가능한 이니셜라이저와 맞는지.
