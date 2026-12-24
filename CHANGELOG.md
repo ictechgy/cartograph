@@ -83,8 +83,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Service {}` gives `Actual.Provider` the functions of `Service`). Which type an extension extends is
   decided in the extension's own file, so one written through a `private` or `fileprivate` name
   (`private class Network: Actual {}`) counts in every file; only its members' access is judged from
-  the calling file. Each type's supertypes are worked out once per lookup, so resolving
-  such paths no longer doubles with every level of nesting.
+  the calling file. What such an extension declares is the type's own, not inherited: its property
+  comes before a same-named one from a protocol or a superclass, and its `private` members and nested
+  types are seen from the type's other extensions in the same file, whichever path those are written
+  with. Two files that each declare a `private` or `fileprivate` type of one name declare two types,
+  and each follows the inheritance clause of its own file. An extension whose target cannot be
+  resolved (written through a `typealias`) may extend any type its name ends with, so a call to one of
+  its functions stays unproven instead of becoming a constructor. Where only a protocol gives the
+  function (`extension Service { static func APIClient() }`) and the type nests a type of that name the
+  call can construct, the call is that constructor. A leading `Self` (`Self.Env.APIClient()`) is the
+  enclosing type. Each type's supertypes are worked out once per lookup, so resolving such paths no
+  longer doubles with every level of nesting, also when an unrelated extension ends in the same name
+  (`extension Proxy.Network {}`).
 - **Upgrade note:** `routes` no longer attaches a USR when the function or initializer indexed at the
   declaration's position has other argument labels (`load(id:)` in the index, `load(slug:)` or `load()` in
   the source). That index is older than the source, and the new request was attributed to the old method,
@@ -143,7 +153,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   String(describing: kind))`): the property the reached initializer stores it in is a candidate, and a
   property the body assigns the parameter to directly stays proven. Where only one branch of `??` or a
   ternary goes through a call (`self.init(log: Self.labels[kind] ?? kind.rawValue)`, `self.kind =
-  routes[kind] ?? kind`), both ways are kept, so the direct branch no longer hides the other. Initializers that call each other in a circle, or
+  routes[kind] ?? kind`), both ways are kept, so the direct branch no longer hides the other. A call or
+  subscript on the value that also takes it as an argument (`kind.labels[kind]`, `kind.label(for: kind)`)
+  counts both ways too. Initializers that call each other in a circle, or
   more than eight deep, make a change to any property count. `partition(by:)`, `popFirst()`,
   `replace(_:with:)`, `trimPrefix(_:)` and the `withUnsafeMutableBufferPointer` family count as in-place
   changes of a suffix array like `reverse()` did.
