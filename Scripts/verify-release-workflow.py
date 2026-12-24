@@ -220,6 +220,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('Scripts/verify-xcode-scope-install.py --scripts-dir "$RUNNER_TEMP/cartograph/Scripts"', workflow)
         self.assertIn('Scripts/verify-xcode-scope-install.py --scripts-dir "$installed/libexec"', workflow)
 
+    def assert_no_links_outside_the_repository(self, name, text):
+        # 형제 저장소를 가리키는 상대 링크는 나란히 받은 개발 환경에서만 열린다. 아카이브에서는 끊긴 링크다.
+        found = re.findall(r"\]\(\.\./[^)]*\)|`?\.\./isthmus[^\s)`]*", text)
+        self.assertEqual(found, [], f"{name} links outside the repository")
+
+    def test_readmes_do_not_link_outside_the_repository(self):
+        for name in ("README.md", "README.ko.md"):
+            self.assert_no_links_outside_the_repository(name, (ROOT / name).read_text())
+        for link in ("[isthmus](../isthmus)", "[a](../b/c.md)", "`../isthmus/docs/HTTP-WRAPPERS.md`"):
+            with self.assertRaises(AssertionError):
+                self.assert_no_links_outside_the_repository("sample", link)
+
     def test_fix_verification_contract_is_packaged_and_verified(self):
         # 실제 Package 셸과 추출 검증으로 README의 복구 계약 링크를 확인한다.
         resources = (
@@ -249,7 +261,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
         contract = "cartograph/docs/FIX-VERIFICATION.md"
         with tarfile.open(archive, "r:gz") as packaged:
             self.assertEqual(packaged.extractfile(contract).read(), (ROOT / "docs/FIX-VERIFICATION.md").read_bytes())
-            self.assertIn(b"docs/FIX-VERIFICATION.md", packaged.extractfile("cartograph/README.md").read())
+            readme = packaged.extractfile("cartograph/README.md").read()
+            self.assertIn(b"docs/FIX-VERIFICATION.md", readme)
+            self.assert_no_links_outside_the_repository("packaged README.md", readme.decode())
             for relative in resources:
                 if relative.startswith("Scripts/"):
                     self.assertEqual(packaged.extractfile("cartograph/" + relative).read(),

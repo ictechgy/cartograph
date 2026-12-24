@@ -3,7 +3,7 @@ import CartographCore
 /// 문서 단위로 모은 라우터 표에서 case 별 route-call 을 만든 결과.
 public struct RouterRouteCalls: Hashable, Sendable {
     public let calls: [ScannedRouteCall]
-    /// 사실로 만들지 못한 라우터(`unmodelledRouters`)와 기술자 타입(`undeclaredWrapperSinks`).
+    /// 사실로 만들지 못한 라우터(`unmodelledRouters`)와 기술자 타입(`undeclaredWrapperSites`).
     public let counts: RouteCallScanCounts
 }
 
@@ -34,7 +34,10 @@ extension HTTPRouteCallScanner {
                 continue
             }
             if pathTable.isStoredWithoutValue {
-                counts.undeclaredWrapperSinks += 1
+                // 래퍼로 선언할 것은 경로를 저장 속성으로 받는 이 타입의 생성자다. 자리는 그 속성이다.
+                counts.undeclaredWrapperSites += pathTable.arms.prefix(1).map {
+                    RouteCallSite(location: $0.location, declaration: chain)
+                }
                 continue
             }
             let recipe = kind == .alamofire ? index.recipe(of: chain) : nil
@@ -108,14 +111,15 @@ private struct RouterCallBuilder {
                 Subject(caseDeclaration: caseDeclaration, declaration: EnclosingDeclaration(
                     name: caseDeclaration.name, indexName: caseDeclaration.indexName,
                     qualifiedName: chain + "." + caseDeclaration.name, line: caseDeclaration.start.line,
-                    start: caseDeclaration.start, end: caseDeclaration.end
+                    start: caseDeclaration.start, end: caseDeclaration.end, nameLocation: caseDeclaration.start
                 ))
             }
         }
         let site = surface.typeSites[chain]
         let name = chain.split(separator: ".").last.map(String.init) ?? chain
         return [Subject(caseDeclaration: nil, declaration: EnclosingDeclaration(
-            name: name, indexName: name, qualifiedName: chain, line: site?.start.line ?? 0, start: site?.start, end: site?.end
+            name: name, indexName: name, qualifiedName: chain, line: site?.start.line ?? 0, start: site?.start, end: site?.end,
+            nameLocation: site?.nameLocation
         ))]
     }
 

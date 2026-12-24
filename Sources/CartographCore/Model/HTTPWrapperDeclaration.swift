@@ -167,7 +167,15 @@ public enum HTTPWrapperSuffixComposer {
         )
     }
 
-    private static func dynamic(after base: HTTPRouteResolution, prefix: String) -> HTTPRouteResolution {
+    /// 읽은 main path 를 접두사로만 남긴다. 선언이 모르는 조각이 뒤에 더 붙을 때 쓴다.
+    ///
+    /// 경로 전체가 바뀌거나 앞에 조각이 붙으면 host 와 query 도 옛 값의 증명이라 쓸 수 없다. 그때는 이것이 아니라
+    /// 아무것도 증명하지 못한 결과를 낸다.
+    public static func withholding(_ base: HTTPRouteResolution) -> HTTPRouteResolution {
+        dynamic(after: base, prefix: base.template ?? base.channelPrefix)
+    }
+
+    private static func dynamic(after base: HTTPRouteResolution, prefix: String?) -> HTTPRouteResolution {
         HTTPRouteResolution(
             template: nil,
             channelPrefix: prefix,

@@ -650,14 +650,44 @@ struct BridgeSymbolResolver {
     /// 사실 종류와 무관하게 감싸는 선언 하나의 심볼. route-call 처럼 실행 근거가 없는 사실이 쓴다.
     ///
     /// 선언이 없으면(파일 최상위) 파일의 가상 최상위 심볼이 소유자다. 그것도 없으면 nil 이다.
-    /// 이름 대조 규칙은 `resolve` 와 같다 — 라벨까지 같은 심볼, 여럿이면 줄이 가장 가까운 유일한 것.
-    func symbol(for declaration: EnclosingDeclaration?, at location: SourceLocation) -> BridgeFact.Symbol? {
+    /// 이름 토큰이 인덱스의 정의 위치와 같은 심볼만 그 선언의 것으로 본다. 거기에 없으면 이름이 같은 심볼이 하나뿐이어도
+    /// 붙이지 않는다. 인덱스에 없는 선언(어느 타깃도 켜지 않은 `#if` 안의 타입, 지역 함수)이 이름만 같은 다른 선언의
+    /// USR 을 얻고, 그 USR 로 역추적하면 부르지 않은 메서드를 따라간다. 이름 위치를 모르는 선언만 `resolve` 의 이름
+    /// 대조 규칙으로 유일한 것을 쓴다 — 라벨까지 같은 심볼, 여럿이면 줄이 가장 가까운 유일한 것.
+    ///
+    /// 같은 파일을 두 타깃(운영용과 개발용 등)이 함께 컴파일하면 선언마다 모듈 이름만 다른 USR 이 둘 생겨 언제나
+    /// 동률이 되고, 그 저장소에서는 USR 이 하나도 붙지 않는다. 같은 위치에 있고 이름·종류도 같은 심볼이 모듈만 다르면
+    /// 같은 소스 선언이므로 USR 사전순 첫 값을 붙이고 그 사실을 알린다.
+    /// `bridges` 의 `resolve` 는 바꾸지 않는다. 거기서 고른 USR 은 `dead` 의 보존 근거가 된다.
+    func symbol(for declaration: EnclosingDeclaration?, at location: SourceLocation) -> RouteSymbolMatch {
         guard let declaration else {
-            guard let usr = topLevelUSRByPath[canonicalPath(location.path)], let topLevel = uniqueSymbols[usr] else { return nil }
-            return BridgeFact.Symbol(qualifiedName: Self.contractName(of: topLevel), usr: topLevel.usr)
+            guard let usr = topLevelUSRByPath[canonicalPath(location.path)], let topLevel = uniqueSymbols[usr] else {
+                return RouteSymbolMatch(symbol: nil, outcome: .notIndexed)
+            }
+            return RouteSymbolMatch(
+                symbol: .init(qualifiedName: Self.contractName(of: topLevel), usr: topLevel.usr), outcome: .matched
+            )
         }
         let candidates = symbolsByPath[canonicalPath(location.path)] ?? []
-        return BridgeFact.Symbol(qualifiedName: declaration.qualifiedName, usr: Self.match(declaration, among: candidates)?.usr)
+        func attaching(_ usr: String?, _ outcome: RouteSymbolMatch.Outcome) -> RouteSymbolMatch {
+            RouteSymbolMatch(symbol: .init(qualifiedName: declaration.qualifiedName, usr: usr), outcome: outcome)
+        }
+        let placed = Self.placed(declaration, among: candidates)
+        guard let first = placed.min(by: { $0.usr < $1.usr }) else {
+            // 위치를 아는데 거기에 맞는 심볼이 없으면 남은 후보는 이름만 같은 다른 선언들이다.
+            guard declaration.nameLocation == nil else { return attaching(nil, .notIndexed) }
+            if let found = Self.match(declaration, among: candidates) { return attaching(found.usr, .matched) }
+            let isNamed = !Self.labelled(declaration, among: candidates).isEmpty
+                || !Self.sameBase(declaration, among: candidates).isEmpty
+            return attaching(nil, isNamed ? .ambiguous : .notIndexed)
+        }
+        let usrs = Set(placed.map(\.usr))
+        if usrs.count == 1 { return attaching(first.usr, .matched) }
+        let modules = Set(placed.map(\.module))
+        guard modules.count == usrs.count, placed.allSatisfy({ $0.name == first.name && $0.kind == first.kind }) else {
+            return attaching(nil, .ambiguous)
+        }
+        return attaching(first.usr, .multipleModules(modules.sorted()))
     }
 
     private struct DependencyResult {
@@ -911,11 +941,27 @@ struct BridgeSymbolResolver {
     /// 붙고, isthmus 는 그 선언을 살리고 진짜 핸들러는 죽은 코드로 보고된다.
     /// USR 이 없는 쪽이 틀린 USR 보다 안전하다. 없으면 `missing-handler-usrs` 로 세어진다.
     private static func match(_ declaration: EnclosingDeclaration, among symbols: [IndexedSymbol]) -> IndexedSymbol? {
-        let labelled = symbols.filter { normalizingInitializer($0.name) == declaration.indexName }
+        let labelled = labelled(declaration, among: symbols)
         // 라벨 후보가 있는데 가까운 줄이 동률이면 다른 라벨의 심볼로 물러나지 않는다.
         if !labelled.isEmpty { return nearest(declaration, among: labelled) }
-        let sameBase = symbols.filter { GraphNode.baseName(ofIndexName: $0.name) == declaration.name }
+        let sameBase = sameBase(declaration, among: symbols)
         return sameBase.count == 1 ? sameBase.first : nil
+    }
+
+    /// 구문의 이름 토큰과 같은 위치에 정의된 심볼들. 위치를 모르는 선언이면 비어 있다.
+    private static func placed(_ declaration: EnclosingDeclaration, among symbols: [IndexedSymbol]) -> [IndexedSymbol] {
+        guard let name = declaration.nameLocation else { return [] }
+        let here = symbols.filter { $0.location.line == name.line && $0.location.column == name.column }
+        let labelled = labelled(declaration, among: here)
+        return labelled.isEmpty ? sameBase(declaration, among: here) : labelled
+    }
+
+    private static func labelled(_ declaration: EnclosingDeclaration, among symbols: [IndexedSymbol]) -> [IndexedSymbol] {
+        symbols.filter { normalizingInitializer($0.name) == declaration.indexName }
+    }
+
+    private static func sameBase(_ declaration: EnclosingDeclaration, among symbols: [IndexedSymbol]) -> [IndexedSymbol] {
+        symbols.filter { GraphNode.baseName(ofIndexName: $0.name) == declaration.name }
     }
 
     /// 실패 가능 이니셜라이저의 `init?(…)` 와 `init!(…)` 를 `init(…)` 으로 맞춘다. 구문 쪽 이름에는 물음표가 없다.
@@ -926,8 +972,12 @@ struct BridgeSymbolResolver {
     /// 가장 가까운 줄의 후보를 고른다. 거리가 같은 후보가 다른 USR 로 여럿이면 어느 쪽도
     /// 증거가 아니므로 둘 다 버린다 — USR 사전순 선택은 결정적이지만 틀릴 수 있다.
     private static func nearest(_ declaration: EnclosingDeclaration, among symbols: [IndexedSymbol]) -> IndexedSymbol? {
-        let best = symbols.map { abs($0.location.line - declaration.line) }.min()
-        let winners = symbols.filter { abs($0.location.line - declaration.line) == best }
+        let winners = closest(declaration, among: symbols)
         return Set(winners.map(\.usr)).count == 1 ? winners.first : nil
+    }
+
+    private static func closest(_ declaration: EnclosingDeclaration, among symbols: [IndexedSymbol]) -> [IndexedSymbol] {
+        let best = symbols.map { abs($0.location.line - declaration.line) }.min()
+        return symbols.filter { abs($0.location.line - declaration.line) == best }
     }
 }

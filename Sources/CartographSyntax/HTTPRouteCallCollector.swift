@@ -52,8 +52,12 @@ private enum HTTPWrapperMatch {
     case match
     /// 구성된 경로 매개변수가 기본값이라 호출에서 생략됐다. 명시 경로 래퍼보다 뒤에서 고른다.
     case defaultPath
+    /// 함수의 이름과 레이블은 맞지만 구성된 경로 인자가 호출에 없다. 다른 오버로드를 가리키는 선언일 수 있어 맨 뒤에 고른다.
+    case missingPath
     /// 이름·레이블은 맞지만 수신자 타입을 증명하지 못했다. 사실로 내지 않고 센다.
     case unproven
+    /// 소유 타입의 생성자인 것은 맞지만 구성된 경로 인자가 없다. 사실로 내지 못하므로 센다.
+    case unmatchedOwner
     case none
 }
 
@@ -76,8 +80,12 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     /// 프로젝트 프로토콜을 훑어 준수 이름을 계산한 횟수. 함수마다 계산하면 스캔이 파일 수의 제곱으로 늘어
     /// 테스트가 어댑터 후보에서만 계산하는지 센다.
     var conformanceQueries = 0
+    /// 호출의 레이블을 래퍼의 시그니처 후보와 대조한 횟수. 후보를 모으려면 프로젝트의 모든 타입 이름을 훑으므로, 래퍼와
+    /// 무관한 호출마다 하면 스캔이 호출 수와 타입 수의 곱으로 는다. 테스트가 이름이 다른 호출에서 0 인지 센다.
+    private(set) var signatureQueries = 0
+    private(set) var functionNames = HTTPFunctionNameScope()
 
-    private let wrappers: [HTTPWrapperDeclaration]
+    let wrappers: [HTTPWrapperDeclaration]
     let surface: HTTPDeclarationSurface
     let converter: SourceLocationConverter
     let bindings: BindingCollector
@@ -91,6 +99,8 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     private var declarations: [EnclosingDeclaration] = []
     /// 감싸는 타입 이름의 스택. `symbol.qualifiedName` 과 소유 타입 대조에 쓴다.
     private var typeNames: [String] = []
+    /// 이름으로 가리킬 수 없는 타입(`extension [String]`)을 확장한 깊이. 그 안의 자리는 파일과 줄만 적는다.
+    private var unidentifiedTypeDepth = 0
 
     init(
         wrappers: [HTTPWrapperDeclaration], converter: SourceLocationConverter, bindings: BindingCollector,
@@ -112,10 +122,13 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
 
     // MARK: 선언 문맥
 
-    private func pushType(_ name: String, node: some SyntaxProtocol) -> SyntaxVisitorContinueKind {
-        let unescaped = SyntaxIdentifiers.unescaped(name)
-        pushDeclaration(name: unescaped, indexName: unescaped, node: node)
-        typeNames.append(unescaped)
+    private func pushType(_ token: TokenSyntax, node: some SyntaxProtocol) -> SyntaxVisitorContinueKind {
+        pushType(SyntaxIdentifiers.unescaped(token.text), token: token, node: node)
+    }
+
+    private func pushType(_ name: String, token: TokenSyntax?, node: some SyntaxProtocol) -> SyntaxVisitorContinueKind {
+        pushDeclaration(name: name, indexName: name, token: token, node: node)
+        typeNames.append(name)
         return .visitChildren
     }
 
@@ -124,60 +137,70 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         declarations.removeLast()
     }
 
-    private func pushDeclaration(name: String, indexName: String, node: some SyntaxProtocol) {
+    /// - Parameter token: 인덱스가 정의 위치로 적는 이름 토큰. 속성·수식어 때문에 선언의 첫 줄과 다를 수 있다.
+    private func pushDeclaration(name: String, indexName: String, token: TokenSyntax?, node: some SyntaxProtocol) {
         let start = node.startLocation(converter: converter)
         let end = node.endLocation(converter: converter)
         declarations.append(EnclosingDeclaration(
             name: name, indexName: indexName, qualifiedName: (typeNames + [name]).joined(separator: "."),
             line: start.line,
             start: CartographCore.SourceLocation(path: path, line: start.line, column: start.column),
-            end: CartographCore.SourceLocation(path: path, line: end.line, column: end.column)
+            end: CartographCore.SourceLocation(path: path, line: end.line, column: end.column),
+            nameLocation: token.map { location(of: $0) }
         ))
     }
 
-    override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind { pushType(node.name.text, node: node) }
+    override func visit(_ node: ClassDeclSyntax) -> SyntaxVisitorContinueKind { pushType(node.name, node: node) }
     override func visitPost(_: ClassDeclSyntax) { popType() }
-    override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind { pushType(node.name.text, node: node) }
+    override func visit(_ node: StructDeclSyntax) -> SyntaxVisitorContinueKind { pushType(node.name, node: node) }
     override func visitPost(_: StructDeclSyntax) { popType() }
-    override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind { pushType(node.name.text, node: node) }
+    override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind { pushType(node.name, node: node) }
     override func visitPost(_: EnumDeclSyntax) { popType() }
-    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind { pushType(node.name.text, node: node) }
+    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind { pushType(node.name, node: node) }
     override func visitPost(_: ActorDeclSyntax) { popType() }
     override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
-        pushType(node.extendedType.trimmedDescription, node: node)
+        let name = HTTPSyntax.extendedTypeName(node.extendedType)
+        if !name.isIdentified { unidentifiedTypeDepth += 1 }
+        return pushType(name.text, token: HTTPSyntax.extendedTypeToken(node.extendedType), node: node)
     }
-    override func visitPost(_: ExtensionDeclSyntax) { popType() }
+    override func visitPost(_ node: ExtensionDeclSyntax) {
+        if !HTTPSyntax.extendedTypeName(node.extendedType).isIdentified { unidentifiedTypeDepth -= 1 }
+        popType()
+    }
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         let base = SyntaxIdentifiers.unescaped(node.name.text)
         recordRouterRequestBuilder(node, name: base)
         recordURLRewritingAdapter(node, name: base)
-        pushDeclaration(name: base, indexName: RuntimeSyntaxNames.indexName(base, parameters: node.signature.parameterClause.parameters), node: node)
+        pushDeclaration(name: base, indexName: RuntimeSyntaxNames.indexName(base, parameters: node.signature.parameterClause.parameters),
+                        token: node.name, node: node)
         return .visitChildren
     }
     override func visitPost(_: FunctionDeclSyntax) { declarations.removeLast() }
 
     override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
-        pushDeclaration(name: "init", indexName: RuntimeSyntaxNames.indexName("init", parameters: node.signature.parameterClause.parameters), node: node)
+        pushDeclaration(name: "init", indexName: RuntimeSyntaxNames.indexName("init", parameters: node.signature.parameterClause.parameters),
+                        token: node.initKeyword, node: node)
         return .visitChildren
     }
     override func visitPost(_: InitializerDeclSyntax) { declarations.removeLast() }
 
     /// 계산 프로퍼티나 `lazy var` 초기식 안의 호출은 그 프로퍼티에 귀속시킨다. 지역 변수는 정점이 없다.
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
-        guard let name = Self.memberVariableName(node) else { return .visitChildren }
+        guard let token = Self.memberVariableName(node) else { return .visitChildren }
+        let name = SyntaxIdentifiers.unescaped(token.text)
         recordRouterMember(node, name: name)
-        pushDeclaration(name: name, indexName: name, node: node)
+        pushDeclaration(name: name, indexName: name, token: token, node: node)
         return .visitChildren
     }
     override func visitPost(_ node: VariableDeclSyntax) {
         if Self.memberVariableName(node) != nil { declarations.removeLast() }
     }
 
-    private static func memberVariableName(_ node: VariableDeclSyntax) -> String? {
-        guard let name = node.bindings.first?.pattern.as(IdentifierPatternSyntax.self)?.identifier.text,
+    private static func memberVariableName(_ node: VariableDeclSyntax) -> TokenSyntax? {
+        guard let name = node.bindings.first?.pattern.as(IdentifierPatternSyntax.self)?.identifier,
               !DeclarationCollector.isInsideBody(node) else { return nil }
-        return SyntaxIdentifiers.unescaped(name)
+        return name
     }
 
     // MARK: 호출
@@ -188,8 +211,8 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     }
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
-        if let (index, declaration) = matchWrapper(node) {
-            emitWrapperCall(node, index: index, declaration: declaration)
+        if let choice = matchWrapper(node) {
+            emitWrapperCall(node, choice: choice)
         } else if HTTPSyntax.isFoundationInitializer(node, type: "URLRequest"),
                   let url = node.arguments.first(where: { $0.label?.text == "url" }), !Self.isPageLoad(node) {
             // Alamofire 의 `URLRequest(url:method:headers:)` 는 `URLConvertible`(문자열 포함)을 받는다.
@@ -208,24 +231,36 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     // MARK: 선언된 래퍼
 
     /// 호출이 어느 래퍼 선언과 맞는지. 이름·레이블만 맞고 수신자를 증명하지 못한 호출은 센다.
-    private func matchWrapper(_ node: FunctionCallExprSyntax) -> (Int, HTTPWrapperDeclaration)? {
+    private func matchWrapper(_ node: FunctionCallExprSyntax) -> HTTPWrapperChoice? {
         guard !wrappers.isEmpty, let callee = HTTPCallee(node.calledExpression) else { return nil }
+        let labels = HTTPSyntax.labels(node.arguments)
         var isUnproven = false
-        var defaultPathMatch: (Int, HTTPWrapperDeclaration)?
+        var isUnmatchedOwner = false
+        var explicit: [HTTPWrapperCandidate] = []
+        var omitted: [HTTPWrapperCandidate] = []
+        var missing: HTTPWrapperCandidate?
         for (index, declaration) in wrappers.enumerated() {
             let match = declaration.kind == .constructor
                 ? constructorMatch(declaration, callee: callee, node: node)
                 : functionMatch(declaration, callee: callee, node: node)
             switch match {
-            case .match: return (index, declaration)
-            case .defaultPath:
-                if defaultPathMatch == nil { defaultPathMatch = (index, declaration) }
+            case .match: explicit.append(HTTPWrapperCandidate(index: index, declaration: declaration, labels: labels))
+            case .defaultPath: omitted.append(HTTPWrapperCandidate(index: index, declaration: declaration, labels: labels))
+            case .missingPath:
+                missing = missing ?? HTTPWrapperCandidate(index: index, declaration: declaration, labels: labels)
             case .unproven: isUnproven = true
+            case .unmatchedOwner: isUnmatchedOwner = true
             case .none: continue
             }
         }
-        if let defaultPathMatch { return defaultPathMatch }
-        if isUnproven { counts.unprovenReceiverCalls += 1 }
+        if let choice = chooseWrapper(explicit, node: node) { return choice }
+        if let candidate = Self.mostSpecific(omitted) ?? missing { return HTTPWrapperChoice(candidate) }
+        if isUnproven { counts.unprovenReceiverSites.append(site(of: node)) }
+        // 래퍼 본문 안의 위임(`self.init(…)`)은 호출 지점이 아니다.
+        if isUnmatchedOwner, !isInsideDeclaredWrapper(node) {
+            let names = labels.enumerated().map { $0.element ?? "argument \($0.offset)" }
+            counts.unmatchedConstructorSites.append(site(of: node, names: names))
+        }
         return nil
     }
 
@@ -240,7 +275,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         case let .plain(name):
             isOwner = name == "Self" ? declaration.ownerMatches(chain) : declaration.ownerMatches([name])
         case let .member(base, name):
-            if Self.isSelfReference(base) {
+            if HTTPSyntax.isSelfReference(base) {
                 isOwner = name == "init" && declaration.ownerMatches(chain)
             } else if let dotted = HTTPSyntax.dottedName(base) {
                 isOwner = declaration.ownerMatches(name == "init" ? dotted : dotted + [name])
@@ -255,38 +290,70 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
                 }
         }
         guard isOwner else { return .none }
-        let labels = node.arguments.map { $0.label.map { SyntaxIdentifiers.unescaped($0.text) } }
+        let labels = HTTPSyntax.labels(node.arguments)
         if HTTPWrapperBinding.argumentIndex(for: declaration.pathArg, labels: labels) != nil {
-            return labelsCompatible(node, declaration) ? .match : .none
+            return acceptsLabels(labels, of: declaration, isReceiverKnown: true)
+                ? .match : unmatched(declaration, callee: callee, node: node)
         }
-        return surface.acceptsOmittedPath(of: declaration, labels: labels) ? .defaultPath : .none
+        return surface.acceptsOmittedPath(of: declaration, labels: labels)
+            ? .defaultPath : unmatched(declaration, callee: callee, node: node)
     }
 
-    /// `name(` 은 소유 타입 안(또는 모듈 함수), `self.name(`·`Owner.name(` 은 증명된 소유자,
+    /// 소유 타입은 맞고 경로 인자가 맞지 않는 생성자 호출. 문맥 타입을 모르는 암시적 `.init(` 은 세지 않는다.
+    private func unmatched(
+        _ declaration: HTTPWrapperDeclaration, callee: HTTPCallee, node: FunctionCallExprSyntax
+    ) -> HTTPWrapperMatch {
+        if case .implicit = callee { return .none }
+        return surface.cannotConstruct(
+            declaration, labels: HTTPSyntax.labels(node.arguments), trailingClosures: HTTPSyntax.trailingClosureCount(node)
+        ) ? .none : .unmatchedOwner
+    }
+
+    /// `name(` 은 매개변수나 지역 선언이 가리지 않은 소유 타입 안(또는 모듈 함수), `self.name(`·`Owner.name(` 은 증명된 소유자,
     /// 그 밖의 수신자는 타입 표기나 생성자 바인딩으로 타입을 증명했을 때만 맞는다.
     private func functionMatch(_ declaration: HTTPWrapperDeclaration, callee: HTTPCallee, node: FunctionCallExprSyntax) -> HTTPWrapperMatch {
-        guard callee.name == declaration.name, labelsCompatible(node, declaration) else { return .none }
-        let isModuleFunction = surface.chains(matching: declaration).isEmpty
+        let receiver = functionReceiverMatch(declaration, callee: callee, node: node)
+        guard receiver != .none else { return .none }
+        let labels = HTTPSyntax.labels(node.arguments)
+        guard acceptsLabels(labels, of: declaration, isReceiverKnown: receiver == .match) else { return .none }
+        if receiver == .unproven { return isLikelyWrapperCall(node, declaration) ? .unproven : .none }
+        return HTTPWrapperBinding.argumentIndex(for: declaration.pathArg, labels: labels) == nil ? .missingPath : .match
+    }
+
+    private func acceptsLabels(_ labels: [String?], of declaration: HTTPWrapperDeclaration, isReceiverKnown: Bool) -> Bool {
+        signatureQueries += 1
+        return surface.acceptsLabels(labels, of: declaration, isReceiverKnown: isReceiverKnown)
+    }
+
+    /// 이름과 수신자만 본 결과. 수신자의 타입을 모르면 `.unproven` 이다.
+    private func functionReceiverMatch(
+        _ declaration: HTTPWrapperDeclaration, callee: HTTPCallee, node: FunctionCallExprSyntax
+    ) -> HTTPWrapperMatch {
+        guard callee.name == declaration.name else { return .none }
         switch callee {
         case .plain:
-            if isModuleFunction { return declaresMethod(named: declaration.name) ? .none : .match }
-            return declaration.ownerMatches(chain) ? .match : .none
+            let isModuleFunction = surface.chains(matching: declaration).isEmpty
+            let isOwned = isModuleFunction ? !declaresMethod(named: declaration.name) : declaration.ownerMatches(chain)
+            guard isOwned else { return .none }
+            return functionNames.hides(declaration.name, at: node) { namesOwner($0, of: declaration) == true } ? .none : .match
         case let .member(base, _):
-            if Self.isSelfReference(base) { return declaration.ownerMatches(chain) ? .match : .none }
-            if let dotted = HTTPSyntax.dottedName(base), dotted.first?.first?.isUppercase == true {
-                return declaration.ownerMatches(dotted) ? .match : .none
-            }
-            if receiverType(of: base).map({ declaration.ownerMatches([$0]) }) == true { return .match }
-            return isLikelyWrapperCall(node, declaration) ? .unproven : .none
+            if let isOwner = HTTPSyntax.dottedName(base).flatMap({ namesOwner($0, of: declaration) }) { return isOwner ? .match : .none }
+            return receiverType(of: base).map({ declaration.ownerMatches([$0]) }) == true ? .match : .unproven
         case .implicit:
             return .none
         }
     }
 
+    /// `self`·`Self`·타입 이름으로 적은 수신자가 래퍼의 소유 타입인지. 값의 이름이면 nil 이다.
+    private func namesOwner(_ receiver: [String], of declaration: HTTPWrapperDeclaration) -> Bool? {
+        if receiver == ["self"] || receiver == ["Self"] { return declaration.ownerMatches(chain) }
+        return receiver.first?.first?.isUppercase == true ? declaration.ownerMatches(receiver) : nil
+    }
+
     /// 수신자를 증명하지 못한 호출을 세어도 되는지. 시그니처를 알면 레이블 일치가, 모르면 경로
     /// 레이블이 근거다. 근거 없이 세면 `subject.send(value)` 같은 동명 호출이 경보를 만든다.
     private func isLikelyWrapperCall(_ node: FunctionCallExprSyntax, _ declaration: HTTPWrapperDeclaration) -> Bool {
-        if !surface.signatures(of: declaration).isEmpty { return true }
+        if surface.hasSignatures(of: declaration) { return true }
         guard let label = declaration.pathArg.label else { return false }
         return node.arguments.contains { $0.label?.text == label }
     }
@@ -296,28 +363,12 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         !chain.isEmpty && surface.functions[chain.joined(separator: ".") + "\0" + name] != nil
     }
 
-    /// 호출의 인자 레이블이 선언된 시그니처 중 하나와 순서대로 맞는지. 기본값 있는 인자는 건너뛸 수 있다.
-    private func labelsCompatible(_ node: FunctionCallExprSyntax, _ declaration: HTTPWrapperDeclaration) -> Bool {
-        let signatures = surface.signatures(of: declaration)
-        guard !signatures.isEmpty else { return true }
-        let labels = node.arguments.map { $0.label.map { SyntaxIdentifiers.unescaped($0.text) } }
-        return signatures.contains { signature in
-            var position = 0
-            for label in labels {
-                while position < signature.count, signature[position] != label { position += 1 }
-                guard position < signature.count else { return false }
-                position += 1
-            }
-            return true
-        }
-    }
-
     /// 수신자 식의 타입 이름. 파일 안에서 한 가지로만 표기됐거나 생성자로 묶였을 때만 안다.
     func receiverType(of base: ExprSyntax) -> String? {
         let name: String
         if let reference = base.as(DeclReferenceExprSyntax.self) {
             name = SyntaxIdentifiers.unescaped(reference.baseName.text)
-        } else if let member = base.as(MemberAccessExprSyntax.self), let owner = member.base, Self.isSelfReference(owner) {
+        } else if let member = base.as(MemberAccessExprSyntax.self), let owner = member.base, HTTPSyntax.isSelfReference(owner) {
             name = SyntaxIdentifiers.unescaped(member.declName.baseName.text)
         } else {
             return nil
@@ -328,158 +379,85 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
             return instance.split(separator: ".").last.map(String.init)
         }
         // 프로퍼티가 다른 파일(주 선언)에 표기되고 호출은 익스텐션에 있는 흔한 모양.
-        return surface.memberType(named: name, in: context.enclosingTypes)
-    }
-
-    private static func isSelfReference(_ expression: ExprSyntax) -> Bool {
-        let text = expression.as(DeclReferenceExprSyntax.self)?.baseName.text
-        return text == "self" || text == "Self"
+        return surface.memberType(named: name, in: HTTPSyntax.surfaceTypes(of: base))
     }
 
     /// 선언된 래퍼 호출 하나를 사실로 낸다.
-    private func emitWrapperCall(_ node: FunctionCallExprSyntax, index: Int, declaration: HTTPWrapperDeclaration) {
+    private func emitWrapperCall(_ node: FunctionCallExprSyntax, choice: HTTPWrapperChoice) {
         // 래퍼 자신의 본문(편의 이니셜라이저의 위임 등)은 호출 지점이 아니다.
         guard !isInsideDeclaredWrapper(node) else { return }
+        let declaration = choice.declaration
         let context = HTTPSyntax.context(of: node)
         let arguments = node.arguments.map { (label: $0.label.map { SyntaxIdentifiers.unescaped($0.text) }, expression: $0.expression) }
         let method = HTTPWrapperBinding.method(for: declaration, arguments: arguments.map {
             HTTPWrapperCallArgument(label: $0.label, value: argumentValue($0.expression, context: context))
         })
         guard let pathIndex = HTTPWrapperBinding.argumentIndex(for: declaration.pathArg, labels: arguments.map(\.label)) else {
-            if !declaration.pathSuffix.isEmpty { counts.wrapperSuffixUnresolved += 1 }
+            if !declaration.pathSuffix.isEmpty { counts.wrapperSuffixUnresolvedSites.append(site(of: node)) }
             emit(.init(template: nil, pathAnchor: declaration.pathAnchor), method: method, source: nil,
                  service: declaration.service, node: node)
-            callsByWrapper[index, default: 0] += 1
+            callsByWrapper[choice.index, default: 0] += 1
             return
         }
-        let pathExpression = arguments[pathIndex].expression
-        let hasTrailingClosures = node.trailingClosure != nil || !node.additionalTrailingClosures.isEmpty
-        let parts = implicitEnumPathParts(
-            pathExpression, declaration: declaration, labels: arguments.map(\.label),
-            hasTrailingClosures: hasTrailingClosures, context: context
-        )
-            ?? parts(of: pathExpression, context: context)
-        guard recordPassThrough(parts, node: node) == .none else { return }
-        let baseResolution = HTTPRouteURLResolver.resolve(
-            parts.map(\.part), join: .wrapper(declaration.pathAnchor)
-        )
-            ?? .init(template: nil, pathAnchor: declaration.pathAnchor)
-        let suffix = wrapperSuffixExpansion(declaration, arguments: arguments, context: context)
-        let resolution = HTTPWrapperSuffixComposer.append(suffix, to: baseResolution)
-        if suffix == .dynamic
-            || (!declaration.pathSuffix.isEmpty && resolution.isDynamic) {
-            counts.wrapperSuffixUnresolved += 1
+        let paths = wrapperPaths(arguments[pathIndex].expression, node: node) { [self] expression in
+            implicitEnumPathParts(
+                expression, declaration: declaration, labels: arguments.map(\.label),
+                hasTrailingClosures: HTTPSyntax.trailingClosureCount(node) > 0
+            ) ?? parts(of: expression, context: context)
         }
-        emit(resolution, method: method, source: pathExpression, service: declaration.service, node: node)
-        callsByWrapper[index, default: 0] += 1
+        guard !paths.isEmpty else { return }
+        emitWrapperPaths(paths, method: method, choice: choice, node: node, arguments: arguments, context: context)
+        callsByWrapper[choice.index, default: 0] += 1
+    }
+
+    /// 읽은 경로마다 suffix 를 붙여 사실로 낸다. 후보가 여럿이어도 빈틈은 호출당 한 번만 센다.
+    private func emitWrapperPaths(
+        _ paths: [HTTPWrapperPath], method: String?, choice: HTTPWrapperChoice, node: FunctionCallExprSyntax,
+        arguments: HTTPWrapperArguments, context: BindingCollector.Context
+    ) {
+        let declaration = choice.declaration
+        let suffix = readWrapperSuffix(
+            choice, arguments: arguments, trailingClosures: HTTPSyntax.trailingClosureCount(node), context: context
+        )
+        let unproven = HTTPRouteResolution(template: nil, pathAnchor: declaration.pathAnchor)
+        let resolved = paths.map { path in
+            let base = HTTPRouteURLResolver.resolve(path.parts.map(\.part), join: .wrapper(declaration.pathAnchor)) ?? unproven
+            return (base: base, composed: HTTPWrapperSuffixComposer.append(suffix.expansion, to: base), source: path.source)
+        }
+        if !suffix.undeclared.isEmpty {
+            counts.undeclaredSuffixSites.append(site(of: node, names: suffix.undeclared))
+        } else if suffix.expansion == .dynamic
+            || (!declaration.pathSuffix.isEmpty && resolved.contains(where: \.composed.isDynamic)) {
+            counts.wrapperSuffixUnresolvedSites.append(site(of: node, names: suffix.unresolved))
+        }
+        let gaps = wrapperPathGaps(declaration, node: node, arguments: arguments)
+        if resolved.contains(where: { !$0.composed.isDynamic }) { countPathGaps(gaps, node: node) }
+        var emitted: Set<RouteCallFact> = []
+        for path in resolved {
+            let resolution = if !gaps.blocksPath {
+                path.composed
+            } else if gaps.keepsPrefix {
+                HTTPWrapperSuffixComposer.withholding(path.base)
+            } else {
+                unproven
+            }
+            let fact = fact(resolution, method: method, source: path.source, service: declaration.service, node: node)
+            guard emitted.insert(fact).inserted else { continue }
+            calls.append(ScannedRouteCall(fact: fact, declaration: declarations.last))
+        }
     }
 
     private func implicitEnumPathParts(
         _ expression: ExprSyntax, declaration: HTTPWrapperDeclaration, labels: [String?],
-        hasTrailingClosures: Bool, context: BindingCollector.Context
+        hasTrailingClosures: Bool
     ) -> [HTTPScannedPart]? {
         let value = BindingCollector.unparenthesized(expression)
         guard let member = value.as(MemberAccessExprSyntax.self), member.base == nil else { return nil }
         guard !hasTrailingClosures else { return [.value(value)] }
         guard let type = surface.pathTypes(of: declaration, labels: labels).first else { return [.value(value)] }
         guard let raw = surface.rawValue(ofCase: SyntaxIdentifiers.unescaped(member.declName.baseName.text), inTypeNamed: type),
-              !isLexicalTypeShadow(named: type.first ?? "", expression: value, context: context) else { return [.value(value)] }
+              !isLexicalTypeShadow(named: type.first ?? "", expression: value) else { return [.value(value)] }
         return [.literal(raw)]
-    }
-
-    private func wrapperSuffixExpansion(
-        _ declaration: HTTPWrapperDeclaration,
-        arguments: [(label: String?, expression: ExprSyntax)],
-        context: BindingCollector.Context
-    ) -> HTTPWrapperSuffixComposer.Expansion {
-        var segments: [HTTPWrapperSuffixComposer.Segment] = []
-        for suffix in declaration.pathSuffix {
-            switch suffix {
-            case let .literal(text):
-                segments.append(.literal(text))
-            case let .argument(binding, shape):
-                guard let index = HTTPWrapperBinding.argumentIndex(
-                    for: binding, labels: arguments.map(\.label)
-                ) else { return .dynamic }
-                let expression = arguments[index].expression
-                switch shape {
-                case .scalar:
-                    guard let segment = wrapperSuffixScalar(
-                        expression, context: context, remaining: HTTPWrapperSuffixComposer.maximumExpandedSegments
-                    ) else { return .dynamic }
-                    segments.append(segment)
-                case .array:
-                    guard let expanded = wrapperSuffixArray(
-                        expression, context: context, remaining: HTTPWrapperSuffixComposer.maximumExpandedSegments
-                    ) else { return .dynamic }
-                    segments.append(contentsOf: expanded)
-                }
-            }
-            if segments.count > HTTPWrapperSuffixComposer.maximumExpandedSegments {
-                return .dynamic
-            }
-        }
-        return .segments(segments)
-    }
-
-    /// scalar 선언은 값의 실행 시 문자열을 몰라도 segment 하나라는 모델 주장을 보존한다.
-    private func wrapperSuffixScalar(
-        _ expression: ExprSyntax,
-        context: BindingCollector.Context,
-        remaining: Int
-    ) -> HTTPWrapperSuffixComposer.Segment? {
-        guard remaining > 0 else { return nil }
-        let value = wrapperSuffixValue(expression)
-        guard !isNonScalarSuffixValue(value) else { return nil }
-        let resolved = bindings.resolveString(value, in: context)
-        if !resolved.isDynamic { return .literal(resolved.text) }
-        if let bound = bindings.constantExpression(for: value, in: context) {
-            return wrapperSuffixScalar(
-                bound.expression, context: bound.context, remaining: remaining - 1
-            )
-        }
-        return .value
-    }
-
-    /// array 선언은 길이를 증명한 배열 리터럴만 펼친다. 빈 배열은 segment를 추가하지 않는다.
-    private func wrapperSuffixArray(
-        _ expression: ExprSyntax,
-        context: BindingCollector.Context,
-        remaining: Int
-    ) -> [HTTPWrapperSuffixComposer.Segment]? {
-        guard remaining > 0 else { return nil }
-        let value = wrapperSuffixValue(expression)
-        if let array = value.as(ArrayExprSyntax.self) {
-            guard array.elements.count <= HTTPWrapperSuffixComposer.maximumExpandedSegments else { return nil }
-            var result: [HTTPWrapperSuffixComposer.Segment] = []
-            for element in array.elements {
-                guard let segment = wrapperSuffixScalar(
-                    element.expression, context: context, remaining: remaining - 1
-                ) else { return nil }
-                result.append(segment)
-            }
-            return result
-        }
-        guard let bound = bindings.constantExpression(for: value, in: context) else { return nil }
-        return wrapperSuffixArray(
-            bound.expression, context: bound.context, remaining: remaining - 1
-        )
-    }
-
-    private func wrapperSuffixValue(_ expression: ExprSyntax) -> ExprSyntax {
-        var value = HTTPSyntax.unwrapped(expression)
-        while let cast = value.as(AsExprSyntax.self) {
-            value = HTTPSyntax.unwrapped(cast.expression)
-        }
-        return value
-    }
-
-    private func isNonScalarSuffixValue(_ expression: ExprSyntax) -> Bool {
-        expression.is(NilLiteralExprSyntax.self)
-            || expression.is(ArrayExprSyntax.self)
-            || expression.is(DictionaryExprSyntax.self)
-            || expression.is(TupleExprSyntax.self)
-            || expression.is(ClosureExprSyntax.self)
     }
 
     /// 인자 값의 모양. 동사 판정에 필요한 만큼만 가른다.
@@ -542,7 +520,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         guard recordPassThrough(url.parts, node: node) == .none else { return }
         guard url.parts.contains(where: \.isMeaningfulLiteral),
               let resolution = HTTPRouteURLResolver.resolve(url.parts.map(\.part), join: url.join) else {
-            counts.unreadableSinks += 1
+            counts.unreadableSinkSites.append(site(of: node))
             return
         }
         emit(resolution, method: method, source: source, service: nil, node: node)
@@ -702,7 +680,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         if let text = bindings.resolvedValue(of: value) { return [.literal(text)] }
         // 지역 타입 이름은 기존 상수 바인딩의 전역 멤버 치환도 막아야 한다.
         if let root = HTTPSyntax.dottedName(value)?.first,
-           isLexicalTypeShadow(named: root, expression: value, context: context) { return [.value(value)] }
+           isLexicalTypeShadow(named: root, expression: value) { return [.value(value)] }
         if let raw = enumRawValue(value, context: context) { return [.literal(raw)] }
         if let member = value.as(MemberAccessExprSyntax.self),
            let base = member.base.flatMap(HTTPSyntax.dottedName),
@@ -740,14 +718,12 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     ) -> Bool {
         guard let root = type.first, !["self", "Self"].contains(root) else { return true }
         guard !bindings.hasBinding(named: root, in: context) else { return false }
-        return !isLexicalTypeShadow(named: root, expression: expression, context: context)
+        return !isLexicalTypeShadow(named: root, expression: expression)
     }
 
     /// 값 바인딩과 별개로 현재 문맥의 타입 이름이 전역 타입을 가리는지 확인한다.
-    private func isLexicalTypeShadow(
-        named name: String, expression: ExprSyntax, context: BindingCollector.Context
-    ) -> Bool {
-        if context.enclosingTypes.contains(where: { surface.associatedTypeNames(in: $0).contains(name) }) {
+    private func isLexicalTypeShadow(named name: String, expression: ExprSyntax) -> Bool {
+        if HTTPSyntax.surfaceTypes(of: expression).contains(where: { surface.associatedTypeNames(in: $0).contains(name) }) {
             return true
         }
         var current = expression.parent
@@ -869,15 +845,20 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     /// 매개변수 뒤에 경로 리터럴이 붙으면(`"\(base)/items"`) 그 매개변수는 base 식이고 경로는
     /// 읽힌다. 뒤가 없거나 query·fragment 뿐일 때만 경로 전체가 매개변수에서 온다.
     func recordPassThrough(_ parts: [HTTPScannedPart], node: FunctionCallExprSyntax) -> HTTPPassThrough {
+        let outcome = passThrough(parts, node: node)
+        if outcome == .undeclared { counts.undeclaredWrapperSites.append(site(of: node)) }
+        return outcome
+    }
+
+    /// 조각들이 매개변수를 그대로 흘려보내는지. 세지는 않는다.
+    func passThrough(_ parts: [HTTPScannedPart], node: FunctionCallExprSyntax) -> HTTPPassThrough {
         guard let first = parts.first, first.part.isValue, let expression = first.expression else { return .none }
         let nextLiteral = parts.dropFirst().lazy.compactMap { part -> String? in
             if case let .literal(text) = part.part { return text }
             return nil
         }.first
         if let nextLiteral, !nextLiteral.hasPrefix("?"), !nextLiteral.hasPrefix("#") { return .none }
-        let outcome = passThrough(expression, node: node)
-        if outcome == .undeclared { counts.undeclaredWrapperSinks += 1 }
-        return outcome
+        return passThrough(expression, node: node)
     }
 
     /// 읽지 못한 URL 식. 매개변수 통과가 아니면 읽지 못한 싱크로 센다.
@@ -887,8 +868,8 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     func recordOpaque(_ expression: ExprSyntax, node: FunctionCallExprSyntax) {
         switch passThrough(expression, node: node) {
         case .none where takesDeclaredDescriptor(node): break
-        case .none: counts.unreadableSinks += 1
-        case .undeclared: counts.undeclaredWrapperSinks += 1
+        case .none: counts.unreadableSinkSites.append(site(of: node))
+        case .undeclared: counts.undeclaredWrapperSites.append(site(of: node))
         case .covered: break
         }
     }
@@ -908,15 +889,33 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
 
     // MARK: 내보내기
 
-    func emit(_ resolution: HTTPRouteResolution, method: String?, source: ExprSyntax?, service: String?, node: FunctionCallExprSyntax) {
+    /// 한계로 셀 자리. 이름은 래퍼로 선언할 때 필요한 소유 타입과 레이블까지 적는다.
+    func site(of node: some SyntaxProtocol, names: [String] = []) -> RouteCallSite {
+        RouteCallSite(
+            location: location(of: node), declaration: unidentifiedTypeDepth > 0 ? nil : declarations.last?.labelledName,
+            names: names
+        )
+    }
+
+    func location(of node: some SyntaxProtocol) -> CartographCore.SourceLocation {
         let start = converter.location(for: node.positionAfterSkippingLeadingTrivia)
-        let fact = RouteCallFact(
+        return CartographCore.SourceLocation(path: path, line: start.line, column: start.column)
+    }
+
+    func emit(_ resolution: HTTPRouteResolution, method: String?, source: ExprSyntax?, service: String?, node: FunctionCallExprSyntax) {
+        calls.append(ScannedRouteCall(
+            fact: fact(resolution, method: method, source: source, service: service, node: node), declaration: declarations.last
+        ))
+    }
+
+    private func fact(
+        _ resolution: HTTPRouteResolution, method: String?, source: ExprSyntax?, service: String?, node: FunctionCallExprSyntax
+    ) -> RouteCallFact {
+        RouteCallFact(
             resolution: resolution, method: method,
             dynamicText: resolution.isDynamic ? source.flatMap(HTTPSyntax.sanitizedText) : nil,
-            service: service, isTestSource: isTestSource,
-            location: CartographCore.SourceLocation(path: path, line: start.line, column: start.column)
+            service: service, isTestSource: isTestSource, location: location(of: node)
         )
-        calls.append(ScannedRouteCall(fact: fact, declaration: declarations.last))
     }
 }
 

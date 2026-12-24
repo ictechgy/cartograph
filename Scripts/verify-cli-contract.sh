@@ -369,6 +369,11 @@ expect_status 2 "빈 인덱스: cycles"    cycles --strict --project "$EMPTY"
 expect_status 2 "빈 인덱스: rules"     rules  --strict --project "$EMPTY"
 expect_status 2 "빈 인덱스: check"     check --strict --project "$EMPTY"
 expect_status 2 "빈 인덱스: snapshot"  snapshot --project "$EMPTY"
+# routes 는 자동 탐색한 빈 스토어를 이유로 적고 이어 가지만, 이름 붙인 스토어가 비었으면 틀린 경로로 본다.
+expect_status 0 "빈 인덱스: 자동 탐색한 호출" routes --project "$EMPTY"
+expect_status 2 "빈 인덱스: 명시한 스토어의 호출" routes --project "$EMPTY" --index-store "$EMPTY/.build/index/store"
+expect_status 0 "빈 인덱스 허용: 명시한 스토어의 호출" routes --project "$EMPTY" \
+    --index-store "$EMPTY/.build/index/store" --allow-empty-index
 expect_status 64 "빈 인덱스 영향 대상 없음" impact Missing --project "$EMPTY" --allow-empty-index
 expect_status 64 "빈 인덱스 순회 root 없음" impact Missing --format language-traversal \
     --project "$EMPTY" --allow-empty-index

@@ -232,9 +232,6 @@ struct AnalysisLimitationCollector {
             + encodedDiagnosticPaths(links.compactMap { spelling.relativeDiagnosticPath($0) })
     }
 
-    static let maximumDiagnosticPaths = 64
-    static let maximumDiagnosticPathBytes = 8_192
-
     /// 모든 분석/교환 경로가 동일한 누락 범위를 전달한다. 무시 규칙은 빌드 소속 근거가 아니다.
     ///
     /// 분석 응답은 무시됐지만 색인된 소스의 참조를 따라간다는 문장을 덧붙인다. 교환 문서의 구문 스캔은 그 파일을
@@ -294,7 +291,7 @@ struct AnalysisLimitationCollector {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let items = patterns.compactMap { pattern in
-            (try? encoder.encode(pattern)).flatMap { String(data: $0, encoding: .utf8) }.map(escapedDiagnosticControls)
+            (try? encoder.encode(pattern)).flatMap { String(data: $0, encoding: .utf8) }.map(DiagnosticPathList.escapedControls)
         }
         return "[" + items.joined(separator: ",") + "]"
     }
@@ -315,39 +312,14 @@ struct AnalysisLimitationCollector {
 
     /// 프로젝트 상대 경로를 정렬·중복 제거해 경고 꼬리로 붙인다. 경로가 없으면 빈 문자열이다.
     private static func encodedDiagnosticPaths(_ paths: [String]) -> String {
-        let relative = Set(paths).sorted()
-        guard !relative.isEmpty else { return "" }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        var displayed: [String] = []
-        var bytes = 2 // JSON 배열의 대괄호.
-        for path in relative {
-            guard displayed.count < Self.maximumDiagnosticPaths,
-                  let data = try? encoder.encode(path),
-                  let encoded = String(data: data, encoding: .utf8) else { break }
-            let safe = Self.escapedDiagnosticControls(encoded)
-            let added = safe.utf8.count + (displayed.isEmpty ? 0 : 1)
-            guard bytes + added <= Self.maximumDiagnosticPathBytes else { break }
-            displayed.append(safe)
-            bytes += added
-        }
-        let omitted = relative.count - displayed.count
-        return "; paths: [" + displayed.joined(separator: ",") + "]"
-            + (omitted == 0 ? "" : "; omitted-paths: \(omitted)")
-    }
-
-    private static func escapedDiagnosticControls(_ encoded: String) -> String {
-        encoded.unicodeScalars.map { scalar in
-            CharacterSet.controlCharacters.contains(scalar)
-                ? String(scalar).utf16.map { String(format: "\\u%04X", $0) }.joined() : String(scalar)
-        }.joined()
+        DiagnosticPathList.suffix("paths", paths)
     }
 
     /// 한 번의 수집 안에서 경로 정규화와 프로젝트 기준 상대화를 경로마다 한 번만 한다.
     ///
     /// 진단 경로마다 `relative(to:)` 를 부르면 기준 경로 표기 펼치기(URL 정규화·링크 해석)까지
     /// 경로 수만큼 되풀이된다. 기준 표기는 수집을 시작할 때 한 번만 펼친다.
-    private struct PathResolver {
+    struct PathResolver {
         private var canonicalPaths: CanonicalPathMemo
         private let baseVariants: [String]
 

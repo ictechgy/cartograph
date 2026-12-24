@@ -55,10 +55,16 @@ public struct EnclosingDeclaration: Hashable, Sendable {
     /// 선언 전체 범위. 등록부 바깥 reference를 구분할 때만 사용한다.
     public let start: CartographCore.SourceLocation?
     public let end: CartographCore.SourceLocation?
+    /// 이름 토큰(`init`·확장한 타입 이름 포함)의 위치. 인덱스가 정의 위치로 적는 곳이다.
+    ///
+    /// `line` 은 선언의 첫 토큰 줄이라 속성·수식어를 앞줄에 쓰면 인덱스의 줄과 다르다. 이름이 같은 다른 선언과
+    /// 가르려면 이 위치를 맞춰야 한다. 기록하지 않는 스캐너의 선언은 nil 이다.
+    public let nameLocation: CartographCore.SourceLocation?
 
     public init(
         name: String, indexName: String, qualifiedName: String, line: Int,
-        start: CartographCore.SourceLocation? = nil, end: CartographCore.SourceLocation? = nil
+        start: CartographCore.SourceLocation? = nil, end: CartographCore.SourceLocation? = nil,
+        nameLocation: CartographCore.SourceLocation? = nil
     ) {
         self.name = name
         self.indexName = indexName
@@ -66,6 +72,12 @@ public struct EnclosingDeclaration: Hashable, Sendable {
         self.line = line
         self.start = start
         self.end = end
+        self.nameLocation = nameLocation
+    }
+
+    /// 소유 타입과 인자 레이블을 모두 적은 표기(`Client.send(path:)`).
+    var labelledName: String {
+        qualifiedName.hasSuffix(name) ? String(qualifiedName.dropLast(name.count)) + indexName : qualifiedName
     }
 }
 

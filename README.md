@@ -825,7 +825,7 @@ cartograph impact 's:3App6ClientC5fetchyyF' --format language-traversal --direct
 cartograph impact --format language-traversal --roots-from routes.json   # roots from a file (or - for stdin)
 ```
 
-This form emits one [`language-traversal` v1](../isthmus/docs/LANGUAGE-TRAVERSAL.md) document for
+This form emits one [`language-traversal` v1](https://github.com/ictechgy/isthmus/blob/main/docs/LANGUAGE-TRAVERSAL.md) document for
 `isthmus trace`. Every declaration argument is a root, in input order; pass the `symbol.usr` values
 that `routes` and `bridges` facts carry, because root ids and reached `symbol.usr` values are the
 index USRs, byte for byte. Each reached declaration lists **every** root that reaches it
@@ -1283,7 +1283,7 @@ the handler, the `@objc(CalendarManager)` on a class, the `RCT_EXPORT_METHOD(add
 `.m` file. `bridges` reads those literals out of the sources with SwiftSyntax (and scanners for
 Objective-C Flutter handlers and React Native export macros), attaches the USR the index has for
 the enclosing declaration, and writes the
-`bridge-facts` exchange format that [isthmus](../isthmus) joins with the other platform's facts.
+`bridge-facts` exchange format that [isthmus](https://github.com/ictechgy/isthmus) joins with the other platform's facts.
 
 `generatedAt` records document extraction time, not source modification or index build time.
 The shared v1/v2 contract also permits `sourceModifiedAt` for the newest observed source mtime;
@@ -1445,7 +1445,7 @@ cartograph schema --format text          # one line per fact, for a quick look
 A Swift file that runs `sqlite3_prepare_v2(db, "DELETE FROM sessions …")` references a table the
 compiler index knows nothing about — the name only ever exists inside a string literal. `schema`
 reads those literals out of the sources and writes `relation-use` facts in the same `bridge-facts`
-exchange format, with `target: "persistence"`, so [isthmus](../isthmus) can join them against the
+exchange format, with `target: "persistence"`, so [isthmus](https://github.com/ictechgy/isthmus) can join them against the
 `relation-decl` facts schemagraph produces from the live catalog: code that references a dropped
 table, or a table no code touches, becomes a check finding instead of a guess.
 
@@ -1483,9 +1483,10 @@ cartograph routes --wrappers http-wrappers.json --include-tests --format text
 
 An app rarely calls `URLSession` with a literal URL; it goes through its own endpoint type or a
 `send(path:method:)` helper, and which argument is the path is not something the source says. You
-declare those wrappers in an `http-wrappers` v1 file (the schema belongs to isthmus,
-`../isthmus/docs/HTTP-WRAPPERS.md`), and `routes` emits one `route-call` fact per call site in the
-`bridge-facts` exchange format with `target: "http"` and `roles: ["client"]`, so [isthmus](../isthmus)
+declare those wrappers in an `http-wrappers` v1 or v2 file (the schema belongs to isthmus,
+[`HTTP-WRAPPERS.md`](https://github.com/ictechgy/isthmus/blob/main/docs/HTTP-WRAPPERS.md)), and
+`routes` emits a `route-call` fact per call site — one per branch when the path argument is a ternary —
+in the `bridge-facts` exchange format with `target: "http"` and `roles: ["client"]`, so [isthmus](https://github.com/ictechgy/isthmus)
 can join them by (method, path template) against server route declarations and OpenAPI operations.
 
 ```json
@@ -1496,8 +1497,13 @@ can join them by (method, path template) against server route declarations and O
 ]}
 ```
 
+`owner` is the type (or the module, for a top-level function) and `name` is `init` or the function name.
+`pathArg` and `methodArg` point at an argument by `label`, by zero-based `index`, or both. Declare
+`methodArg`, `defaultMethod` or both; `methodEnum` maps enum cases to verbs. `pathAnchor` is `root` when
+the path starts at the host and `base` when it is appended to a base URL. `service` is optional.
 
-`http-wrappers` v2 also supports an explicit `pathSuffix` list:
+`http-wrappers` v2 also supports an explicit `pathSuffix` list for arguments that add path segments
+after the main path:
 
 ```json
 {"format":"http-wrappers","version":2,"wrappers":[
@@ -1508,14 +1514,93 @@ can join them by (method, path template) against server route declarations and O
 ```
 
 Each suffix entry describes decoded single path segments. Literal `/` is encoded as `%2F` inside
-one segment; use multiple entries to describe multiple segments. Scalar unknown values become `{}`;
-array expansion requires a known literal/constant array, and unknown length remains dynamic.
+one segment; use multiple entries to describe multiple segments. A `scalar` argument is exactly one
+segment and an unknown value becomes `{}`; an `array` argument is one segment per element, so expansion
+requires a known literal/constant array, and unknown length remains dynamic.
 Files are limited to 1 MiB, declarations to 32 suffix entries, and expansion to 64 segments.
 A dynamic main path stays dynamic and unresolved suffix composition is counted.
 Use separate v1 configuration for sibling producers that have not adopted v2.
 Constructor label/type inference fixes apply to both v1 and v2; v2 without suffix has the same
 behavior as v1 in this version. Wrapper `service` can distinguish configured HTTP services.
 
+When overloads take different path arguments, declare each one:
+
+```json
+{"format":"http-wrappers","version":2,"wrappers":[
+  {"language":"swift","kind":"constructor","owner":"Endpoint","name":"init",
+   "methodArg":{"label":"method"},"pathArg":{"label":"pathKind"},
+   "methodEnum":{"get":"GET","post":"POST"},"pathAnchor":"root"},
+  {"language":"swift","kind":"constructor","owner":"Endpoint","name":"init",
+   "methodArg":{"label":"method"},"pathArg":{"label":"pathKind"},
+   "methodEnum":{"get":"GET","post":"POST"},"pathAnchor":"root",
+   "pathSuffix":[{"argument":{"label":"suffix"},"shape":"scalar"}]},
+  {"language":"swift","kind":"constructor","owner":"Endpoint","name":"init",
+   "methodArg":{"label":"method"},"pathArg":{"label":"pathKind"},
+   "methodEnum":{"get":"GET","post":"POST"},"pathAnchor":"root",
+   "pathSuffix":[{"argument":{"label":"suffixes"},"shape":"array"}]}
+]}
+```
+
+With `PathKind.items` being `"/a/b"`, `Endpoint(pathKind: .items, method: .get)` is `/a/b`, adding
+`suffix: id` gives `/a/b/{}` and `suffixes: [id, "x"]` gives `/a/b/{}/x`. A function declaration matches,
+like a constructor, only when the call passes its `pathArg`. An unqualified call is not a wrapper call where a
+parameter, local variable or local function hides the name. The nearest one decides, so inside the declaring
+type a local name that holds the declared function itself (`let send = self.send`) still counts, until another
+function may have been assigned to it. Such a call is not followed inside another type, or when the receiver is
+a value whose nearest local declaration does not show its type. Calls through local function values omit
+argument labels, so functions with labeled parameters may be missed. Among declarations that match a call the
+choice is made in this order, so the order they are written in does not matter here:
+
+1. A declaration is ruled out when an overload the call can reach appends a default for an argument the
+   declaration does not mention. If that rules out all of them, the path is `dynamic`. When an overload
+   that uses no default fits as well, Swift calls that one, but only where both can be called. If the types
+   of the arguments and trailing closures, access level, result type, `static`, `mutating` or `async`,
+   attributes, generic requirements or `#if` conditions differ, it is not known which one runs.
+2. The declarations with the most `pathSuffix` arguments present in the call stay.
+3. When those give the same argument as both `scalar` and `array`, the type of the parameter, or the
+   literal or constant passed, decides; if neither is known, the path is `dynamic`.
+4. The fewest absent arguments win, then the earlier declaration.
+
+Inherited methods and initializers and the ones a protocol extension adds are overloads too, and a call that
+uses a label only they have still matches. When not every signature is visible, the types and defaults of the
+visible ones prove nothing: step 3 looks at the argument alone, and a call that omits an argument another
+declaration lists in `pathSuffix` is `dynamic`. That is the case for a struct built with its memberwise
+initializer (including one whose body declares initializers only inside `#if`), a type the sources only
+extend, and a type with a supertype outside the sources, except those known to add no member that takes a
+path (`NSObject`, `Sendable`, `URLSessionDelegate`, `URLRequestConvertible` and the like). When neither the
+owner type nor a signature is in the sources, the declarations are taken at their word.
+
+A `pathSuffix` argument the call omits is decided by the scanned signature, when every matching
+overload agrees:
+
+| Omitted argument | Path |
+|---|---|
+| the overload has no such parameter, its default is `nil` or `[]`, or it is a variadic parameter given no value | nothing is appended |
+| the default is a non-empty string literal, or an array of them | the default is appended |
+| the default is `""` or not a literal, or the signature is not in the sources, or not every signature is visible | `dynamic` |
+
+An explicit `nil` stays `dynamic`. A path the declaration cannot vouch for is not finalized either:
+
+- An argument the declaration does not mention makes the fact `dynamic`, with the main path as
+  `channelPrefix`, when a sibling declaration lists it in `pathSuffix` or its name says path segment
+  (`path`, `subpath`, `suffix`, `segment`, `component` and their plurals; not `keyPath`, `filePath` and
+  the like) and its type is not known to be something else. `any Encodable` and `Any` can hold a string,
+  so they do not count as known. It is counted under `http-wrapper-unresolved:`.
+- Any other undeclared `String` or `[String]` argument (`body:`, `token:`) leaves the path alone and is
+  listed under `http-wrapper-arguments-unmodelled:`, which isthmus does not treat as a gap. If one of
+  them does add a segment, declare it.
+- A path property changed after construction through the local variable (`e.suffixes = […]`, `+=`,
+  `.append`, also inside a condition or `if let e`) makes the fact `dynamic`. The new value is not
+  resolved. Changing the `pathArg` property itself drops the prefix and the host as well.
+- A ternary path argument yields one fact per branch, up to eight; a branch that cannot be read is
+  emitted as `dynamic` next to the others. If no branch can be read, the whole expression is one
+  `dynamic` fact. A branch that passes a parameter of the enclosing function through is not emitted but
+  counted under `http-wrapper-undeclared:`.
+- A constructor call of a declared owner without the declared path argument is counted instead of
+  disappearing.
+
+Changes made through a stored property, a closure's `$0.suffixes`, an alias or another function are not
+seen, and neither is a verb property reassigned after construction.
 
 Arguments bind by label first and position second; an omitted verb takes `defaultMethod`, an enum
 case (including the implicit member `.get`) maps through `methodEnum`, and anything else is
@@ -1576,12 +1661,22 @@ Get, Siesta, RxAlamofire, Apollo, AFNetworking), `url-rewrite-interceptors:` for
 endpoint mapping or an Alamofire request adapter that rewrites the URL, `generated-client-unscanned:`
 for files importing an OpenAPI generated-client runtime,
 `http-wrapper-undeclared:` for functions that pass a parameter through as the path,
-`http-wrapper-unresolved:` for a declared wrapper that matched no declaration or no call, and
-`ambiguous-base-join:` for a relative path after an unknown base. None of these gaps can bound the
+`http-wrapper-unresolved:` for a declared wrapper that matched no declaration or no call and for the
+wrapper calls described above, and
+`ambiguous-base-join:` for a relative path after an unknown base. Entries about calls end with the
+places to look at (`sites`: project-relative path, line and enclosing declaration, at most 64). None of these gaps can bound the
 paths of the calls they hide, so the document carries no `limitationScopes` and each gap applies to
 every declaration, as the contract prescribes for unscoped limitations. The index is optional here: USRs
 are attached when one is found, otherwise facts carry qualified names and `missing-route-usrs:`
-says so. The same flags `bridges` refuses are refused for the same reason.
+says why: no index store, a store without this project's declarations, several matching declarations, or
+none. A store named with `--index-store` that has no declarations of the project fails with exit 2, as it
+does for the other commands, unless you pass `--allow-empty-index`. When several modules compile the same
+file, a declaration has one USR per module; the fact carries the first in sorted order among those indexed
+at the position of the declaration's name in the source, and `route-usrs-multi-module:` names the modules.
+If nothing is indexed there, the fact does not take the USR of a namesake, not even of the only one, and counts
+as having no matching declaration. That covers a type inside an `#if` no target enables, a local function, and a
+declaration whose line moved since the build, which gets its USR back after a rebuild. The same flags
+`bridges` refuses are refused for the same reason.
 
 ### `skill` — teach a coding agent to use this
 

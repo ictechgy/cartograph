@@ -45,6 +45,11 @@ struct RouteCallsTests {
         ))
     }
 
+    /// 주입한 인덱스가 비어 있을 때 사실 하나에 붙는 한계.
+    private static let emptyIndexMissingUSR = "missing-route-usrs: 1 route-call fact(s) lack indexed identities; the index "
+        + "store has no declarations of this project, so only qualified names are available; build the project or select "
+        + "its store with --index-store"
+
     private func document(
         _ service: CartographService, includeTests: Bool = false, service name: String? = nil
     ) throws -> RouteCallsDocument {
@@ -94,7 +99,7 @@ struct RouteCallsTests {
         #expect(fact.dynamic)
         #expect(fact.channel != "/users")
         #expect(fact.symbol?.qualifiedName == "UserTarget.users")
-        #expect(result.limitations == ["missing-route-usrs: 1 route-call fact(s) lack indexed identities"])
+        #expect(result.limitations == [Self.emptyIndexMissingUSR])
     }
 
     private func expectResolvedMoyaRoute(routeSource: String, pathBody: String) throws {
@@ -106,7 +111,7 @@ struct RouteCallsTests {
         #expect(!fact.dynamic)
         #expect(fact.symbol?.qualifiedName == "UserTarget.users")
         #expect(fact.symbol?.usr == nil)
-        #expect(result.limitations == ["missing-route-usrs: 1 route-call fact(s) lack indexed identities"])
+        #expect(result.limitations == [Self.emptyIndexMissingUSR])
     }
 
     private func json(_ value: some Encodable) throws -> [String: Any] {
@@ -137,7 +142,7 @@ struct RouteCallsTests {
     func attachesUSRsAndRelativeLocations() throws {
         var builder = SnapshotBuilder(module: "App", path: "/p/Sources/Api.swift")
         builder.symbol("s:Endpoint", name: "Endpoint", kind: .structType, line: 2)
-        builder.symbol("s:items", name: "items()", kind: .method, line: 4, parent: "s:Endpoint")
+        builder.symbol("s:items", name: "items()", kind: .method, line: 4, column: 17, parent: "s:Endpoint")
         let service = makeService(
             files: ["/p/Sources/Api.swift": Self.apiSource, "/w/http-wrappers.json": Self.wrappersFile],
             snapshot: builder.build()
@@ -394,7 +399,8 @@ struct RouteCallsTests {
             .routeCalls(wrappersPath: "/w/model.json")
         #expect(document.facts.count == 1)
         #expect(try #require(document.facts.first).dynamic)
-        #expect(document.limitations.contains("http-wrapper-unresolved: 1 call(s) had unresolved configured suffix segments"))
+        #expect(document.limitations.contains("http-wrapper-unresolved: 1 call(s) had unresolved configured suffix segments"
+            + "; sites: [\"Sources/Client.swift:3 Client.load()\"]"))
     }
 
     @Test("적용하지 못한 v2 suffix 호출은 dynamic 사실과 기존 unresolved 한계를 함께 남긴다")
@@ -423,6 +429,7 @@ struct RouteCallsTests {
         #expect(fact.channelPrefix == "/v1/items")
         #expect(result.limitations.contains(
             "http-wrapper-unresolved: 1 call(s) had unresolved configured suffix segments"
+                + "; arguments: [\"segments\"]; sites: [\"Sources/Client.swift:4 Client.load(segments:)\"]"
         ))
     }
 
@@ -496,8 +503,8 @@ struct RouteCallsTests {
             """
         var builder = SnapshotBuilder(module: "App", path: "/p/Sources/UserAPI.swift")
         builder.symbol("s:UserAPI", name: "UserAPI", kind: .enumType, line: 2)
-        builder.symbol("s:list", name: "list", kind: .enumCase, line: 3, parent: "s:UserAPI")
-        builder.symbol("s:detail", name: "detail(id:)", kind: .enumCase, line: 4, parent: "s:UserAPI")
+        builder.symbol("s:list", name: "list", kind: .enumCase, line: 3, column: 10, parent: "s:UserAPI")
+        builder.symbol("s:detail", name: "detail(id:)", kind: .enumCase, line: 4, column: 10, parent: "s:UserAPI")
         let files = ["/p/Sources/UserAPI.swift": api, "/p/Sources/UserAPI+Target.swift": target]
         var configuration = CartographConfiguration.default
         configuration.projectPath = "/p"
@@ -771,7 +778,7 @@ struct RouteCallsTests {
         #expect(fact.channel == "/users/{}")
         #expect(!fact.dynamic)
         #expect(fact.symbol?.qualifiedName == "UserTarget.user")
-        #expect(result.limitations == ["missing-route-usrs: 1 route-call fact(s) lack indexed identities"])
+        #expect(result.limitations == [Self.emptyIndexMissingUSR])
     }
 
     @Test("라이브러리 한계를 계약의 호출 측 접두사로 알린다")

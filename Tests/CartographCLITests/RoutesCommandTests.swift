@@ -42,5 +42,7 @@ struct RoutesCommandTests {
         #expect(discussion.contains("http-wrappers"))
         #expect(discussion.contains("--include-tests"))
         #expect(discussion.contains("missing-route-usrs"))
+        #expect(discussion.contains("http-wrappers v1 or v2 file"))
+        #expect(RoutesCommand.helpMessage(columns: 400).contains("http-wrappers v1 or v2 file declaring"))
     }
 }
