@@ -7,8 +7,25 @@ import SwiftSyntax
 struct HTTPParameterStorage: Hashable, Sendable {
     /// 본문이 이 매개변수에서 온 값을 대입한 속성들(`self.kind = kind`, `route = "/" + path`).
     var properties: Set<String> = []
-    /// 다른 이니셜라이저에 이 매개변수를 넘긴 인자 레이블들(`self.init(kind: kind)`).
-    var delegatedLabels: Set<String> = []
+    /// 이 매개변수를 다른 이니셜라이저에 넘긴 자리들(`self.init(value: raw)`).
+    var delegations: Set<HTTPInitializerDelegation> = []
+}
+
+/// 이니셜라이저가 매개변수 하나를 다른 이니셜라이저에 넘긴 자리.
+///
+/// 넘긴 레이블만으로는 값이 담기는 속성을 모른다. `self.init(value: raw)` 가 부르는 `init(value:)` 가
+/// `self.kind = value` 로 담으면 속성은 `kind` 다. 그래서 부른 모양과 인자의 위치를 남겨 대상의 본문까지 따라간다.
+struct HTTPInitializerDelegation: Hashable, Sendable {
+    /// `super.init(...)` 인지. 아니면 `self.init(...)` 이다.
+    let isSuper: Bool
+    /// 위임 호출의 인자 레이블들.
+    let labels: [String?]
+    let trailingClosures: Int
+    /// 매개변수를 넘긴 인자의 위치.
+    let argument: Int
+
+    /// 대상을 찾지 못했을 때 속성 이름으로 볼 레이블. 멤버와이즈 이니셜라이저의 레이블은 속성 이름이다.
+    var label: String? { labels[argument] }
 }
 
 /// 이니셜라이저 본문의 대입과 위임에서 매개변수가 흘러가는 곳을 모은다.
@@ -58,15 +75,18 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
 
     override func visit(_ node: FunctionCallExprSyntax) -> SyntaxVisitorContinueKind {
         guard let callee = node.calledExpression.as(MemberAccessExprSyntax.self),
-              callee.declName.baseName.tokenKind == .keyword(.`init`),
-              let base = callee.base?.as(DeclReferenceExprSyntax.self),
-              base.baseName.tokenKind == .keyword(.`self`) || base.baseName.tokenKind == .keyword(.super) else {
+              callee.declName.baseName.tokenKind == .keyword(.`init`), let base = callee.base else { return .visitChildren }
+        let isSuper = base.is(SuperExprSyntax.self)
+        guard isSuper || base.as(DeclReferenceExprSyntax.self)?.baseName.tokenKind == .keyword(.`self`) else {
             return .visitChildren
         }
-        for argument in node.arguments {
-            guard let label = argument.label.map({ SyntaxIdentifiers.unescaped($0.text) }) else { continue }
+        let labels = HTTPSyntax.labels(node.arguments)
+        for (offset, argument) in node.arguments.enumerated() {
             for index in names.indices where derives(argument.expression, from: names[index]) {
-                storage[index].delegatedLabels.insert(label)
+                storage[index].delegations.insert(HTTPInitializerDelegation(
+                    isSuper: isSuper, labels: labels, trailingClosures: HTTPSyntax.trailingClosureCount(node),
+                    argument: offset
+                ))
             }
         }
         return .visitChildren

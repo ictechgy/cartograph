@@ -300,8 +300,8 @@ extension HTTPRouteCallCollector {
         for mutation in mutations {
             guard let property = mutation.members.first else { continue }
             let kind = surface.memberKind(named: property, of: declaration)
-            let isPath = property == declaration.pathArg.label || stored.path.contains(property)
-            let isSuffix = suffixLabels.contains(property) || stored.suffix.contains(property)
+            let isPath = property == declaration.pathArg.label || stored.path.mayHold(property)
+            let isSuffix = suffixLabels.contains(property) || stored.suffix.mayHold(property)
             let words = mutation.members.map(HTTPPathSegmentNames.init)
             if isPath || isSuffix || (kind != .other && words.contains(where: \.isSegment)) {
                 gaps.mutatedProperties.append(property)
@@ -318,21 +318,27 @@ extension HTTPRouteCallCollector {
     /// 이 호출이 경로 인자와 suffix 인자를 담는 속성들.
     ///
     /// 레이블 없이 위치로 적은 선언(`pathArg: {index: 0}`)은 속성 이름을 말하지 않고, 레이블이 있어도 본문이 다른
-    /// 이름의 속성에 담을 수 있다. 호출에 맞는 시그니처마다 인자의 매개변수 위치를 찾아 본문의 `self.kind = kind` 를 따른다.
-    /// 시그니처를 못 찾았으면(멤버와이즈 등) 비어 있고, 호출한 쪽은 레이블로만 견준다.
+    /// 이름의 속성에 담을 수 있다. 호출에 맞는 시그니처마다 인자의 매개변수 위치를 찾아 본문의 `self.kind = kind` 와
+    /// 다른 이니셜라이저로 넘긴 값을 따른다. 호출이 생략한 인자도 기본값이 그 매개변수의 속성에 담기므로 같이 찾는다.
+    /// Swift 가 고르지 않는다고 증명된 오버로드의 본문은 따르지 않는다. 시그니처를 못 찾았으면(멤버와이즈 등) 비어
+    /// 있고, 호출한 쪽은 레이블로만 견준다.
     private func storedProperties(
         of declaration: HTTPWrapperDeclaration, node: FunctionCallExprSyntax
-    ) -> (path: Set<String>, suffix: Set<String>) {
+    ) -> (path: HTTPStoredProperties, suffix: HTTPStoredProperties) {
         let labels = HTTPSyntax.labels(node.arguments)
         let signatures = surface.candidates(of: declaration)
-            .viable(labels, trailingClosures: HTTPSyntax.trailingClosureCount(node))
-        func properties(of binding: HTTPWrapperDeclaration.ArgumentBinding) -> Set<String> {
-            guard let index = HTTPWrapperBinding.argumentIndex(for: binding, labels: labels) else { return [] }
-            return signatures.reduce(into: Set<String>()) { result, viable in
-                result.formUnion(viable.signature.storedProperties(at: viable.mapping[index]))
+            .viable(labels, trailingClosures: HTTPSyntax.trailingClosureCount(node)).withoutBeaten
+        func properties(of binding: HTTPWrapperDeclaration.ArgumentBinding) -> HTTPStoredProperties {
+            let argument = HTTPWrapperBinding.argumentIndex(for: binding, labels: labels)
+            return signatures.reduce(into: HTTPStoredProperties()) { result, viable in
+                let omitted = viable.parameterIndex(for: binding).flatMap { viable.mapping.contains($0) ? nil : $0 }
+                guard let parameter = argument.map({ viable.mapping[$0] }) ?? omitted else { return }
+                result.formUnion(surface.storedProperties(of: viable, at: parameter))
             }
         }
-        let suffix = declaration.suffixArguments.reduce(into: Set<String>()) { $0.formUnion(properties(of: $1.binding)) }
+        let suffix = declaration.suffixArguments.reduce(into: HTTPStoredProperties()) {
+            $0.formUnion(properties(of: $1.binding))
+        }
         return (properties(of: declaration.pathArg), suffix)
     }
 

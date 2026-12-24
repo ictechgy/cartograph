@@ -101,6 +101,15 @@ struct HTTPCallableCandidates {
     }
 }
 
+extension [HTTPViableSignature] {
+    /// Swift 가 고르지 않는다고 증명된 것을 뺀 시그니처들. 가릴 수 없는 것은 모두 남는다.
+    ///
+    /// 호출과 맞는 시그니처를 모두 합치면 `init(_:)` 을 부른 호출이 `init(_:mode:)` 의 본문까지 따른다.
+    var withoutBeaten: [HTTPViableSignature] {
+        filter { signature in !contains { $0.isPreferred(over: signature) } }
+    }
+}
+
 extension HTTPDeclarationSurface {
     /// 선언이 가리키는 심볼의 시그니처 후보. 소유 타입이 상속한 것과 프로토콜 익스텐션이 더한 것도 든다.
     ///
@@ -135,12 +144,20 @@ extension HTTPDeclarationSurface {
     }
 
     private func candidates(of declaration: HTTPWrapperDeclaration, in chain: String) -> [HTTPCallableCandidate] {
-        let signatures = switch declaration.kind {
-        case .constructor: initializerSignatures[chain]
-        case .function: functionSignatures[chain + "\0" + declaration.name]
+        switch declaration.kind {
+        case .constructor: initializerCandidates(in: chain)
+        case .function: candidates(functionSignatures[chain + "\0" + declaration.name] ?? [], in: chain)
         }
+    }
+
+    /// 타입이 직접 선언한 이니셜라이저들.
+    func initializerCandidates(in chain: String) -> [HTTPCallableCandidate] {
+        candidates(initializerSignatures[chain] ?? [], in: chain)
+    }
+
+    private func candidates(_ signatures: [HTTPCallableSignature], in chain: String) -> [HTTPCallableCandidate] {
         let isRepeated = isDeclaredRepeatedly(chain)
-        return (signatures ?? []).map { signature in
+        return signatures.map { signature in
             HTTPCallableCandidate(
                 owner: chain, isOwnerDeclaredRepeatedly: isRepeated, signature: signature,
                 mayTakeClosure: signature.closureFits.map { mayTakeClosure($0, shadowedBy: signature.shadowedTypeNames) }

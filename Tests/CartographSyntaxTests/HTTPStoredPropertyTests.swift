@@ -1,0 +1,231 @@
+import CartographCore
+@testable import CartographSyntax
+import Testing
+
+/// 생성한 값의 속성을 뒤에서 바꿀 때, 그 속성이 경로 인자를 담은 것인지 이니셜라이저의 본문으로 가리는 판정.
+@Suite("HTTP 래퍼 인자를 담은 속성")
+struct HTTPStoredPropertyTests {
+    private typealias Suffix = HTTPWrapperDeclaration.PathSuffix
+
+    /// 경로를 레이블 없이 위치로 받는 래퍼. 선언은 경로를 담는 속성 이름을 말하지 않는다.
+    private static func scan(
+        _ members: String, _ body: String, suffix: [Suffix] = [], types: String? = nil
+    ) -> RouteCallScanResult {
+        let wrapper = HTTPWrapperDeclaration(
+            language: "swift", kind: .constructor, owner: "Endpoint", name: "init", methodArg: nil,
+            pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root, pathSuffix: suffix
+        )
+        let types = types ?? """
+            struct Endpoint {
+                var kind: Kind
+                var route: Kind
+                var backup: Kind
+                var extras: [String] = []
+                var retries = 0
+                \(members)
+            }
+            """
+        return HTTPWrapperArgumentTests.scan(
+            "func load(id: String) {\n\(body)\n}", wrappers: [wrapper],
+            types: "enum Kind: String { case items = \"/items\", users = \"/users\" }\n\(types)\n"
+        )
+    }
+
+    private static func routes(_ result: RouteCallScanResult) -> [String] { HTTPWrapperArgumentTests.routes(result) }
+
+    private static func mutatedNames(_ result: RouteCallScanResult) -> [[String]] {
+        result.counts.mutatedWrapperSites.map(\.names)
+    }
+
+    // MARK: 생략한 인자
+
+    @Test(
+        "생략한 suffix 인자의 기본값을 담은 속성을 바꾸면 기본 경로만 접두사로 남긴다",
+        arguments: [
+            ("_ segments: [String] = [\"a\", \"b\"]", HTTPWrapperDeclaration.ArgumentBinding(index: 1), "[\"a\", \"b\"]"),
+            ("segments: [String] = [\"a\", \"b\"]", .init(label: "segments"), "segments: [\"a\", \"b\"]"),
+        ]
+    )
+    func mutatedDefaultOfAnOmittedSuffix(
+        parameter: String, binding: HTTPWrapperDeclaration.ArgumentBinding, argument: String
+    ) {
+        let members = "init(_ kind: Kind, \(parameter)) { self.kind = kind; route = kind; backup = kind; extras = segments }"
+        let suffix: [Suffix] = [.argument(binding, shape: .array)]
+        // 인자를 적은 호출과 생략한 호출이 같은 답이다.
+        for construction in ["Endpoint(.items)", "Endpoint(.items, \(argument))"] {
+            let partitioned = "var e = \(construction)\n_ = e.extras.partition(by: { $0 == \"a\" })"
+            let result = Self.scan(members, partitioned, suffix: suffix)
+            #expect(Self.routes(result) == ["GET ?/items"], "\(construction)")
+            #expect(Self.mutatedNames(result) == [["extras"]], "\(construction)")
+            #expect(result.counts.mutatedWrapperSites.map(\.location.line) == [12], "\(construction)")
+
+            // 바꾸지 않으면, 또 suffix 를 담지 않은 속성을 바꾸면 기본값까지 읽은 경로 그대로다.
+            for untouched in ["_ = e.extras.sorted()", "e.retries = 3"] {
+                let result = Self.scan(members, "var e = \(construction)\n\(untouched)", suffix: suffix)
+                #expect(Self.routes(result) == ["GET /items/a/b"], "\(construction) \(untouched)")
+                #expect(Self.mutatedNames(result).isEmpty, "\(construction) \(untouched)")
+            }
+        }
+    }
+
+    // MARK: 오버로드
+
+    @Test("Swift 가 고르지 않는 오버로드의 본문이 담은 속성은 경로 속성이 아니다")
+    func beatenOverloadDoesNotNameThePathProperty() {
+        let overloads = """
+            init(_ input: Kind) { kind = input; route = input; backup = .items }
+            init(_ input: Kind, mode: Int = 1) { kind = .users; route = .users; backup = input }
+            """
+        // `Endpoint(.items)` 는 기본값을 쓰지 않는 `init(_:)` 을 부른다. `backup` 은 그 경로를 담지 않는다.
+        let kept = Self.scan(overloads, "var e = Endpoint(.items)\ne.backup = .users")
+        #expect(Self.routes(kept) == ["GET /items"])
+        #expect(Self.mutatedNames(kept).isEmpty)
+
+        let chosen = Self.scan(overloads, "var e = Endpoint(.items)\ne.kind = .users")
+        #expect(Self.routes(chosen) == ["GET ?"])
+        #expect(Self.mutatedNames(chosen) == [["kind"]])
+
+        // `mode` 를 넘긴 호출은 `init(_:mode:)` 뿐이다.
+        let other = Self.scan(overloads, "var e = Endpoint(.items, mode: 2)\ne.backup = .users")
+        #expect(Self.routes(other) == ["GET ?"])
+        #expect(Self.mutatedNames(other) == [["backup"]])
+    }
+
+    @Test("어느 오버로드를 부르는지 가릴 수 없으면 두 본문이 담은 속성을 모두 경로 속성으로 본다")
+    func undecidedOverloadsNameEveryProperty() {
+        // 인자의 타입이 고른다. 타입 표기가 다르면 기본값을 쓰지 않는 쪽이 이긴다고 말할 수 없다.
+        let overloads = """
+            init(_ input: Kind) { kind = input; route = input; backup = .items }
+            init(_ input: Kind?, mode: Int = 1) { kind = .users; route = .users; backup = input ?? .items }
+            """
+        for property in ["kind", "backup"] {
+            let result = Self.scan(overloads, "var e = Endpoint(.items)\ne.\(property) = .users")
+            #expect(Self.routes(result) == ["GET ?"], "\(property)")
+            #expect(Self.mutatedNames(result) == [[property]], "\(property)")
+        }
+    }
+
+    // MARK: 위임
+
+    @Test(
+        "다른 이니셜라이저로 넘긴 경로 인자는 그 본문이 담은 속성까지 따라간다",
+        arguments: [
+            // 넘긴 레이블(`value`)도 매개변수 이름(`raw`)도 속성 이름이 아니다.
+            ("init(_ raw: Kind) { self.init(value: raw) }\ninit(value: Kind) { kind = value; route = .items; backup = .items }", "kind"),
+            // 레이블 없이 위치로 넘긴다.
+            (
+                "init(_ raw: Kind) { self.init(raw, retries: 1) }\n"
+                    + "init(_ value: Kind, retries: Int) { route = value; kind = .items; backup = .items }",
+                "route"
+            ),
+            // 넘긴 자리가 대상의 첫 매개변수가 아니다.
+            (
+                "init(_ raw: Kind) { self.init(retries: 1, value: raw) }\n"
+                    + "init(retries: Int, value: Kind) { backup = value; kind = .items; route = .items }",
+                "backup"
+            ),
+            // 두 번 넘긴다.
+            (
+                "init(_ raw: Kind) { self.init(first: raw) }\ninit(first: Kind) { self.init(second: first) }\n"
+                    + "init(second: Kind) { route = second; kind = .items; backup = .items }",
+                "route"
+            ),
+        ]
+    )
+    func delegatedPathIsFollowedToItsProperty(members: String, property: String) {
+        let result = Self.scan(members, "var e = Endpoint(.items)\ne.\(property) = .users")
+        #expect(Self.routes(result) == ["GET ?"])
+        #expect(Self.mutatedNames(result) == [[property]])
+
+        // 대상의 본문이 그 값을 담지 않은 속성은 경로가 아니다.
+        for other in ["kind", "route", "backup", "retries"] where other != property {
+            let value = other == "retries" ? "3" : ".users"
+            let result = Self.scan(members, "var e = Endpoint(.items)\ne.\(other) = \(value)")
+            #expect(Self.routes(result) == ["GET /items"], "\(other)")
+            #expect(Self.mutatedNames(result).isEmpty, "\(other)")
+        }
+    }
+
+    @Test("상위 클래스의 이니셜라이저로 넘긴 경로 인자도 그 본문이 담은 속성까지 따라간다")
+    func pathDelegatedToTheSuperclass() {
+        let types = """
+            class Base {
+                var kind: Kind
+                var route = Kind.items
+                init(value: Kind) { kind = value }
+            }
+            final class Endpoint: Base {
+                init(_ raw: Kind) { super.init(value: raw) }
+            }
+            """
+        let result = Self.scan("", "let e = Endpoint(.items)\ne.kind = .users", types: types)
+        #expect(Self.routes(result) == ["GET ?"])
+        #expect(Self.mutatedNames(result) == [["kind"]])
+        #expect(Self.routes(Self.scan("", "let e = Endpoint(.items)\ne.route = .users", types: types)) == ["GET /items"])
+    }
+
+    @Test("대상 이니셜라이저가 소스에 없으면 넘긴 레이블과 매개변수 이름을 속성 이름으로 본다")
+    func unseenDelegationTargetFallsBackToTheLabel() {
+        // 멤버와이즈 이니셜라이저의 레이블은 속성 이름이다. 그 호출의 경로는 시그니처를 다 보지 못해 확정하지 않으므로
+        // 속성 이름만 견준다.
+        let surface = HTTPRouteCallScanner.declarations(source: """
+            struct Endpoint {
+                var kind: Kind
+                var route = Kind.items
+            }
+            extension Endpoint {
+                init(_ raw: Kind) { self.init(kind: raw) }
+                init(plain: Kind) {}
+            }
+            """)
+        let wrapper = HTTPWrapperDeclaration(
+            language: "swift", kind: .constructor, owner: "Endpoint", name: "init", methodArg: nil,
+            pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root
+        )
+        let stored = { (labels: [String?]) in
+            surface.candidates(of: wrapper).viable(labels, trailingClosures: 0).map {
+                surface.storedProperties(of: $0, at: 0)
+            }
+        }
+        #expect(stored([nil]).map(\.names) == [["kind", "raw"]])
+        #expect(stored(["plain"]).map(\.names) == [["plain"]])
+        #expect(stored([nil]).map(\.isComplete) == [true])
+    }
+
+    @Test("레이블이 같은 대상이 여럿이면 모든 대상이 담은 속성을 경로 속성으로 본다")
+    func ambiguousDelegationTargetsNameEveryProperty() {
+        let members = """
+            init(_ raw: Kind) { self.init(value: raw) }
+            init(value: Kind) { kind = value; route = .items; backup = .items }
+            init(value: Kind?) { route = value ?? .items; kind = .items; backup = .items }
+            """
+        for property in ["kind", "route"] {
+            let result = Self.scan(members, "var e = Endpoint(.items)\ne.\(property) = .users")
+            #expect(Self.routes(result) == ["GET ?"], "\(property)")
+            #expect(Self.mutatedNames(result) == [[property]], "\(property)")
+        }
+        #expect(Self.routes(Self.scan(members, "var e = Endpoint(.items)\ne.backup = .users")) == ["GET /items"])
+    }
+
+    @Test("서로를 부르는 이니셜라이저나 한도를 넘는 위임이면 어느 속성을 바꿔도 경로를 확정하지 않는다")
+    func unfollowableDelegationBlocksEveryMutation() {
+        let cycle = "init(_ raw: Kind) { self.init(value: raw) }\ninit(value: Kind) { self.init(value) }"
+        // 한도는 이니셜라이저 여덟 개다. 아홉째의 본문은 읽지 않는다.
+        let steps = (1 ... 8).map { "init(s\($0): Kind) { self.init(s\($0 + 1): s\($0)) }" }.joined(separator: "\n")
+        let long = "init(_ raw: Kind) { self.init(s2: raw) }\n\(steps.split(separator: "\n").dropFirst().joined(separator: "\n"))\n"
+            + "init(s9: Kind) { kind = s9; route = .items; backup = .items }"
+        for members in [cycle, long] {
+            for (property, value) in [("retries", "3"), ("backup", ".users")] {
+                let result = Self.scan(members, "var e = Endpoint(.items)\ne.\(property) = \(value)")
+                #expect(Self.routes(result) == ["GET ?"], "\(members) \(property)")
+                #expect(Self.mutatedNames(result) == [[property]], "\(members) \(property)")
+            }
+            // 바꾸지 않은 값의 경로는 그대로다.
+            #expect(Self.routes(Self.scan(members, "let e = Endpoint(.items)\n_ = e.retries")) == ["GET /items"])
+        }
+        // 한도 안의 사슬은 끝까지 따라가 담은 속성만 본다.
+        let short = "init(_ raw: Kind) { self.init(s8: raw) }\ninit(s8: Kind) { self.init(s9: s8) }\n"
+            + "init(s9: Kind) { kind = s9; route = .items; backup = .items }"
+        #expect(Self.routes(Self.scan(short, "var e = Endpoint(.items)\ne.retries = 3")) == ["GET /items"])
+    }
+}

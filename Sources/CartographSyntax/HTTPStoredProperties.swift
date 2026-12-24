@@ -1,0 +1,69 @@
+/// 호출이 인자 하나를 담는다고 볼 속성들.
+struct HTTPStoredProperties {
+    var names: Set<String> = []
+    /// 위임을 끝까지 따라갔는지. 서로를 부르는 이니셜라이저나 한도를 넘은 사슬이면 어느 속성인지 모른다.
+    var isComplete = true
+
+    /// 그 속성의 변경이 이 인자를 바꾸는 것일 수 있는지. 어느 속성에 담기는지 모르면 모든 속성이 그럴 수 있다.
+    func mayHold(_ property: String) -> Bool { !isComplete || names.contains(property) }
+
+    mutating func formUnion(_ other: Self) {
+        names.formUnion(other.names)
+        isComplete = isComplete && other.isComplete
+    }
+}
+
+extension HTTPDeclarationSurface {
+    /// 위임을 따라가는 이니셜라이저 수. 넘으면 어느 속성인지 모른다고 한다.
+    private static let maximumDelegationDepth = 8
+
+    /// 호출이 고른 시그니처의 그 매개변수가 끝내 담기는 속성들.
+    ///
+    /// 본문의 대입(`self.kind = kind`)이 말하는 속성에, 다른 이니셜라이저로 넘긴 값(`self.init(value: raw)`)이 그
+    /// 대상의 본문에서 담기는 속성을 더한다. 대상이 여럿이면 모두 더한다 — 인자의 타입이 고르는 오버로드는 여기서
+    /// 가리지 못한다. 대상이 소스에 없으면(멤버와이즈, 표면 밖 상위 클래스) 넘긴 레이블과 매개변수의 이름이 같은
+    /// 이름의 속성을 가리킨다고 본다. 아무 데도 담지 않는 매개변수도 그 이름의 속성으로 본다.
+    func storedProperties(of viable: HTTPViableSignature, at parameter: Int) -> HTTPStoredProperties {
+        storedProperties(of: viable.candidate, at: parameter, through: [])
+    }
+
+    private func storedProperties(
+        of candidate: HTTPCallableCandidate, at parameter: Int, through visited: [HTTPCallableCandidate]
+    ) -> HTTPStoredProperties {
+        let signature = candidate.signature
+        let storage = signature.storage[parameter]
+        var result = HTTPStoredProperties(names: storage.properties)
+        let visited = visited + [candidate]
+        for delegation in storage.delegations {
+            let targets = delegationTargets(of: delegation, from: candidate)
+            // 이미 지나온 이니셜라이저는 다시 대상이 아니다. 레이블이 같은 오버로드가 자기 자신과 함께 잡힌 것이다.
+            let next = targets.filter { target in
+                !visited.contains { $0.owner == target.candidate.owner && $0.signature == target.signature }
+            }
+            if targets.isEmpty {
+                result.names.formUnion([delegation.label, signature.names[parameter]].compactMap(\.self))
+            } else if next.isEmpty || visited.count >= Self.maximumDelegationDepth {
+                result.isComplete = false
+            } else {
+                for target in next {
+                    result.formUnion(
+                        storedProperties(of: target.candidate, at: target.mapping[delegation.argument], through: visited)
+                    )
+                }
+            }
+        }
+        if result.names.isEmpty, result.isComplete { result.names = [signature.names[parameter]] }
+        return result
+    }
+
+    /// 위임 호출이 부를 수 있는 이니셜라이저들. `self.init` 은 물려받은 것도 부른다.
+    private func delegationTargets(
+        of delegation: HTTPInitializerDelegation, from candidate: HTTPCallableCandidate
+    ) -> [HTTPViableSignature] {
+        let inherited = supertypes(of: candidate.owner).chains.filter { $0 != candidate.owner }
+        let owners = delegation.isSuper ? inherited : [candidate.owner] + inherited
+        return owners.flatMap(initializerCandidates)
+            .compactMap { HTTPViableSignature($0, labels: delegation.labels, trailingClosures: delegation.trailingClosures) }
+            .withoutBeaten
+    }
+}

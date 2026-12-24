@@ -223,15 +223,6 @@ struct HTTPCallableSignature: Hashable, Sendable {
         storage = HTTPParameterStorageCollector.read(names: names, body: body)
     }
 
-    /// 그 매개변수의 값을 담는다고 볼 속성 이름들.
-    ///
-    /// 본문의 대입이 말해 주면 그것만 쓴다. 없으면(본문을 못 읽었거나 다른 이니셜라이저에 넘겼으면) 넘긴 레이블과
-    /// 매개변수의 안쪽 이름이 같은 이름의 속성을 가리킨다고 본다 — `init(_ kind: Kind) { self.init(kind: kind) }`.
-    func storedProperties(at index: Int) -> Set<String> {
-        let stored = storage[index]
-        return stored.properties.isEmpty ? stored.delegatedLabels.union([names[index]]) : stored.properties
-    }
-
     private static func shape(_ parameter: FunctionParameterSyntax) -> HTTPWrapperDeclaration.PathSuffix.ArgumentShape? {
         let kind = HTTPParameterKind(parameter)
         if kind == .stringArray || parameter.ellipsis != nil || HTTPParameterKind.isList(parameter.type) { return .array }
