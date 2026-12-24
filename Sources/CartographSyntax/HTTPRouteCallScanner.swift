@@ -181,58 +181,148 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     /// 타입마다 직접 선언한 이름, 물려받은 이름 순으로 보고 이름을 선언한 가장 안쪽 타입에서 멈춘다. 그 선언이
     /// 타입을 말하지 않거나(`let client = makeBus()`) 선언마다 다르면 모른다고 하고, 바깥 타입의 같은 이름으로
     /// 넘어가지 않는다. 안쪽 선언이 바깥 것을 가리기 때문이다. `final class Screen: Base` 가 `Base` 에서 물려받은
-    /// `client` 도 바깥 `Outer` 의 `client` 를 가린다. 상위 타입을 다 보지 못했으면 물려받은 이름이 있는지 모르므로
-    /// 거기서 모른다고 한다. 호출과 다른 파일에 있는 주 선언도 표면에 있으므로 여기서 본다.
+    /// `client` 도 바깥 `Outer` 의 `client` 를 가린다. 호출과 다른 파일에 있는 주 선언도 표면에 있으므로 여기서 본다.
     ///
-    /// - Parameter ofSelf: `self.client` 처럼 지금 인스턴스의 멤버만 가리키는지. 그렇다면 가장 안쪽 타입과 그
-    ///   상위 타입만 본다. 바깥 타입의 프로퍼티는 다른 인스턴스의 것이다.
-    func memberReceiver(named name: String, in enclosingTypes: [String], ofSelf: Bool) -> HTTPMemberReceiver {
+    /// 물려받은 이름은 상위 타입을 모두 봤고 그 이름이 가리키는 타입이 하나일 때만 믿는다. `typealias Base =
+    /// LocalBase` 나 소스 밖의 상위 클래스가 있으면, 이름이 같은 다른 `Base` 나 함께 준수한 프로토콜의 프로퍼티가
+    /// 실제로 물려받은 것을 가린다고 말할 수 없다. 그때는 후보를 보지 않고 모른다고 한다.
+    ///
+    /// 쓰는 자리에서 볼 수 없는 선언은 이름을 가리지 않는다. 상위 클래스의 `private` 프로퍼티와 다른 파일의
+    /// `fileprivate` 프로퍼티는 없는 것으로 보고 다음 스코프로 넘어간다.
+    ///
+    /// - Parameters:
+    ///   - ofSelf: `self.client` 처럼 지금 인스턴스의 멤버만 가리키는지. 그렇다면 가장 안쪽 타입과 그 상위 타입만
+    ///     본다. 바깥 타입의 프로퍼티는 다른 인스턴스의 것이다.
+    ///   - path: 이름을 쓴 파일.
+    func memberReceiver(
+        named name: String, in enclosingTypes: [String], ofSelf: Bool, from path: String
+    ) -> HTTPMemberReceiver {
         let types = enclosingTypes.flatMap { $0.split(separator: ".").map(String.init) }
+        let viewer = types.joined(separator: ".")
+        /// 그 타입이 선언한 이름 가운데 쓰는 자리에서 보이는 것들. 보이는지 모르는 선언이 있으면 nil 이다.
+        func visible(in owner: String) -> Set<HTTPDeclaredReceiver>? {
+            var result: Set<HTTPDeclaredReceiver> = []
+            for receiver in memberReceivers[owner + "." + name, default: []] {
+                let isVisible = Self.isVisible(
+                    receiver.access, declaredIn: owner, path: receiver.path, from: viewer, path: path
+                )
+                guard let isVisible else { return nil }
+                if isVisible { result.insert(receiver) }
+            }
+            return result
+        }
         for depth in stride(from: types.count, through: 1, by: -1) {
             let chain = Array(types.prefix(depth))
             let owner = chain.joined(separator: ".")
-            if let found = memberReceivers[owner + "." + name] { return .declared(typeName(of: found, declaredIn: chain)) }
+            guard let direct = visible(in: owner) else { return .declared(nil) }
+            if !direct.isEmpty { return .declared(typeName(of: direct, declaredIn: chain)) }
             let supertypes = supertypes(of: owner)
-            let inherited = supertypes.chains.compactMap { inherited in
-                memberReceivers[inherited + "." + name].map { (chain: inherited, receivers: $0) }
+            guard supertypes.isComplete else { return .declared(nil) }
+            var inherited: Set<String?> = []
+            for supertype in supertypes.chains {
+                guard let receivers = visible(in: supertype) else { return .declared(nil) }
+                if receivers.isEmpty { continue }
+                inherited.insert(typeName(of: receivers, declaredIn: supertype.split(separator: ".").map(String.init)))
             }
             if !inherited.isEmpty {
                 // 같은 이름의 타입이 여럿이면 어느 쪽을 물려받았는지 모른다.
-                let types = Set(inherited.map { typeName(of: $0.receivers, declaredIn: $0.chain.split(separator: ".").map(String.init)) })
-                return .declared(types.count == 1 && !supertypes.hasAmbiguousName ? types.first ?? nil : nil)
+                return .declared(inherited.count == 1 && !supertypes.hasAmbiguousName ? inherited.first ?? nil : nil)
             }
-            guard supertypes.isComplete else { return .declared(nil) }
             if ofSelf { break }
         }
         return .undeclared
+    }
+
+    /// 그 접근 수준으로 `owner` 에 선언한 멤버를 `viewer` 타입의 코드가 쓸 수 있는지. 파일을 몰라 답할 수 없으면 nil.
+    ///
+    /// `private` 은 선언한 타입과 그 안에 중첩한 타입에서, 같은 파일일 때만 보인다고 본다. 하위 클래스는 같은
+    /// 파일에 있어도 보지 못한다. `fileprivate` 과 파일 최상위의 `private` 은 같은 파일이면 보인다.
+    static func isVisible(
+        _ access: HTTPCallableTraits.Access, declaredIn owner: String, path declarationPath: String,
+        from viewer: String, path viewerPath: String
+    ) -> Bool? {
+        if access >= .internalAccess { return true }
+        if access == .privateAccess, !owner.isEmpty, viewer != owner, !viewer.hasPrefix(owner + ".") { return false }
+        guard !declarationPath.isEmpty, !viewerPath.isEmpty else { return nil }
+        return declarationPath == viewerPath
     }
 
     /// 같은 이름의 선언들이 한목소리로 말하는 타입 이름. 선언이 여럿이거나 타입을 말하지 않으면 nil 이다.
     ///
     /// 초기식의 호출에서 읽은 이름은 그 호출이 소스에 선언된 함수를 부르는 것이 아닐 때만 타입이다.
     ///
-    /// - Parameter chain: 선언을 감싸는 타입 사슬. 파일 최상위면 비어 있다.
-    func typeName(of receivers: Set<HTTPDeclaredReceiver>, declaredIn chain: [String]) -> String? {
-        guard receivers.count == 1, let receiver = receivers.first, let type = receiver.type,
-              !callsFunction(receiver.callee, from: chain) else { return nil }
+    /// - Parameters:
+    ///   - chain: 선언을 감싸는 타입 사슬. 파일 최상위면 비어 있다.
+    ///   - path: 선언이 있는 파일. 선언이 제 파일을 알면 생략한다.
+    func typeName(of receivers: Set<HTTPDeclaredReceiver>, declaredIn chain: [String], path: String? = nil) -> String? {
+        guard receivers.count == 1, let receiver = receivers.first, let type = receiver.type else { return nil }
+        if let call = receiver.call, callsFunction(call, from: chain, path: path ?? receiver.path) { return nil }
         return type
     }
 
     /// 대문자로 시작하는 이름의 호출이 소스에 선언된 함수를 부르는 것인지.
     ///
     /// `struct Factory { static func APIClient() -> LocalBus }` 가 있으면 `Factory.APIClient()` 는 `APIClient` 를
-    /// 만들지 않는다. 한정 없는 `APIClient()` 는 모듈 함수나 감싸는 타입의 메서드일 수 있다.
-    private func callsFunction(_ callee: [String], from chain: [String]) -> Bool {
-        guard let name = callee.last else { return false }
-        let qualifier = callee.dropLast()
-        guard let last = qualifier.last else {
-            return (0...chain.count).contains { functions[chain.prefix($0).joined(separator: ".") + "\0" + name] != nil }
+    /// 만들지 않는다. 한정자는 부르는 자리에서 보이는 타입으로 푼다. 이름의 끝만 견주면 `Other.Env` 의 함수가
+    /// `Env.APIClient()` 를 가린다. 그 타입과 상위 타입이 선언한 함수 가운데 이 호출의 레이블과 인자 수로 부를 수
+    /// 있고 부르는 자리에서 보이는 것이 있어야 함수 호출이다. 한정 없는 `APIClient()` 는 감싸는 타입들의 메서드나
+    /// 모듈 함수일 수 있다. 한정자가 별칭이라 무엇을 가리키는지 모르면 함수일 수 있다고 본다.
+    ///
+    /// - Parameters:
+    ///   - chain: 호출을 감싸는 타입 사슬. 파일 최상위나 모듈 함수 안이면 비어 있다.
+    ///   - path: 호출이 있는 파일.
+    func callsFunction(_ call: HTTPConstructorCall, from chain: [String], path: String) -> Bool {
+        guard let name = call.callee.last else { return false }
+        let qualifier = Array(call.callee.dropLast())
+        let owners: [String]
+        if qualifier.isEmpty {
+            owners = (0...chain.count).map { chain.prefix($0).joined(separator: ".") }
+        } else if qualifier == ["Self"] {
+            owners = [chain.joined(separator: ".")]
+        } else {
+            switch qualifiedOwner(qualifier, from: chain) {
+            case let .declared(owner): owners = [owner]
+            case .unknown: return true
+            case .undeclared: return false
+            }
         }
-        if qualifier == ["Self"] { return functions[chain.joined(separator: ".") + "\0" + name] != nil }
-        let suffix = qualifier.joined(separator: ".")
-        return typeChainsByLastName[last, default: []].contains { owner in
-            (owner == suffix || owner.hasSuffix("." + suffix)) && functions[owner + "\0" + name] != nil
+        let viewer = chain.joined(separator: ".")
+        return owners.contains { owner in
+            ([owner] + (owner.isEmpty ? [] : supertypes(of: owner).chains)).contains { declaring in
+                functionCandidates(named: name, in: declaring).contains { candidate in
+                    let traits = candidate.signature.traits
+                    return HTTPViableSignature(candidate, labels: call.labels, trailingClosures: call.trailingClosures) != nil
+                        && Self.isVisible(traits.access, declaredIn: declaring, path: traits.path, from: viewer, path: path) != false
+                }
+            }
         }
+    }
+
+    /// 한정자(`Env`, `Outer.Env`)가 부르는 자리에서 가리키는 타입.
+    private enum QualifiedOwner {
+        /// 소스에 선언된 타입 사슬.
+        case declared(String)
+        /// 별칭을 거쳐 무엇인지 모른다.
+        case unknown
+        /// 소스에 없는 타입이거나 모듈 이름이다.
+        case undeclared
+    }
+
+    /// 한정자의 첫 이름을 안쪽 타입부터 모듈까지 찾는다. 타입마다 그 안에 중첩한 것과 상위 타입에 중첩한 것을 본다.
+    private func qualifiedOwner(_ qualifier: [String], from chain: [String]) -> QualifiedOwner {
+        guard let root = qualifier.first else { return .undeclared }
+        for depth in stride(from: chain.count, through: 0, by: -1) {
+            let scope = chain.prefix(depth).joined(separator: ".")
+            for holder in [scope] + (scope.isEmpty ? [] : supertypes(of: scope).chains) {
+                let rootKey = holder.isEmpty ? root : holder + "." + root
+                if !typeAliases[rootKey, default: []].isEmpty { return .unknown }
+                guard typeChains.contains(rootKey) else { continue }
+                let key = ([rootKey] + qualifier.dropFirst()).joined(separator: ".")
+                if !typeAliases[key, default: []].isEmpty { return .unknown }
+                return typeChains.contains(key) ? .declared(key) : .undeclared
+            }
+        }
+        return .undeclared
     }
 
     /// 래퍼 소유 타입이 선언한 속성의 종류. 선언을 못 찾았거나 소유 타입마다 다르면 모른다.
@@ -552,10 +642,12 @@ public struct HTTPRouteCallScanner: Sendable {
         bindings.walk(tree)
         let locals = HTTPLocalCollector()
         locals.walk(tree)
+        // 표면이 이 파일의 선언에 적어 둔 경로. 접근 수준은 이 경로로 같은 파일인지 가린다.
+        let surfacePath = declaredPath.flatMap { surface.sourcePaths.contains($0) ? $0 : nil } ?? path
         let collector = HTTPRouteCallCollector(
             wrappers: wrappers, converter: converter, bindings: bindings, locals: locals,
             surface: scanningSurface(tree, converter: converter, path: path, declaredPath: declaredPath),
-            path: path, isTestSource: isTestSource
+            path: path, surfacePath: surfacePath, isTestSource: isTestSource
         )
         collector.walk(tree)
         return collector
@@ -710,7 +802,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             }
             surface.addMemberKind(key, node.typeAnnotation.map { HTTPParameterKind($0.type) }
                 ?? node.initializer.map { HTTPParameterKind(literal: $0.value) } ?? .unknown)
-            surface.addMemberReceiver(key, HTTPSyntax.declaredReceiver(of: node))
+            surface.addMemberReceiver(key, HTTPDeclaredReceiver(node, path: recorder.path))
         }
         if !typeNames.isEmpty, !DeclarationCollector.isInsideBody(node),
            let name = node.pattern.as(IdentifierPatternSyntax.self)?.identifier.text,
@@ -823,7 +915,7 @@ final class HTTPLocalCollector: SyntaxVisitor {
     override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
         guard let name = node.pattern.as(IdentifierPatternSyntax.self)?.identifier.text else { return .visitChildren }
         if Self.isFileScope(node) {
-            globalTypes[SyntaxIdentifiers.unescaped(name), default: []].insert(HTTPSyntax.declaredReceiver(of: node))
+            globalTypes[SyntaxIdentifiers.unescaped(name), default: []].insert(HTTPDeclaredReceiver(node))
         }
         if DeclarationCollector.isInsideBody(node) {
             if let value = node.initializer?.value {
@@ -1038,20 +1130,10 @@ enum HTTPSyntax {
         return nil
     }
 
-    /// 멤버나 파일 최상위의 선언 하나가 말하는 값의 타입.
-    ///
-    /// 적어 둔 타입이 먼저다(`let client: APIClient = MyClient()` 는 `APIClient` 다). 표기가 없으면 초기식이 대문자로
-    /// 시작하는 이름을 부른 호출일 때 그 이름이고, 부른 이름을 함께 남긴다. 같은 이름의 함수가 소스에 있는지는 표면을
-    /// 아는 쪽이 가린다. 그 밖의 초기식(`makeBus()`, `.shared`)은 타입을 말하지 않는다.
-    static func declaredReceiver(of binding: PatternBindingSyntax) -> HTTPDeclaredReceiver {
-        if let annotation = binding.typeAnnotation { return HTTPDeclaredReceiver(type: typeBaseName(annotation.type)) }
-        guard let call = binding.initializer.map({ unwrapped($0.value) })?.as(FunctionCallExprSyntax.self),
-              var name = dottedName(call.calledExpression) else { return HTTPDeclaredReceiver(type: nil) }
-        // `APIClient.init()` 은 함수 호출일 수 없다.
-        let isExplicit = name.last == "init"
-        if isExplicit { name.removeLast() }
-        guard let type = name.last, type.first?.isUppercase == true else { return HTTPDeclaredReceiver(type: nil) }
-        return HTTPDeclaredReceiver(type: type, callee: isExplicit ? [] : name)
+    /// 호출이 부른 이름과 인자의 모양. `APIClient.init()` 은 함수 호출일 수 없어 nil 이다.
+    static func constructorCall(_ call: FunctionCallExprSyntax) -> HTTPConstructorCall? {
+        guard let name = dottedName(call.calledExpression), name.last != "init" else { return nil }
+        return HTTPConstructorCall(callee: name, labels: labels(call.arguments), trailingClosures: trailingClosureCount(call))
     }
 
     /// 타입 표기를 보존한 구성 요소(`Outer.Inner` → `["Outer", "Inner"]`).

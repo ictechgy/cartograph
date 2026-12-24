@@ -91,6 +91,8 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     let bindings: BindingCollector
     let locals: HTTPLocalCollector
     let path: String
+    /// 표면이 이 파일의 선언에 적어 둔 경로. 다른 표기로 다시 훑을 때는 `path` 와 다르다.
+    let surfacePath: String
     let isTestSource: Bool
     /// 선언된 생성자 래퍼의 타입 이름. 이 타입의 매개변수에서 온 경로는 래퍼 호출이 이미 사실로 냈다.
     let constructorOwners: Set<String>
@@ -104,7 +106,8 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
 
     init(
         wrappers: [HTTPWrapperDeclaration], converter: SourceLocationConverter, bindings: BindingCollector,
-        locals: HTTPLocalCollector, surface: HTTPDeclarationSurface, path: String, isTestSource: Bool
+        locals: HTTPLocalCollector, surface: HTTPDeclarationSurface, path: String, surfacePath: String,
+        isTestSource: Bool
     ) {
         self.wrappers = wrappers
         self.surface = surface
@@ -112,6 +115,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         self.bindings = bindings
         self.locals = locals
         self.path = path
+        self.surfacePath = surfacePath
         self.isTestSource = isTestSource
         constructorOwners = Set(wrappers.filter { $0.kind == .constructor }.compactMap(\.ownerComponents.last))
         super.init(viewMode: .sourceAccurate)
@@ -376,7 +380,10 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         if let reference = base.as(DeclReferenceExprSyntax.self) {
             name = SyntaxIdentifiers.unescaped(reference.baseName.text)
             switch functionNames.localType(of: name, at: reference) {
-            case let .local(type): return type?.last
+            case let .local(type, call):
+                // `let client = Factory.APIClient()` 의 이름도 소스에 선언된 함수면 타입이 아니다.
+                if let call, surface.callsFunction(call, from: chain, path: surfacePath) { return nil }
+                return type?.last
             case .member: break
             case .notLocal: isBareName = true
             }
@@ -387,9 +394,11 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         }
         // 프로퍼티가 다른 파일(주 선언)에 있고 호출은 익스텐션에 있는 흔한 모양도 표면이 안다. 이 파일의 모듈 값을
         // 먼저 보면 `let client = APIClient()` 가 다른 파일에 `client: LocalBus` 를 둔 타입의 호출까지 증명한다.
-        let member = surface.memberReceiver(named: name, in: HTTPSyntax.surfaceTypes(of: base), ofSelf: !isBareName)
+        let member = surface.memberReceiver(
+            named: name, in: HTTPSyntax.surfaceTypes(of: base), ofSelf: !isBareName, from: surfacePath
+        )
         if case let .declared(type) = member { return type }
-        return isBareName ? surface.typeName(of: locals.globalReceivers(named: name), declaredIn: []) : nil
+        return isBareName ? surface.typeName(of: locals.globalReceivers(named: name), declaredIn: [], path: surfacePath) : nil
     }
 
     /// 선언된 래퍼 호출 하나를 사실로 낸다.

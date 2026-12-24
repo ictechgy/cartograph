@@ -223,6 +223,8 @@ private enum HTTPNameScope {
         var type: [String]?
         /// 초기식의 `Endpoint()` 에서 타입을 적은 이름. 같은 이름의 지역 함수나 변수일 수도 있다.
         var constructor: DeclReferenceExprSyntax?
+        /// 타입을 읽은 초기식의 호출. `.init` 을 적었으면 nil 이다.
+        var call: HTTPConstructorCall?
     }
 
     /// 지역 변수에 다른 값을 넣는 자리.
@@ -287,12 +289,12 @@ private enum HTTPNameScope {
     private static func declarations(of name: String, in statement: CodeBlockItemSyntax) -> [Declaration] {
         if let variable = statement.item.as(VariableDeclSyntax.self) {
             return variable.bindings.filter { binds(name, in: $0.pattern) }.map {
-                let (type, constructor) = type(of: $0)
+                let (type, constructor, call) = type(of: $0)
                 let isUninitialized = $0.initializer == nil && $0.accessorBlock == nil && variable.attributes.isEmpty
                 // `didSet` 같은 자기 접근자에서는 이미 보인다.
                 return Declaration(
                     values: isUninitialized ? [] : values(of: $0.initializer?.value, as: name),
-                    start: $0.accessorBlock?.position ?? $0.endPosition, type: type, constructor: constructor
+                    start: $0.accessorBlock?.position ?? $0.endPosition, type: type, constructor: constructor, call: call
                 )
             }
         }
@@ -300,15 +302,17 @@ private enum HTTPNameScope {
         return declarations(of: name, in: conditions).reversed().map { Declaration(values: $0.values, start: statement.endPosition) }
     }
 
-    private static func type(of binding: PatternBindingSyntax) -> (name: [String]?, constructor: DeclReferenceExprSyntax?) {
+    private static func type(
+        of binding: PatternBindingSyntax
+    ) -> (name: [String]?, constructor: DeclReferenceExprSyntax?, call: HTTPConstructorCall?) {
         // `let (a, b) = …` 는 이름 하나의 타입을 말하지 않는다.
-        guard binding.pattern.is(IdentifierPatternSyntax.self) else { return (nil, nil) }
-        if let annotation = binding.typeAnnotation { return (HTTPSyntax.typeComponents(annotation.type), nil) }
+        guard binding.pattern.is(IdentifierPatternSyntax.self) else { return (nil, nil, nil) }
+        if let annotation = binding.typeAnnotation { return (HTTPSyntax.typeComponents(annotation.type), nil, nil) }
         guard let call = binding.initializer.map({ HTTPSyntax.unwrapped($0.value) })?.as(FunctionCallExprSyntax.self),
-              let name = HTTPSyntax.dottedName(call.calledExpression) else { return (nil, nil) }
+              let name = HTTPSyntax.dottedName(call.calledExpression) else { return (nil, nil, nil) }
         var root = call.calledExpression
         while let base = root.as(MemberAccessExprSyntax.self)?.base { root = base }
-        return (name.last == "init" ? name.dropLast() : name, root.as(DeclReferenceExprSyntax.self))
+        return (name.last == "init" ? name.dropLast() : name, root.as(DeclReferenceExprSyntax.self), HTTPSyntax.constructorCall(call))
     }
 
     /// 매개변수·캡처·조건 바인딩·반복 변수·`case let` 으로 이름을 새로 들이는 구문이 묶은 것.
@@ -494,12 +498,71 @@ private enum HTTPNameScope {
     }
 }
 
+/// 초기식에서 타입 이름을 읽은 호출. `Factory.APIClient()` 가 타입을 만드는지 함수를 부르는지는 표면을 아는 쪽이 가린다.
+struct HTTPConstructorCall: Hashable, Sendable {
+    /// 부른 이름(`Factory.APIClient`). 마지막이 타입으로 읽은 이름이다.
+    let callee: [String]
+    let labels: [String?]
+    let trailingClosures: Int
+}
+
 /// 멤버나 파일 최상위의 선언 하나가 말하는 값의 타입.
 struct HTTPDeclaredReceiver: Hashable, Sendable {
     /// 타입 이름. 선언이 말하지 않으면 nil 이다.
-    let type: String?
-    /// 타입을 초기식의 호출에서 읽었으면 부른 이름(`Factory.APIClient`). 표기나 `.init` 에서 읽었으면 비어 있다.
-    var callee: [String] = []
+    var type: String?
+    /// 타입을 초기식의 호출에서 읽었으면 그 호출. 표기나 `.init` 에서 읽었으면 nil 이다.
+    var call: HTTPConstructorCall?
+    /// 선언의 접근 수준. `private(set)` 처럼 쓰기만 좁힌 것은 읽는 쪽의 수준이다.
+    var access: HTTPCallableTraits.Access = .internalAccess
+    /// 선언이 있는 파일. 모르면 빈 문자열이다.
+    var path = ""
+}
+
+extension HTTPDeclaredReceiver {
+    /// 멤버나 파일 최상위의 선언 하나를 읽는다.
+    ///
+    /// 적어 둔 타입이 먼저다(`let client: APIClient = MyClient()` 는 `APIClient` 다). 표기가 없으면 초기식이 대문자로
+    /// 시작하는 이름을 부른 호출일 때 그 이름이고, 그 호출을 함께 남긴다. 같은 이름의 함수가 소스에 있는지는 표면을
+    /// 아는 쪽이 가린다. 그 밖의 초기식(`makeBus()`, `.shared`)은 타입을 말하지 않는다.
+    ///
+    /// - Parameter path: 선언이 있는 파일. 모르면 빈 문자열이다.
+    init(_ binding: PatternBindingSyntax, path: String = "") {
+        self.init(type: nil, access: Self.readAccess(of: binding), path: path)
+        if let annotation = binding.typeAnnotation {
+            type = HTTPSyntax.typeBaseName(annotation.type)
+        } else if let call = binding.initializer.map({ HTTPSyntax.unwrapped($0.value) })?.as(FunctionCallExprSyntax.self),
+                  var name = HTTPSyntax.dottedName(call.calledExpression) {
+            if name.last == "init" { name.removeLast() }
+            if let last = name.last, last.first?.isUppercase == true {
+                type = last
+                self.call = HTTPSyntax.constructorCall(call)
+            }
+        }
+    }
+
+    /// 프로퍼티 선언을 읽을 수 있는 접근 수준. `private`·`fileprivate` 만 가리고 나머지는 모듈 안에서 보인다.
+    ///
+    /// `private(set)` 은 쓰기만 좁힌다. 익스텐션에 적은 수준은 멤버의 기본값이고, 파일 범위의 `private` 은
+    /// `fileprivate` 과 같다.
+    private static func readAccess(of binding: PatternBindingSyntax) -> HTTPCallableTraits.Access {
+        func level(_ modifiers: DeclModifierListSyntax) -> HTTPCallableTraits.Access? {
+            for modifier in modifiers where modifier.detail == nil {
+                if modifier.name.tokenKind == .keyword(.private) { return .privateAccess }
+                if modifier.name.tokenKind == .keyword(.fileprivate) { return .filePrivate }
+            }
+            return nil
+        }
+        if let own = binding.parent?.parent?.as(VariableDeclSyntax.self).flatMap({ level($0.modifiers) }) { return own }
+        var current = binding.parent
+        while let syntax = current {
+            if let enclosing = syntax.as(ExtensionDeclSyntax.self) {
+                return level(enclosing.modifiers) == nil ? .internalAccess : .filePrivate
+            }
+            if syntax.asProtocol(DeclGroupSyntax.self) != nil { break }
+            current = syntax.parent
+        }
+        return .internalAccess
+    }
 }
 
 /// 타입 문맥에서 프로퍼티 이름이 가리키는 것.
@@ -516,8 +579,8 @@ enum HTTPLocalType: Equatable {
     case notLocal
     /// 같은 이름의 `self` 멤버를 풀어 묶었다(`guard let client = self.client`).
     case member
-    /// 가장 가까운 지역 선언의 타입. 구문으로 증명하지 못했으면 nil 이다.
-    case local([String]?)
+    /// 가장 가까운 지역 선언의 타입. 구문으로 증명하지 못했으면 nil 이다. 타입을 초기식의 호출에서 읽었으면 그 호출도 준다.
+    case local([String]?, constructedBy: HTTPConstructorCall? = nil)
 }
 
 /// 한정 없이 부른 함수 이름을 매개변수·지역 변수·지역 함수가 가리는지 본다. 가린 호출은 멤버나 모듈 함수의 것이 아니다.
@@ -643,7 +706,7 @@ struct HTTPFunctionNameScope {
                 let callee = SyntaxIdentifiers.unescaped(constructor.baseName.text)
                 let isType = type.last?.first?.isUppercase == true
                     && nearestDeclaration(of: callee, from: HTTPNameScope.Reference(constructor)) == nil
-                return .local(isType ? type : nil)
+                return .local(isType ? type : nil, constructedBy: isType ? declaration.call : nil)
             }
             guard declaration.values.count == 1 else { return .local(nil) }
             switch declaration.values[0] {

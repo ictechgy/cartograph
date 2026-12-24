@@ -434,6 +434,148 @@ struct HTTPReceiverScopeTests {
         #expect(Self.channels(result) == ["/outer-static", "/module-value"])
     }
 
+    @Test("상위 타입에 별칭이 끼면 이름이 같은 다른 타입의 프로퍼티를 물려받았다고 읽지 않는다", arguments: [true, false])
+    func aliasedSupertypeStopsBeforeInheritedCandidates(isAliased: Bool) {
+        // `Outer` 안에서 `Base` 는 `LocalBase` 다. 파일 최상위의 `class Base` 는 `Screen` 과 관계없다.
+        let declarations = Self.clients + """
+            class Base { let client = APIClient() }
+            class LocalBase { let client = LocalBus() }
+            struct Outer {
+                \(isAliased ? "typealias Base = LocalBase" : "")
+                final class Screen: Base {}
+            }
+            """
+        let calls = """
+            extension Outer.Screen {
+                func load() {
+                    client.send("/event")
+                    self.client.send("/event-self")
+                }
+            }
+            """
+        let expected = isAliased ? [] : ["/event", "/event-self"]
+        #expect(Self.channels(files: [declarations, calls]) == expected)
+        #expect(Self.channels(files: [calls, declarations]) == expected)
+    }
+
+    @Test("소스 밖의 상위 클래스가 있으면 함께 준수한 프로토콜의 프로퍼티를 믿지 않는다", arguments: [true, false])
+    func externalSuperclassStopsBeforeProtocolCandidates(hasExternalSuperclass: Bool) {
+        // `RemoteBase` 는 소스에 없다. 거기에 `client` 가 있으면 프로토콜 익스텐션의 것보다 먼저다.
+        let declarations = Self.clients + """
+            protocol ProvidesClient {}
+            extension ProvidesClient { var client: APIClient { APIClient() } }
+            final class Screen: \(hasExternalSuperclass ? "RemoteBase, " : "")ProvidesClient {}
+            """
+        let calls = """
+            extension Screen {
+                func load() {
+                    client.send("/event")
+                    self.client.send("/event-self")
+                }
+            }
+            """
+        let expected = hasExternalSuperclass ? [] : ["/event", "/event-self"]
+        #expect(Self.channels(files: [declarations, calls]) == expected)
+        #expect(Self.channels(files: [calls, declarations]) == expected)
+    }
+
+    // MARK: 접근 수준
+
+    @Test(
+        "쓰는 자리에서 볼 수 없는 상위 클래스의 프로퍼티는 모듈 값을 가리지 않는다",
+        arguments: ["private", "fileprivate", "private(set)", ""], [true, false]
+    )
+    func inaccessibleInheritedMemberDoesNotShadowTheModuleValue(access: String, inheritsWrapper: Bool) {
+        let (inherited, global) = inheritsWrapper ? ("APIClient", "LocalBus") : ("LocalBus", "APIClient")
+        let declarations = Self.clients + """
+            class Base { \(access) var client = \(inherited)() }
+            final class Screen: Base {}
+            """
+        let calls = """
+            let client = \(global)()
+            extension Screen {
+                func load() {
+                    client.send("/event")
+                    self.client.send("/event-self")
+                }
+            }
+            """
+        // 읽을 수 있으면 물려받은 것이 모듈 값을 가린다. 못 읽으면 한정 없는 이름만 모듈 값이고 `self.` 는 아니다.
+        let isReadable = access.isEmpty || access == "private(set)"
+        let expected: [String] = if isReadable { inheritsWrapper ? ["/event", "/event-self"] : [] } else {
+            inheritsWrapper ? [] : ["/event"]
+        }
+        #expect(Self.channels(files: [declarations, calls]) == expected)
+        #expect(Self.channels(files: [calls, declarations]) == expected)
+    }
+
+    @Test("다른 경로 표기로 다시 훑어도 같은 파일의 private 프로퍼티와 함수를 본다")
+    func rescanUnderAnotherPathSpellingKeepsFileScopedAccess() {
+        let source = Self.clients + """
+            private func APIClient(hidden: Int) -> LocalBus { LocalBus() }
+            final class Screen {
+                private let client = APIClient()
+                func load() {
+                    client.send("/private-property")
+                    let bus = APIClient(hidden: 1)
+                    bus.send("/private-function")
+                }
+            }
+            """
+        // `routes` 는 값 흐름을 푼 뒤 실제 경로로 다시 훑는다. 표면은 처음 합친 경로를 적어 두었다.
+        let surface = HTTPRouteCallScanner.declarations(source: source, path: "/link/App.swift")
+        let scanner = HTTPRouteCallScanner(wrappers: [Self.wrapper], surface: surface)
+        let rescan = scanner.scan(source: source, path: "/real/App.swift", declaredPath: "/link/App.swift")
+        #expect(Self.channels(rescan) == ["/private-property"])
+    }
+
+    @Test("같은 파일의 하위 클래스는 fileprivate 프로퍼티만 물려받고, private 은 중첩 타입과 같은 파일의 익스텐션만 본다")
+    func accessIsJudgedFromTheFileAndTypeOfTheUse() {
+        let sameFile = Self.clients + """
+            let hidden = LocalBus()
+            let extended = LocalBus()
+            class Base {
+                fileprivate let shared = APIClient()
+                private let hidden = APIClient()
+                private let nested = APIClient()
+                final class Inner {
+                    func load() { nested.send("/private-from-nested") }
+                }
+            }
+            final class Screen: Base {
+                private let own = APIClient()
+                func load() {
+                    shared.send("/fileprivate-same-file")
+                    hidden.send("/private-in-superclass")
+                }
+            }
+            extension Screen {
+                func more() { own.send("/private-same-file-extension") }
+            }
+            private extension Base {
+                var extended: APIClient { APIClient() }
+            }
+            extension Screen {
+                func viaExtension() { extended.send("/fileprivate-extension-same-file") }
+            }
+            """
+        let otherFile = """
+            let own = LocalBus()
+            let extended = LocalBus()
+            extension Screen {
+                func elsewhere() {
+                    own.send("/private-other-file")
+                    extended.send("/fileprivate-extension-other-file")
+                }
+            }
+            """
+        let expected = [
+            "/private-from-nested", "/fileprivate-same-file", "/private-same-file-extension",
+            "/fileprivate-extension-same-file",
+        ]
+        #expect(Self.channels(files: [sameFile, otherFile]) == expected)
+    }
+
     // MARK: 생성자처럼 보이는 함수
 
     @Test("대문자로 시작하는 팩터리 함수의 이름은 프로퍼티의 타입이 아니다")
@@ -478,5 +620,127 @@ struct HTTPReceiverScopeTests {
         // 모듈 값도 같다. 모듈 값은 선언한 파일 안에서만 읽는다.
         let global = declarations + "\nfunc free() { shared.send(\"/global-factory\") }"
         #expect(Self.channels(files: [global]).isEmpty)
+    }
+
+    @Test("다른 네임스페이스의 같은 이름 함수는 생성자 호출을 가리지 않는다", arguments: ["_ n: Int", ""])
+    func functionInAnotherNamespaceDoesNotHideTheConstructor(parameters: String) {
+        // `Screen` 에서 `Env` 는 최상위의 `Env` 다. `Other.Env` 는 보이지 않는다.
+        let declarations = """
+            enum Env {
+                struct APIClient { func send(_ path: String) {} }
+            }
+            struct LocalBus { func send(_ topic: String) {} }
+            enum Other {
+                struct Env { static func APIClient(\(parameters)) -> LocalBus { LocalBus() } }
+                struct Inside { let client = Env.APIClient(\(parameters.isEmpty ? "" : "1")) }
+            }
+            struct Screen { let client = Env.APIClient() }
+            struct Explicit { let client = Env.APIClient.init() }
+            """
+        let calls = """
+            extension Screen {
+                func load() {
+                    client.send("/http")
+                    self.client.send("/http-self")
+                }
+            }
+            extension Explicit {
+                func load() { client.send("/explicit-init") }
+            }
+            extension Other.Inside {
+                func load() { client.send("/nearest-namespace-function") }
+            }
+            """
+        #expect(Self.channels(files: [declarations, calls]) == ["/http", "/http-self", "/explicit-init"])
+        #expect(Self.channels(files: [calls, declarations]) == ["/http", "/http-self", "/explicit-init"])
+    }
+
+    @Test("이 호출의 레이블과 인자 수로 부를 수 있고 부르는 자리에서 보이는 함수만 팩터리다")
+    func onlyCallableVisibleFunctionsAreFactories() {
+        let declarations = Self.clients + """
+            func APIClient(retries: Int) -> LocalBus { LocalBus() }
+            private func APIClient(hidden: Int) -> LocalBus { LocalBus() }
+            struct Screen {
+                let plain = APIClient()
+                let retried = APIClient(retries: 2)
+                let hidden = APIClient(hidden: 1)
+                func load() {
+                    plain.send("/constructor")
+                    retried.send("/function-by-label")
+                    hidden.send("/private-function-same-file")
+                }
+            }
+            """
+        // 다른 파일의 `private` 함수는 여기서 부를 수 없다. 소스의 `APIClient` 에 그 이니셜라이저가 없어도 함수는 아니다.
+        let otherFile = """
+            struct Elsewhere {
+                let other = APIClient(hidden: 1)
+                func load() { other.send("/private-function-other-file") }
+            }
+            """
+        #expect(Self.channels(files: [declarations, otherFile]) == ["/constructor", "/private-function-other-file"])
+    }
+
+    @Test("지역 변수의 초기식도 팩터리 함수면 타입으로 읽지 않는다")
+    func localInitializerCallingAFactoryIsNotAConstructor() {
+        let source = Self.clients + """
+            struct Factory { static func APIClient() -> LocalBus { LocalBus() } }
+            func load() {
+                let client = Factory.APIClient()
+                client.send("/bus-local")
+                let http = APIClient()
+                http.send("/http")
+                let explicit = APIClient.init()
+                explicit.send("/http-init")
+            }
+            struct Mixed {
+                static func APIClient() -> LocalBus { LocalBus() }
+                static func run() {
+                    let own = APIClient()
+                    own.send("/own-function")
+                    let qualified = Self.APIClient()
+                    qualified.send("/self-function")
+                }
+            }
+            """
+        #expect(Self.channels(files: [source]) == ["/http", "/http-init"])
+    }
+
+    @Test("상속한 팩터리 함수도 프로퍼티·모듈 값·지역 변수에서 타입이 아니다", arguments: [true, false])
+    func inheritedFactoryFunctionIsNotAConstructor(inherits: Bool) {
+        let factory = "static func APIClient() -> LocalBus { LocalBus() }"
+        let declarations = Self.clients + """
+            class Provider { \(inherits ? factory : "") }
+            final class Factory: Provider { \(inherits ? "" : factory) }
+            struct Screen { let client = Factory.APIClient() }
+            struct Constructed { let client = APIClient() }
+            let shared = Factory.APIClient()
+            func free() {
+                shared.send("/global-factory")
+                let local = Factory.APIClient()
+                local.send("/local-factory")
+            }
+            final class Sub: Provider {
+                static func run() {
+                    let own = \(inherits ? "APIClient()" : "Factory.APIClient()")
+                    own.send("/bare-in-subclass")
+                    let qualified = \(inherits ? "Self.APIClient()" : "Factory.APIClient()")
+                    qualified.send("/self-in-subclass")
+                }
+            }
+            """
+        let calls = """
+            extension Screen {
+                func load() {
+                    client.send("/bus")
+                    self.client.send("/bus-self")
+                }
+            }
+            extension Constructed {
+                func load() { client.send("/constructed") }
+            }
+            """
+        #expect(Self.channels(files: [declarations, calls]) == ["/constructed"])
+        #expect(Self.channels(files: [calls, declarations]) == ["/constructed"])
     }
 }

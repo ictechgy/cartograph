@@ -52,11 +52,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   file or inherited), and only an unqualified name that is neither is read as a file-scope value. The
   innermost type that declares or inherits the name decides, even when its type is not written, and a
   written annotation (`let client: APIClient = MyClient()`) comes before the initializer. When a
-  supertype is outside the sources, or its name fits several project types, the name may be inherited
-  and the receiver stays unproven. `self.client` is looked up in the current type and its supertypes
-  only: never in an outer type, never as a file-scope value. A protocol requirement is not a file-scope
-  value, and an uppercase call that the sources declare as a function (`Factory.APIClient()` with
-  `static func APIClient()`) is not read as a constructor.
+  supertype is outside the sources, is named through a `typealias`, or its name fits several project
+  types, the name may be inherited from a type the sources do not show: the receiver stays unproven,
+  also when another supertype or a same-named class declares that property. A property the call cannot
+  read does not hide the name: a superclass's `private` property, or a `fileprivate` one in another
+  file, is skipped and the unqualified name goes on to the next scope. `self.client` is looked up in the
+  current type and its supertypes only: never in an outer type, never as a file-scope value. A protocol
+  requirement is not a file-scope value. An uppercase call that the sources declare as a function
+  (`Factory.APIClient()` with `static func APIClient()`) is not read as a constructor, in a property, a
+  file-scope value or a local (`let client = Factory.APIClient()`). The qualifier is resolved from where
+  the call stands, so `Other.Env.APIClient(_:)` does not turn `Env.APIClient()` into a function call;
+  the function must accept the call's labels and argument count and be visible there, and one inherited
+  from a superclass (`final class Factory: Provider {}`) counts.
 - **Upgrade note:** `routes` no longer attaches a USR when the function or initializer indexed at the
   declaration's position has other argument labels (`load(id:)` in the index, `load(slug:)` or `load()` in
   the source). That index is older than the source, and the new request was attributed to the old method,
@@ -101,7 +108,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   value handed on (`self.init(value: raw)`, `super.init(…)`) is followed into the initializer it reaches,
   an argument left to its default is traced like one that is passed, and an overload Swift is known not
   to pick is ignored. Where the initializer it reaches does not show the property, the label it was
-  passed under and the parameter's name are kept. Initializers that call each other in a circle, or
+  passed under and the parameter's name are kept. A local the value is copied into (`let copy: Kind;
+  copy = value; self.kind = copy`) is followed under its own name and is not itself a property; the
+  parameter's name is kept beside what such a copy proves. Initializers that call each other in a circle, or
   more than eight deep, make a change to any property count. `partition(by:)`, `popFirst()`,
   `replace(_:with:)`, `trimPrefix(_:)` and the `withUnsafeMutableBufferPointer` family count as in-place
   changes of a suffix array like `reverse()` did.

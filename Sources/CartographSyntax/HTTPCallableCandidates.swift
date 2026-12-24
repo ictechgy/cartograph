@@ -155,6 +155,11 @@ extension HTTPDeclarationSurface {
         candidates(initializerSignatures[chain] ?? [], in: chain)
     }
 
+    /// 타입이 직접 선언한 그 이름의 함수들. 최상위 함수는 빈 사슬이다.
+    func functionCandidates(named name: String, in chain: String) -> [HTTPCallableCandidate] {
+        candidates(functionSignatures[chain + "\0" + name] ?? [], in: chain)
+    }
+
     private func candidates(_ signatures: [HTTPCallableSignature], in chain: String) -> [HTTPCallableCandidate] {
         let isRepeated = isDeclaredRepeatedly(chain)
         return signatures.map { signature in
