@@ -38,13 +38,15 @@ struct HTTPInitializerDelegation: Hashable, Sendable {
 ///
 /// 지역 변수는 속성이 아니다. `let copy: Kind; copy = value` 의 `copy` 를 속성으로 읽으면 담는 곳을 증명한 것처럼
 /// 보여, 정작 `self.kind = copy` 가 담은 `kind` 를 놓친다. 지역 변수에 옮긴 값은 그 이름으로 계속 따라간다.
+///
+/// 이름은 선언한 스코프 안에서만 지역 변수다. `if let kind = …`·`for kind in …`·`case let kind` 가 묶은 이름은
+/// 그 본문에서 끝나고, `guard let` 이 묶은 이름만 뒤의 문장에 남는다. 블록이 끝나면 거기서 선언한 이름과 그 이름이
+/// 옮겨 받은 값도 함께 끝난다. 같은 이름을 다시 선언한 다른 블록의 `tmp` 는 앞 블록의 `tmp` 가 아니다.
 final class HTTPParameterStorageCollector: SyntaxVisitor {
     private let names: [String]
     private var storage: [HTTPParameterStorage]
-    /// 매개변수마다 그 값을 옮겨 담은 지역 변수 이름들.
-    private var copies: [Set<String>]
-    /// 지금 자리를 감싸는 블록마다 거기서 선언한 지역 이름들. 안쪽이 뒤다.
-    private var scopes: [Set<String>] = [[]]
+    /// 지금 자리를 감싸는 스코프마다 거기서 선언한 지역 이름 → 그 지역 변수가 값을 옮겨 받은 매개변수들. 안쪽이 뒤다.
+    private var scopes: [[String: Set<Int>]] = [[:]]
 
     /// 매개변수마다 하나. 본문이 없으면 모두 비어 있다.
     static func read(names: [String], body: CodeBlockSyntax?) -> [HTTPParameterStorage] {
@@ -57,23 +59,75 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
     private init(names: [String]) {
         self.names = names
         storage = names.map { _ in HTTPParameterStorage() }
-        copies = names.map { _ in [] }
         super.init(viewMode: .sourceAccurate)
     }
 
     override func visit(_: CodeBlockSyntax) -> SyntaxVisitorContinueKind {
-        scopes.append([])
+        scopes.append([:])
         return .visitChildren
     }
 
     override func visitPost(_: CodeBlockSyntax) { scopes.removeLast() }
 
     override func visit(_: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
-        scopes.append([])
+        scopes.append([:])
         return .visitChildren
     }
 
     override func visitPost(_: ClosureExprSyntax) { scopes.removeLast() }
+
+    // `if let kind = …` 이 묶은 이름은 조건의 뒤쪽과 본문에서만 보인다. `else` 와 뒤의 문장은 보지 못한다.
+    override func visit(_ node: IfExprSyntax) -> SyntaxVisitorContinueKind {
+        scopes.append([:])
+        walk(node.conditions)
+        walk(node.body)
+        scopes.removeLast()
+        if let elseBody = node.elseBody { walk(elseBody) }
+        return .skipChildren
+    }
+
+    // `guard let kind = …` 이 묶은 이름은 `else` 본문이 아니라 뒤의 문장에서 보인다.
+    override func visit(_ node: GuardStmtSyntax) -> SyntaxVisitorContinueKind {
+        scopes.append([:])
+        walk(node.conditions)
+        let bound = scopes.removeLast()
+        walk(node.body)
+        scopes[scopes.count - 1].merge(bound) { _, new in new }
+        return .skipChildren
+    }
+
+    override func visit(_: WhileStmtSyntax) -> SyntaxVisitorContinueKind {
+        scopes.append([:])
+        return .visitChildren
+    }
+
+    override func visitPost(_: WhileStmtSyntax) { scopes.removeLast() }
+
+    // `for kind in kinds` 의 `kind` 는 `where` 절과 본문에서만 보인다. `kinds` 는 그 이름을 보지 못한다.
+    override func visit(_ node: ForStmtSyntax) -> SyntaxVisitorContinueKind {
+        walk(node.sequence)
+        scopes.append([:])
+        walk(node.pattern)
+        if let whereClause = node.whereClause { walk(whereClause) }
+        walk(node.body)
+        scopes.removeLast()
+        return .skipChildren
+    }
+
+    // `case let kind:` 가 묶은 이름은 그 case 의 문장들에서만 보인다.
+    override func visit(_: SwitchCaseSyntax) -> SyntaxVisitorContinueKind {
+        scopes.append([:])
+        return .visitChildren
+    }
+
+    override func visitPost(_: SwitchCaseSyntax) { scopes.removeLast() }
+
+    override func visit(_: CatchClauseSyntax) -> SyntaxVisitorContinueKind {
+        scopes.append([:])
+        return .visitChildren
+    }
+
+    override func visitPost(_: CatchClauseSyntax) { scopes.removeLast() }
 
     override func visit(_ node: ClosureShorthandParameterSyntax) -> SyntaxVisitorContinueKind {
         declareLocal(node.name.text)
@@ -85,26 +139,56 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
         return .visitChildren
     }
 
-    override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
-        if let name = node.pattern.as(IdentifierPatternSyntax.self)?.identifier.text, let value = node.initializer?.value {
-            noteCopy(SyntaxIdentifiers.unescaped(name), of: value)
-        }
-        return .visitChildren
+    // 묶는 값을 읽은 뒤에 이름을 선언한다. `let kind = kind` 의 오른쪽은 아직 매개변수다.
+    override func visitPost(_ node: IdentifierPatternSyntax) {
+        declareLocal(node.identifier.text, holding: sources(boundTo: node))
     }
 
-    // 초기식을 본 뒤에 이름을 선언한다. `let kind = kind` 의 오른쪽은 아직 매개변수다.
-    override func visitPost(_ node: IdentifierPatternSyntax) { declareLocal(node.identifier.text) }
+    /// 이름을 지금 스코프의 지역 변수로 선언한다. 매개변수에서 온 값을 받았으면 그 이름으로 계속 따라간다.
+    private func declareLocal(_ name: String, holding sources: Set<Int> = []) {
+        scopes[scopes.count - 1][SyntaxIdentifiers.unescaped(name)] = sources
+        for index in sources { storage[index].hasLocalCopy = true }
+    }
 
-    private func declareLocal(_ name: String) { scopes[scopes.count - 1].insert(SyntaxIdentifiers.unescaped(name)) }
+    /// 그 이름을 선언한 가장 안쪽 스코프의 위치. 지역 변수가 아니면 nil 이다.
+    private func scope(declaring name: String) -> Int? { scopes.lastIndex { $0[name] != nil } }
 
-    private func isLocal(_ name: String) -> Bool { scopes.contains { $0.contains(name) } }
-
-    /// 매개변수에서 온 값을 지역 변수에 옮겨 담았으면 그 이름을 기억한다.
-    private func noteCopy(_ local: String, of value: ExprSyntax) {
-        for index in names.indices where derives(value, from: index) {
-            copies[index].insert(local)
-            storage[index].hasLocalCopy = true
+    /// 패턴의 이름이 받는 값이 어느 매개변수에서 왔는지.
+    ///
+    /// `let copy = value`, `if let copy = value`(같은 이름을 푸는 `if let value` 도), `case let .some(copy) = value`,
+    /// `switch value { case let copy: }`, `for copy in value` 를 본다. `let (a, b) = …` 처럼 짝을 알 수 없으면 비어 있다.
+    private func sources(boundTo pattern: IdentifierPatternSyntax) -> Set<Int> {
+        var current = pattern.parent
+        while let syntax = current {
+            if let binding = syntax.as(PatternBindingSyntax.self) {
+                guard binding.pattern.id == pattern.id else { return [] }
+                return binding.initializer.map { sources(of: $0.value) } ?? []
+            }
+            if let condition = syntax.as(OptionalBindingConditionSyntax.self) {
+                guard let initializer = condition.initializer else {
+                    return holders(of: SyntaxIdentifiers.unescaped(pattern.identifier.text))
+                }
+                return sources(of: initializer.value)
+            }
+            if let condition = syntax.as(MatchingPatternConditionSyntax.self) { return sources(of: condition.initializer.value) }
+            if let loop = syntax.as(ForStmtSyntax.self) { return sources(of: loop.sequence) }
+            if syntax.is(SwitchCaseSyntax.self) {
+                return syntax.parent?.parent?.as(SwitchExprSyntax.self).map { sources(of: $0.subject) } ?? []
+            }
+            if syntax.is(CodeBlockItemSyntax.self) || syntax.is(ClosureExprSyntax.self) || syntax.is(CatchClauseSyntax.self) {
+                return []
+            }
+            current = syntax.parent
         }
+        return []
+    }
+
+    private func sources(of value: ExprSyntax) -> Set<Int> { Set(names.indices.filter { derives(value, from: $0) }) }
+
+    /// 그 이름이 지금 자리에서 값을 담고 있는 매개변수들. 지역 변수가 가리면 그 변수가 옮겨 받은 것만이다.
+    private func holders(of name: String) -> Set<Int> {
+        if let scope = scope(declaring: name) { return scopes[scope][name] ?? [] }
+        return Set(names.indices.filter { names[$0] == name })
     }
 
     // 지역 타입과 지역 함수의 본문은 이 이니셜라이저의 `self` 와 매개변수가 아니다.
@@ -121,8 +205,11 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
         for (offset, target) in targets.enumerated() {
             // 짝을 맞출 수 없는 튜플 대입은 오른쪽 전체를 각 속성의 값으로 본다.
             let value = values?[offset] ?? node.rightOperand
-            if let local = local(of: target) {
-                noteCopy(local, of: value)
+            // `let copy: Kind` 뒤의 `copy = value` 다. 선언한 스코프의 변수가 값을 받는다.
+            if let name = local(of: target), let scope = scope(declaring: name) {
+                let sources = sources(of: value)
+                scopes[scope][name, default: []].formUnion(sources)
+                for index in sources { storage[index].hasLocalCopy = true }
                 continue
             }
             guard let property = property(of: target) else { continue }
@@ -162,7 +249,7 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
     private func local(of target: ExprSyntax) -> String? {
         guard let reference = target.as(DeclReferenceExprSyntax.self) else { return nil }
         let name = SyntaxIdentifiers.unescaped(reference.baseName.text)
-        return isLocal(name) ? name : nil
+        return scope(declaring: name) == nil ? nil : name
     }
 
     /// 대입 대상이 가리키는 속성 이름. `self.kind`, 또는 매개변수도 지역 변수도 가리지 않은 `kind`.
@@ -173,15 +260,14 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
         }
         guard let reference = target.as(DeclReferenceExprSyntax.self) else { return nil }
         let name = SyntaxIdentifiers.unescaped(reference.baseName.text)
-        return names.contains(name) || isLocal(name) ? nil : name
+        return names.contains(name) || scope(declaring: name) != nil ? nil : name
     }
 
     /// 식의 값이 그 매개변수에서 왔는지. 그 값을 옮겨 담은 지역 변수에서 온 것도 같다.
     private func derives(_ expression: ExprSyntax, from index: Int) -> Bool {
         let value = HTTPSyntax.uncast(expression)
         if let reference = value.as(DeclReferenceExprSyntax.self) {
-            let name = SyntaxIdentifiers.unescaped(reference.baseName.text)
-            return name == names[index] || copies[index].contains(name)
+            return holders(of: SyntaxIdentifiers.unescaped(reference.baseName.text)).contains(index)
         }
         if let member = value.as(MemberAccessExprSyntax.self) {
             return member.base.map { derives($0, from: index) } ?? false

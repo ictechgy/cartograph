@@ -146,32 +146,42 @@ struct HTTPStoredPropertyTests {
         }
     }
 
+    /// 위임 대상의 본문이 경로 값을 담는 여러 모양. 어느 것이든 `kind` 를 바꾸면 경로가 바뀐다.
+    private static let delegationTargets: [String] = [
+        // 대상이 지역 상수로 옮겨 담는다. 대상의 매개변수 이름 `value` 는 속성이 아니다.
+        "init(_ kind: Kind) { self.init(value: kind) }\ninit(value: Kind) { let copy = value; self.kind = copy }",
+        // 속성 이름을 말하는 것이 넘긴 레이블뿐이다.
+        "init(_ raw: Kind) { self.init(kind: raw) }\ninit(kind value: Kind) { let copy = value; self.kind = copy }",
+        // 한 번 더 넘겨도 처음 이름이 남는다.
+        "init(_ kind: Kind) { self.init(first: kind) }\ninit(first: Kind) { self.init(value: first) }\n"
+            + "init(value: Kind) { let copy = value; self.kind = copy }",
+        // 본문이 증명하는 직접 대입.
+        "init(_ kind: Kind) { self.init(value: kind) }\ninit(value: Kind) { self.kind = value }",
+        // 따라갈 수 없는 식으로 담는다. 남는 것은 넘긴 쪽의 이름뿐이다.
+        "init(_ kind: Kind) { self.init(value: kind) }\ninit(value: Kind) { self.kind = Kind(rawValue: value.rawValue)! }",
+        // 지역 상수의 선언과 초기화를 나눈다. `copy` 는 속성이 아니다.
+        "init(_ kind: Kind) { self.init(value: kind) }\ninit(value: Kind) { let copy: Kind; copy = value; self.kind = copy }",
+        // 넘긴 레이블도 매개변수 이름도 속성 이름이 아니다. 지역 상수를 따라가야 `kind` 를 안다.
+        "init(_ raw: Kind) { self.init(value: raw) }\ninit(value: Kind) { let copy = value; self.kind = copy }",
+        "init(_ raw: Kind) { self.init(value: raw) }\ninit(value: Kind) { let copy: Kind; copy = value; self.kind = copy }",
+        // 한 속성은 증명되고 다른 속성은 지역 상수를 거친다.
+        "init(_ kind: Kind) { self.init(value: kind) }\n"
+            + "init(value: Kind) { let copy = value; self.previous = value; self.kind = copy }",
+        // 증명된 속성이 있어도, 지역 상수에서 따라가지 못한 값이 있으면 넘긴 쪽의 이름을 버리지 않는다.
+        "init(_ kind: Kind) { self.init(value: kind) }\n"
+            + "init(value: Kind) { let copy = value; self.previous = value; self.kind = Kind(rawValue: copy.rawValue)! }",
+        // 조건·반복·case 가 묶은 `kind` 는 그 본문에서 끝난다. 뒤의 `kind = value` 는 속성에 담는다.
+        "init(_ raw: Kind) { self.init(value: raw) }\n"
+            + "init(value: Kind) { if let kind = Kind(rawValue: value.rawValue) { _ = kind }; kind = value }",
+        "init(_ raw: Kind) { self.init(value: raw) }\n"
+            + "init(value: Kind) { for kind in [Kind.items] { _ = kind }; kind = value }",
+        "init(_ raw: Kind) { self.init(value: raw) }\n"
+            + "init(value: Kind) { switch value { case let kind: _ = kind }; kind = value }",
+    ]
+
     @Test(
         "대상의 본문이 담는 곳을 증명하지 못하면 넘긴 레이블과 제 매개변수 이름을 버리지 않는다",
-        arguments: [
-            // 대상이 지역 상수로 옮겨 담는다. 대상의 매개변수 이름 `value` 는 속성이 아니다.
-            "init(_ kind: Kind) { self.init(value: kind) }\ninit(value: Kind) { let copy = value; self.kind = copy }",
-            // 속성 이름을 말하는 것이 넘긴 레이블뿐이다.
-            "init(_ raw: Kind) { self.init(kind: raw) }\ninit(kind value: Kind) { let copy = value; self.kind = copy }",
-            // 한 번 더 넘겨도 처음 이름이 남는다.
-            "init(_ kind: Kind) { self.init(first: kind) }\ninit(first: Kind) { self.init(value: first) }\n"
-                + "init(value: Kind) { let copy = value; self.kind = copy }",
-            // 본문이 증명하는 직접 대입.
-            "init(_ kind: Kind) { self.init(value: kind) }\ninit(value: Kind) { self.kind = value }",
-            // 따라갈 수 없는 식으로 담는다. 남는 것은 넘긴 쪽의 이름뿐이다.
-            "init(_ kind: Kind) { self.init(value: kind) }\ninit(value: Kind) { self.kind = Kind(rawValue: value.rawValue)! }",
-            // 지역 상수의 선언과 초기화를 나눈다. `copy` 는 속성이 아니다.
-            "init(_ kind: Kind) { self.init(value: kind) }\ninit(value: Kind) { let copy: Kind; copy = value; self.kind = copy }",
-            // 넘긴 레이블도 매개변수 이름도 속성 이름이 아니다. 지역 상수를 따라가야 `kind` 를 안다.
-            "init(_ raw: Kind) { self.init(value: raw) }\ninit(value: Kind) { let copy = value; self.kind = copy }",
-            "init(_ raw: Kind) { self.init(value: raw) }\ninit(value: Kind) { let copy: Kind; copy = value; self.kind = copy }",
-            // 한 속성은 증명되고 다른 속성은 지역 상수를 거친다.
-            "init(_ kind: Kind) { self.init(value: kind) }\n"
-                + "init(value: Kind) { let copy = value; self.previous = value; self.kind = copy }",
-            // 증명된 속성이 있어도, 지역 상수에서 따라가지 못한 값이 있으면 넘긴 쪽의 이름을 버리지 않는다.
-            "init(_ kind: Kind) { self.init(value: kind) }\n"
-                + "init(value: Kind) { let copy = value; self.previous = value; self.kind = Kind(rawValue: copy.rawValue)! }",
-        ]
+        arguments: delegationTargets
     )
     func unprovenDelegationTargetKeepsTheCallersNames(members: String) {
         // 경로 값이 host 까지 말한다. 바뀐 요청은 다른 host 로 간다.
@@ -245,6 +255,97 @@ struct HTTPStoredPropertyTests {
         for label in ["split", "both", "shadowed", "closure"] {
             #expect(stored(label).map(\.guessed) == [["value"]], "\(label)")
         }
+    }
+
+    @Test("조건·반복·case 가 묶은 이름은 그 본문에서 끝나고 guard 가 묶은 이름만 뒤에 남는다")
+    func patternBindingsAreScopedToTheirBodies() {
+        let surface = HTTPRouteCallScanner.declarations(source: """
+            struct Endpoint {
+                var kind: Kind
+                var route: Kind
+                var backup: Kind
+                init(conditional value: Kind) { if let kind = Kind(rawValue: "x") { _ = kind }; kind = value }
+                init(otherwise value: Kind) { if let kind = Kind(rawValue: "x") { _ = kind } else { kind = value } }
+                init(loop value: Kind) { for kind in [Kind.items] { _ = kind }; kind = value }
+                init(repeated value: Kind) { while let kind = Kind(rawValue: "x") { _ = kind }; kind = value }
+                init(matched value: Kind) { switch Kind.items { case let kind: _ = kind }; kind = value }
+                init(caught value: Kind) { do { try run() } catch let kind { _ = kind }; kind = value }
+                init(guarded value: Kind) { guard var kind = Kind(rawValue: "x") else { return }; kind = value }
+                init(refused value: Kind) { guard let route = Kind(rawValue: "x") else { kind = value; return }; _ = route }
+                init(unwrapped value: Kind?) { if let value { kind = value } }
+                init(bound value: Kind?) { guard let copy = value else { return nil }; kind = copy }
+                init(cased value: Kind?) { if case let .some(copy) = value { kind = copy } }
+                init(switched value: Kind) { switch value { case let copy: kind = copy } }
+                init(shadowing value: Kind) { for value in [Kind.items] { backup = value }; kind = value }
+            }
+            """)
+        let wrapper = HTTPWrapperDeclaration(
+            language: "swift", kind: .constructor, owner: "Endpoint", name: "init", methodArg: nil,
+            pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root
+        )
+        let proven = { (label: String) in
+            surface.candidates(of: wrapper).viable([label], trailingClosures: 0)
+                .map { surface.storedProperties(of: $0, at: 0).proven }
+        }
+        // 본문에서 끝난 이름은 뒤의 대입을 가리지 않는다. `else` 본문도 `if let` 의 이름을 보지 못한다.
+        for label in ["conditional", "otherwise", "loop", "repeated", "matched", "caught"] {
+            #expect(proven(label) == [["kind"]], "\(label)")
+        }
+        // `guard` 가 묶은 이름은 뒤의 문장에서 지역 변수다. `else` 본문에서는 아직 속성이다.
+        #expect(proven("guarded") == [[]])
+        #expect(proven("refused") == [["kind"]])
+        // 묶은 이름이 매개변수의 값을 받았으면 그 이름으로 따라간다.
+        for label in ["unwrapped", "bound", "cased", "switched"] {
+            #expect(proven(label) == [["kind"]], "\(label)")
+        }
+        // 매개변수와 이름이 같은 반복 변수는 본문에서 매개변수를 가린다.
+        #expect(proven("shadowing") == [["kind"]])
+    }
+
+    @Test("블록이 끝나면 거기서 선언한 지역 변수가 옮겨 받은 값도 끝난다")
+    func localCopiesEndWithTheirBlock() {
+        let surface = HTTPRouteCallScanner.declarations(source: """
+            struct Endpoint {
+                var kind: Kind
+                var route: Kind
+                var backup: Kind
+                init(blocks value: Kind) {
+                    do { let tmp = value; self.kind = tmp }
+                    do { let tmp = Kind.items; self.backup = tmp }
+                }
+                init(inner value: Kind) {
+                    let tmp = value
+                    do { let tmp = Kind.items; self.backup = tmp }
+                    self.kind = tmp
+                }
+                init(outer value: Kind) {
+                    let tmp: Kind
+                    do { tmp = value }
+                    self.kind = tmp
+                    do { let tmp = Kind.items; self.backup = tmp }
+                }
+            }
+            """)
+        let wrapper = HTTPWrapperDeclaration(
+            language: "swift", kind: .constructor, owner: "Endpoint", name: "init", methodArg: nil,
+            pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root
+        )
+        for label in ["blocks", "inner", "outer"] {
+            let stored = surface.candidates(of: wrapper).viable([label], trailingClosures: 0)
+                .map { surface.storedProperties(of: $0, at: 0) }
+            #expect(stored.map(\.proven) == [["kind"]], "\(label)")
+            #expect(stored.map(\.guessed) == [["value"]], "\(label)")
+        }
+
+        // 경로와 무관한 `backup` 만 바꾸면 경로는 그대로다.
+        let members = "init(_ kind: Kind) { self.init(value: kind) }\n"
+            + "init(value: Kind) { do { let tmp = value; self.kind = tmp }; do { let tmp = Kind.items; self.backup = tmp } }"
+        let kept = Self.scan(members, "var e = Endpoint(.items)\ne.backup = .users")
+        #expect(Self.routes(kept) == ["GET /items"])
+        #expect(Self.mutatedNames(kept).isEmpty)
+        let changed = Self.scan(members, "var e = Endpoint(.items)\ne.kind = .users")
+        #expect(Self.routes(changed) == ["GET ?"])
+        #expect(Self.mutatedNames(changed) == [["kind"]])
     }
 
     @Test("상위 클래스의 이니셜라이저로 넘긴 경로 인자도 그 본문이 담은 속성까지 따라간다")
