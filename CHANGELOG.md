@@ -73,6 +73,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   or a protocol extension has. The call matched none of the owner's own signatures and left no trace. It is read
   with the inherited signature, and when a supertype that cannot be read could supply the signature, the call is
   kept and an omitted `pathSuffix` argument makes it `dynamic`. That holds for a `pathArg` given by `index` too.
+- `routes` no longer reads an unqualified call as a wrapper call when a parameter, a local variable or a local
+  function hides the declared function's name.
+- `routes` leaves an enum case passed without its type (`path: .items`) `dynamic` when the struct declares its
+  initializers only inside `#if`. A build without them uses the memberwise initializer, whose parameter may have
+  another type.
 - `routes` resolves a `pathSuffix` argument the call omits instead of always emitting `dynamic`: an overload
   without that parameter and a `nil` or `[]` default add nothing, and a non-empty literal default is appended.
   It stays `dynamic` when the signature is unknown, matching overloads disagree, or the default is `""` or not
