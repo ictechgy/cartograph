@@ -60,7 +60,13 @@ extension HTTPDeclarationSurface {
                 result.isComplete = false
             } else {
                 for target in next {
-                    let stored = storedProperties(of: target.candidate, at: target.mapping[delegation.argument], through: visited)
+                    var stored = storedProperties(of: target.candidate, at: target.mapping[delegation.argument], through: visited)
+                    // 호출이나 첨자를 거쳐 넘긴 값(`self.init(log: Self.labels[kind]!)`)을 대상이 담은 곳은 값이 담겼을
+                    // 수 있는 곳일 뿐이다. 증명으로 올리면 `log` 를 찾았다고 넘긴 쪽의 이름 `kind` 를 버린다.
+                    if delegation.isThroughCall {
+                        stored.guessed.formUnion(stored.proven)
+                        stored.proven = []
+                    }
                     // 짐작이 섞였으면 그 대상의 본문이 담는 곳을 다 증명하지 못한 것이다.
                     if !stored.guessed.isEmpty { result.guessed.formUnion(names) }
                     result.formUnion(stored)

@@ -403,6 +403,117 @@ struct HTTPStoredPropertyTests {
         #expect(stored("member").map(\.guessed) == [[]])
     }
 
+    @Test("호출이나 첨자를 거쳐 위임한 값을 대상이 담은 속성은 증명이 아니고, 직접 대입이 증명한 속성은 남는다")
+    func delegatedCallResultsDoNotProveWhereThePathIsStored() {
+        let surface = HTTPRouteCallScanner.declarations(source: """
+            struct Endpoint {
+                static let labels: [Kind: String] = [.items: "items", .users: "users"]
+                var kind: Kind
+                let log: String
+                init(looked kind: Kind) { self.init(log: Self.labels[kind]!) }
+                init(described kind: Kind) { self.init(log: String(describing: kind)) }
+                init(copied kind: Kind) { let label = Self.labels[kind]!; self.init(log: label) }
+                init(both kind: Kind) { self.init(log: String(describing: kind)); self.kind = kind }
+                init(member kind: Kind) { self.init(log: kind.rawValue) }
+                init(log: String) { self.log = log; self.kind = .items }
+            }
+            """)
+        let wrapper = HTTPWrapperDeclaration(
+            language: "swift", kind: .constructor, owner: "Endpoint", name: "init", methodArg: nil,
+            pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root
+        )
+        let stored = { (label: String) in
+            surface.candidates(of: wrapper).viable([label], trailingClosures: 0)
+                .map { surface.storedProperties(of: $0, at: 0) }
+        }
+        // 대상의 `self.log = log` 는 호출의 결과를 담았다. 넘긴 레이블 `log` 와 제 매개변수 이름 `kind` 를 함께 남긴다.
+        for label in ["looked", "described", "copied"] {
+            #expect(stored(label).map(\.proven) == [[]], "\(label)")
+            #expect(stored(label).map(\.guessed) == [["kind", "log"]], "\(label)")
+        }
+        // 제 본문의 직접 대입은 그대로 증명이다.
+        #expect(stored("both").map(\.proven) == [["kind"]])
+        #expect(stored("both").map(\.guessed) == [["kind", "log"]])
+        // 값의 멤버를 그대로 넘기면 대상이 담은 곳이 증명이다.
+        #expect(stored("member").map(\.proven) == [["log"]])
+        #expect(stored("member").map(\.guessed) == [[]])
+    }
+
+    @Test(
+        "호출·첨자·지역 상수를 거쳐 self.init 이나 super.init 으로 넘겨도 제 매개변수 이름을 버리지 않는다",
+        arguments: [false, true],
+        [
+            "self.init(log: Self.labels[kind]!)", "self.init(log: String(describing: kind))",
+            "let label = Self.labels[kind]!\nself.init(log: label)", "self.init(log: \"constant\")",
+        ]
+    )
+    func indirectlyDelegatedPathKeepsTheCallersName(isSuper: Bool, delegation: String) {
+        let assignment = "switch kind {\ncase .items: self.kind = .items\ncase .users: self.kind = .users\n}"
+        let members = """
+            static let labels: [Kind: String] = [.items: "items", .users: "users"]
+            var kind: Kind
+            var retries = 0
+            """
+        // 구조체는 위임한 뒤에, 클래스는 상위 이니셜라이저를 부르기 전에 제 속성을 채운다.
+        let endpoint = isSuper
+            ? """
+            class Base {
+                let log: String
+                init(log: String) { self.log = log }
+            }
+            final class Endpoint: Base {
+                \(members)
+                init(_ kind: Kind) {
+                    \(assignment)
+                    \(delegation.replacingOccurrences(of: "self.init", with: "super.init"))
+                }
+            }
+            """
+            : """
+            struct Endpoint {
+                \(members)
+                let log: String
+                init(_ kind: Kind) {
+                    \(delegation)
+                    \(assignment)
+                }
+                init(log: String) {
+                    self.log = log
+                    self.kind = .items
+                }
+            }
+            """
+        func scan(_ body: String) -> RouteCallScanResult {
+            let wrapper = HTTPWrapperDeclaration(
+                language: "swift", kind: .constructor, owner: "Endpoint", name: "init", methodArg: nil,
+                pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root
+            )
+            return HTTPWrapperArgumentTests.scan("func load() {\n\(body)\n}", wrappers: [wrapper], types: """
+                enum Kind: String {
+                    case items = "https://api.example.com/items"
+                    case users = "https://accounts.example.org/users"
+                }
+                \(endpoint)
+
+                """)
+        }
+        // 클래스의 속성은 `let` 으로 묶은 값에서도 바뀐다.
+        let binding = isSuper ? "let" : "var"
+        let changed = scan("\(binding) e = Endpoint(.items)\ne.kind = .users\nprint(e.kind.rawValue)")
+        #expect(Self.routes(changed) == ["GET ?"])
+        #expect(changed.calls.first?.fact.authority == nil)
+        #expect(changed.calls.first?.fact.channelPrefix == nil)
+        #expect(Self.mutatedNames(changed) == [["kind"]])
+
+        // 바꾸지 않은 값과, 경로와 무관한 속성만 바꾼 값은 host 와 경로를 그대로 확정한다.
+        for body in ["let e = Endpoint(.items)\nprint(e.kind.rawValue)", "\(binding) e = Endpoint(.items)\ne.retries = 3"] {
+            let kept = scan(body)
+            #expect(Self.routes(kept) == ["GET /items"], "\(body)")
+            #expect(kept.calls.first?.fact.authority == "api.example.com", "\(body)")
+            #expect(Self.mutatedNames(kept).isEmpty, "\(body)")
+        }
+    }
+
     @Test(
         "상속 절의 경로는 선언한 자리에서 푼다. 끝이 같은 무관한 타입의 이니셜라이저로 좁히지 않는다",
         arguments: ["class Network: Actual {}", "typealias Network = Actual"]

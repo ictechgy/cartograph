@@ -28,6 +28,9 @@ struct HTTPInitializerDelegation: Hashable, Sendable {
     let trailingClosures: Int
     /// 매개변수를 넘긴 인자의 위치.
     let argument: Int
+    /// 매개변수를 인자로 받은 호출이나 첨자의 결과를 넘겼는지(`self.init(log: Self.labels[kind]!)`). 그렇다면 대상이
+    /// 그 값을 담은 속성은 경로를 담는 속성이라는 증명이 아니다.
+    let isThroughCall: Bool
 
     /// 대상을 찾지 못했을 때 속성 이름으로 볼 레이블. 멤버와이즈 이니셜라이저의 레이블은 속성 이름이다.
     var label: String? { labels[argument] }
@@ -255,10 +258,11 @@ final class HTTPParameterStorageCollector: SyntaxVisitor {
         }
         let labels = HTTPSyntax.labels(node.arguments)
         for (offset, argument) in node.arguments.enumerated() {
-            for index in names.indices where flow(of: argument.expression, from: index) != nil {
+            for index in names.indices {
+                guard let flow = flow(of: argument.expression, from: index) else { continue }
                 storage[index].delegations.insert(HTTPInitializerDelegation(
                     isSuper: isSuper, labels: labels, trailingClosures: HTTPSyntax.trailingClosureCount(node),
-                    argument: offset
+                    argument: offset, isThroughCall: flow == .throughCall
                 ))
             }
         }
