@@ -41,14 +41,14 @@ extension CartographService {
         }
         let resolver = BridgeSymbolResolver(snapshot: snapshot ?? IndexSnapshot())
         // 라우터 사실의 심볼(enum case)은 경로 분기와 다른 파일에 있을 수 있다. 선언 위치의 파일에서 찾는다.
-        let facts = pass.calls.map { call in
-            call.fact.attaching(resolver.symbol(for: call.declaration, at: call.declaration?.start ?? call.fact.location))
-        }
+        let matches = pass.calls.map { resolver.symbol(for: $0.declaration, at: $0.declaration?.start ?? $0.fact.location) }
+        let facts = zip(pass.calls, matches).map { $0.fact.attaching($1.symbol) }
         // 따라가지 않은 루트 밖 링크는 닫힌 목록 밖 접두사로 일부러 싣는다. 분석 대상 저장소가 심은 링크로
         // `route-decl-without-call` 의 심각도를 낮추게 두지 않고, 읽지 않은 소스가 있다는 사실만 전한다.
         let limitations = RouteCallLimitations(
             facts: facts, counts: pass.counts, callsByWrapper: pass.callsByWrapper, scanner: scanner,
-            wrapperPositions: swiftWrappers.map(\.offset), unreadable: unreadable, hasIndex: snapshot != nil, projectPath: projectPath
+            wrapperPositions: swiftWrappers.map(\.offset), unreadable: unreadable,
+            index: .init(snapshot), identities: matches.map(\.outcome), projectPath: projectPath
         ).messages() + externalDirectoryLinkLimitations(inventory)
         return RouteCallsDocument(
             tool: .init(name: Cartograph.toolName, version: Cartograph.version),

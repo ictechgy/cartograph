@@ -45,6 +45,11 @@ struct RouteCallsTests {
         ))
     }
 
+    /// 주입한 인덱스가 비어 있을 때 사실 하나에 붙는 한계.
+    private static let emptyIndexMissingUSR = "missing-route-usrs: 1 route-call fact(s) lack indexed identities; the index "
+        + "store has no declarations of this project, so only qualified names are available; build the project or select "
+        + "its store with --index-store"
+
     private func document(
         _ service: CartographService, includeTests: Bool = false, service name: String? = nil
     ) throws -> RouteCallsDocument {
@@ -94,7 +99,7 @@ struct RouteCallsTests {
         #expect(fact.dynamic)
         #expect(fact.channel != "/users")
         #expect(fact.symbol?.qualifiedName == "UserTarget.users")
-        #expect(result.limitations == ["missing-route-usrs: 1 route-call fact(s) lack indexed identities"])
+        #expect(result.limitations == [Self.emptyIndexMissingUSR])
     }
 
     private func expectResolvedMoyaRoute(routeSource: String, pathBody: String) throws {
@@ -106,7 +111,7 @@ struct RouteCallsTests {
         #expect(!fact.dynamic)
         #expect(fact.symbol?.qualifiedName == "UserTarget.users")
         #expect(fact.symbol?.usr == nil)
-        #expect(result.limitations == ["missing-route-usrs: 1 route-call fact(s) lack indexed identities"])
+        #expect(result.limitations == [Self.emptyIndexMissingUSR])
     }
 
     private func json(_ value: some Encodable) throws -> [String: Any] {
@@ -773,7 +778,7 @@ struct RouteCallsTests {
         #expect(fact.channel == "/users/{}")
         #expect(!fact.dynamic)
         #expect(fact.symbol?.qualifiedName == "UserTarget.user")
-        #expect(result.limitations == ["missing-route-usrs: 1 route-call fact(s) lack indexed identities"])
+        #expect(result.limitations == [Self.emptyIndexMissingUSR])
     }
 
     @Test("라이브러리 한계를 계약의 호출 측 접두사로 알린다")

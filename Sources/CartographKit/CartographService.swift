@@ -1562,15 +1562,22 @@ public struct CartographService: Sendable {
     /// `bridges` 와 달리 인덱스 없는 실행을 실패로 끝내지 않는다. route-call 의 본체는 구문 스캔이고
     /// 인덱스는 감싸는 선언의 USR 을 붙이는 데만 쓰므로, 자동 탐색이 스토어를 찾지 못하면
     /// `qualifiedName` 만 싣고 `missing-route-usrs:` 로 알린다. 사용자가 경로를 명시했다면 그 경로가
-    /// 틀린 것이므로 그대로 실패한다.
+    /// 틀린 것이므로 그대로 실패한다. 스토어는 열리지만 이 프로젝트의 선언이 하나도 없는 경로도 같다 —
+    /// 조용히 넘기면 다른 빌드의 스토어를 지정한 실행이 USR 없는 문서로 성공한다.
     func routeIndexSnapshot(inventory: ProjectFileInventory? = nil) throws -> IndexSnapshot? {
         do {
-            return try makeIndexSource(
+            let source = try makeIndexSource(
                 includeExternalSymbols: true,
                 includeSelfReferences: true,
                 sourceRoots: inventory?.sourceFiles,
                 inventory: inventory
-            ).provider.loadSnapshot()
+            )
+            let snapshot = try source.provider.loadSnapshot()
+            // 외부 심볼까지 읽으므로 비었는지는 프로젝트 심볼만 본다.
+            if source.origin == .explicit, !allowsEmptyIndex, !snapshot.symbols.contains(where: { !$0.isExternal }) {
+                throw CartographError.indexStoreEmpty(emptyIndexFacts(from: source))
+            }
+            return snapshot
         } catch CartographError.indexStoreNotFound where configuration.indexStorePath == nil {
             return nil
         } catch CartographError.indexStoreLibraryNotFound where configuration.indexStorePath == nil {

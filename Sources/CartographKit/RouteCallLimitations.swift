@@ -7,6 +7,22 @@ import Foundation
 /// 호출 측 접두사는 계약의 닫힌 목록에서만 고른다 — 모르는 접두사는 소비자가 공백으로 읽지 않아, 알린 것이
 /// 아무 효과도 없게 된다. 판정을 바꾸지 않아야 하는 정보성 문구만 일부러 목록 밖 접두사를 쓴다.
 struct RouteCallLimitations {
+    /// USR 을 붙일 인덱스의 상태.
+    enum IndexState {
+        case missing
+        /// 스토어는 있지만 이 프로젝트의 선언이 하나도 없다. 다른 빌드의 스토어를 골랐을 때 그렇다.
+        case empty
+        case loaded
+
+        init(_ snapshot: IndexSnapshot?) {
+            guard let snapshot else {
+                self = .missing
+                return
+            }
+            self = snapshot.symbols.contains { !$0.isExternal } ? .loaded : .empty
+        }
+    }
+
     let facts: [RouteCallFact]
     let counts: RouteCallScanCounts
     let callsByWrapper: [Int: Int]
@@ -14,7 +30,9 @@ struct RouteCallLimitations {
     /// 스캐너의 래퍼마다 선언 파일 `wrappers` 배열의 위치. 다른 언어의 선언을 걸러 스캐너의 위치와 다를 수 있다.
     let wrapperPositions: [Int]
     let unreadable: Int
-    let hasIndex: Bool
+    let index: IndexState
+    /// 사실마다 USR 을 붙인 결과.
+    let identities: [RouteSymbolMatch.Outcome]
     let projectPath: String
 
     func messages() -> [String] {
@@ -123,10 +141,38 @@ struct RouteCallLimitations {
     }
 
     private func identityMessages() -> [String] {
+        var result: [String] = []
         let missing = facts.count { $0.symbol?.usr == nil }
-        guard missing > 0 else { return [] }
-        return ["missing-route-usrs: \(missing) route-call fact(s) lack indexed identities"
-            + (hasIndex ? "" : "; no index store was found, so only qualified names are available")]
+        if missing > 0 {
+            result.append("missing-route-usrs: \(missing) route-call fact(s) lack indexed identities" + missingReason)
+        }
+        let modules = identities.compactMap { outcome -> [String]? in
+            guard case let .multipleModules(names) = outcome else { return nil }
+            return names
+        }
+        if !modules.isEmpty {
+            result.append("route-usrs-multi-module: \(modules.count) route-call fact(s) are inside declarations that several "
+                + "modules compile from the same source, so each carries only the first of their USRs"
+                + DiagnosticPathList.suffix("modules", modules.flatMap(\.self)))
+        }
+        return result
+    }
+
+    private var missingReason: String {
+        switch index {
+        case .missing:
+            return "; no index store was found, so only qualified names are available"
+        case .empty:
+            return "; the index store has no declarations of this project, so only qualified names are available; "
+                + "build the project or select its store with --index-store"
+        case .loaded:
+            let reasons = [(RouteSymbolMatch.Outcome.ambiguous, "matched several indexed declarations"),
+                           (.notIndexed, "matched no indexed declaration")]
+            return reasons.map { outcome, text in
+                let count = identities.count { $0 == outcome }
+                return count == 0 ? "" : "; \(count) \(text)"
+            }.joined()
+        }
     }
 
     // MARK: 자리 목록

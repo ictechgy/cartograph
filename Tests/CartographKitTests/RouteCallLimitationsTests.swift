@@ -9,13 +9,13 @@ import Testing
 @Suite("HTTP 호출 한계 문구")
 struct RouteCallLimitationsTests {
     private func messages(
-        projectPath: String = "/p", facts: [RouteCallFact] = [], configure: (inout RouteCallScanCounts) -> Void
+        projectPath: String = "/p", configure: (inout RouteCallScanCounts) -> Void
     ) -> [String] {
         var counts = RouteCallScanCounts()
         configure(&counts)
         return RouteCallLimitations(
-            facts: facts, counts: counts, callsByWrapper: [:], scanner: HTTPRouteCallScanner(wrappers: []),
-            wrapperPositions: [], unreadable: 0, hasIndex: true, projectPath: projectPath
+            facts: [], counts: counts, callsByWrapper: [:], scanner: HTTPRouteCallScanner(wrappers: []),
+            wrapperPositions: [], unreadable: 0, index: .loaded, identities: [], projectPath: projectPath
         ).messages()
     }
 
