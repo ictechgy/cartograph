@@ -100,6 +100,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `extension Network.Provider` declared, whether the path is a qualifier, the head of an extension or
   a superclass (`final class Endpoint: Actual.Provider.Env {}`); the file that writes the path only
   decides whether it may see the declaration.
+  An extension another file writes under the same spelling belongs to that type when its own file
+  resolves it there: with `private class Network: Actual {}` in both files, the second file's
+  `extension Network.Provider.Env` gives its functions, properties, initializers, nested types and
+  conformances to the `Env` the first file declared, and an extension that resolves to a different
+  type stays excluded.
   An extension whose target cannot be resolved (written through a `typealias`) may extend any type its
   name ends with, so a call to one of its functions stays unproven instead of becoming a constructor.
   Where only a protocol gives the
@@ -114,7 +119,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   standard attribute that leaves the storage alone (`@usableFromInline`, `@available`, `@MainActor`)
   is not taken for a property wrapper. The superclass is found the way a qualifier is, so
   `class APIClient: Network.Base` beside `class Network: Actual {}` inherits the initializers of
-  `Actual.Base`. Where that cannot
+  `Actual.Base`. A type another file declares under the same spelling
+  (`Network.Provider.APIClient` nested in a different `Provider`) is another type and no longer
+  makes these initializers unknown: the kind, the stored properties and the inheritance clause are
+  read from the declaration the call resolves to. Where that cannot
   be decided (a property wrapper or `#if` among the stored properties, a superclass outside the
   sources) the call stays unproven. A leading `Self` (`Self.Env.APIClient()`) is the
   enclosing type. Each type's supertypes are worked out once per lookup, so resolving such paths no
@@ -211,7 +219,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   itself (`let send = self.send`) does not hide it until another function may have been assigned to it.
 - `routes` leaves an enum case passed without its type (`path: .items`) `dynamic` when the struct declares its
   initializers only inside `#if`. A build without them uses the memberwise initializer, whose parameter may have
-  another type.
+  another type. So does a class whose superclass gets a fitting initializer from an extension written under
+  another path: with `class Network: Actual {}`, `extension Network.Base { convenience init(_ value: Live) }` is
+  inherited by `final class Endpoint: Network.Base`, and `Endpoint(.users)` is no longer read with the type of
+  `Endpoint`'s own `init(_ value: Old, retries: Int = 0)`.
 - `routes` resolves a `pathSuffix` argument the call omits instead of always emitting `dynamic`: an overload
   without that parameter and a `nil` or `[]` default add nothing, and a non-empty literal default is appended.
   It stays `dynamic` when the signature is unknown, matching overloads disagree, or the default is `""` or not
