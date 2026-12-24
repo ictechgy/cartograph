@@ -146,6 +146,55 @@ struct HTTPStoredPropertyTests {
         }
     }
 
+    @Test(
+        "대상의 본문이 담는 곳을 증명하지 못하면 넘긴 레이블과 제 매개변수 이름을 버리지 않는다",
+        arguments: [
+            // 대상이 지역 상수로 옮겨 담는다. 대상의 매개변수 이름 `value` 는 속성이 아니다.
+            "init(_ kind: Kind) { self.init(value: kind) }\ninit(value: Kind) { let copy = value; self.kind = copy }",
+            // 속성 이름을 말하는 것이 넘긴 레이블뿐이다.
+            "init(_ raw: Kind) { self.init(kind: raw) }\ninit(kind value: Kind) { let copy = value; self.kind = copy }",
+            // 한 번 더 넘겨도 처음 이름이 남는다.
+            "init(_ kind: Kind) { self.init(first: kind) }\ninit(first: Kind) { self.init(value: first) }\n"
+                + "init(value: Kind) { let copy = value; self.kind = copy }",
+            // 본문이 증명하는 직접 대입.
+            "init(_ kind: Kind) { self.init(value: kind) }\ninit(value: Kind) { self.kind = value }",
+        ]
+    )
+    func unprovenDelegationTargetKeepsTheCallersNames(members: String) {
+        // 경로 값이 host 까지 말한다. 바뀐 요청은 다른 host 로 간다.
+        func scan(_ body: String) -> RouteCallScanResult {
+            let wrapper = HTTPWrapperDeclaration(
+                language: "swift", kind: .constructor, owner: "Endpoint", name: "init", methodArg: nil,
+                pathArg: .init(index: 0), defaultMethod: "GET", pathAnchor: .root
+            )
+            return HTTPWrapperArgumentTests.scan("func load() {\n\(body)\n}", wrappers: [wrapper], types: """
+                enum Kind: String {
+                    case items = "https://api.example.com/items"
+                    case users = "https://accounts.example.org/users"
+                }
+                struct Endpoint {
+                    var kind: Kind
+                    var retries = 0
+                    \(members)
+                }
+
+                """)
+        }
+        let changed = scan("var e = Endpoint(.items)\ne.kind = .users\nprint(e.kind.rawValue)")
+        #expect(Self.routes(changed) == ["GET ?"])
+        #expect(changed.calls.first?.fact.authority == nil)
+        #expect(changed.calls.first?.fact.channelPrefix == nil)
+        #expect(Self.mutatedNames(changed) == [["kind"]])
+
+        // 바꾸지 않은 값과, 경로와 무관한 속성만 바꾼 값은 host 와 경로를 그대로 확정한다.
+        for body in ["let e = Endpoint(.items)\nprint(e.kind.rawValue)", "var e = Endpoint(.items)\ne.retries = 3"] {
+            let kept = scan(body)
+            #expect(Self.routes(kept) == ["GET /items"], "\(body)")
+            #expect(kept.calls.first?.fact.authority == "api.example.com", "\(body)")
+            #expect(Self.mutatedNames(kept).isEmpty, "\(body)")
+        }
+    }
+
     @Test("상위 클래스의 이니셜라이저로 넘긴 경로 인자도 그 본문이 담은 속성까지 따라간다")
     func pathDelegatedToTheSuperclass() {
         let types = """
@@ -187,8 +236,9 @@ struct HTTPStoredPropertyTests {
                 surface.storedProperties(of: $0, at: 0)
             }
         }
-        #expect(stored([nil]).map(\.names) == [["kind", "raw"]])
-        #expect(stored(["plain"]).map(\.names) == [["plain"]])
+        #expect(stored([nil]).map(\.guessed) == [["kind", "raw"]])
+        #expect(stored(["plain"]).map(\.guessed) == [["plain"]])
+        #expect(stored([nil]).map(\.proven) == [[]])
         #expect(stored([nil]).map(\.isComplete) == [true])
     }
 
