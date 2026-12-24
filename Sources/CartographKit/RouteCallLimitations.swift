@@ -53,6 +53,11 @@ struct RouteCallLimitations {
             result.append("http-wrapper-unresolved: \(counts.wrapperSuffixUnresolved) call(s) had unresolved configured "
                 + "suffix segments" + details(counts.wrapperSuffixUnresolvedSites))
         }
+        if !counts.undeclaredSuffixSites.isEmpty {
+            result.append("http-wrapper-unresolved: \(counts.undeclaredSuffixSites.count) call(s) omit a pathSuffix argument "
+                + "that no scanned signature of the wrapper has, so their paths were not finalized; check its label in the "
+                + "wrapper declaration" + details(counts.undeclaredSuffixSites))
+        }
         return result
     }
 

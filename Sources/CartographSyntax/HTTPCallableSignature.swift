@@ -209,14 +209,14 @@ extension HTTPDeclarationSurface {
     ) -> HTTPOmittedArgument {
         let known = callableSignatures(of: declaration)
         guard !known.isEmpty else { return .unresolved }
-        guard known.contains(where: {
-            HTTPWrapperBinding.argumentIndex(for: binding, labels: $0.signature.labels) != nil
-        }) else { return .undeclared }
         if declaration.kind == .constructor {
             guard chains(matching: declaration).allSatisfy({
                 initializerSetIsComplete(owner: $0, suppliedLabels: labels)
             }) else { return .unresolved }
         }
+        guard known.contains(where: {
+            HTTPWrapperBinding.argumentIndex(for: binding, labels: $0.signature.labels) != nil
+        }) else { return .undeclared }
         let answers = viableSignatures(of: declaration, labels: labels, trailingClosures: trailingClosures)
             .map { _, signature, mapping -> HTTPParameterDefault in
                 guard let index = HTTPWrapperBinding.argumentIndex(for: binding, labels: signature.labels) else {

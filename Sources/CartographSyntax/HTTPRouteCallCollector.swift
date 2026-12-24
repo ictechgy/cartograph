@@ -387,7 +387,7 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
             return
         }
         let pathExpression = arguments[pathIndex].expression
-        let hasTrailingClosures = node.trailingClosure != nil || !node.additionalTrailingClosures.isEmpty
+        let hasTrailingClosures = HTTPSyntax.trailingClosureCount(node) > 0
         let parts = implicitEnumPathParts(
             pathExpression, declaration: declaration, labels: arguments.map(\.label),
             hasTrailingClosures: hasTrailingClosures, context: context
@@ -398,11 +398,14 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
             parts.map(\.part), join: .wrapper(declaration.pathAnchor)
         )
             ?? .init(template: nil, pathAnchor: declaration.pathAnchor)
-        let suffix = wrapperSuffixExpansion(declaration, arguments: arguments, context: context)
-        let resolution = HTTPWrapperSuffixComposer.append(suffix, to: baseResolution)
-        if suffix == .dynamic
-            || (!declaration.pathSuffix.isEmpty && resolution.isDynamic) {
-            counts.wrapperSuffixUnresolvedSites.append(site(of: node))
+        let suffix = readWrapperSuffix(
+            declaration, arguments: arguments, trailingClosures: HTTPSyntax.trailingClosureCount(node), context: context
+        )
+        let resolution = HTTPWrapperSuffixComposer.append(suffix.expansion, to: baseResolution)
+        if !suffix.undeclared.isEmpty {
+            counts.undeclaredSuffixSites.append(site(of: node, names: suffix.undeclared))
+        } else if suffix.expansion == .dynamic || (!declaration.pathSuffix.isEmpty && resolution.isDynamic) {
+            counts.wrapperSuffixUnresolvedSites.append(site(of: node, names: suffix.unresolved))
         }
         emit(resolution, method: method, source: pathExpression, service: declaration.service, node: node)
         callsByWrapper[index, default: 0] += 1
@@ -419,101 +422,6 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         guard let raw = surface.rawValue(ofCase: SyntaxIdentifiers.unescaped(member.declName.baseName.text), inTypeNamed: type),
               !isLexicalTypeShadow(named: type.first ?? "", expression: value, context: context) else { return [.value(value)] }
         return [.literal(raw)]
-    }
-
-    private func wrapperSuffixExpansion(
-        _ declaration: HTTPWrapperDeclaration,
-        arguments: [(label: String?, expression: ExprSyntax)],
-        context: BindingCollector.Context
-    ) -> HTTPWrapperSuffixComposer.Expansion {
-        var segments: [HTTPWrapperSuffixComposer.Segment] = []
-        for suffix in declaration.pathSuffix {
-            switch suffix {
-            case let .literal(text):
-                segments.append(.literal(text))
-            case let .argument(binding, shape):
-                guard let index = HTTPWrapperBinding.argumentIndex(
-                    for: binding, labels: arguments.map(\.label)
-                ) else { return .dynamic }
-                let expression = arguments[index].expression
-                switch shape {
-                case .scalar:
-                    guard let segment = wrapperSuffixScalar(
-                        expression, context: context, remaining: HTTPWrapperSuffixComposer.maximumExpandedSegments
-                    ) else { return .dynamic }
-                    segments.append(segment)
-                case .array:
-                    guard let expanded = wrapperSuffixArray(
-                        expression, context: context, remaining: HTTPWrapperSuffixComposer.maximumExpandedSegments
-                    ) else { return .dynamic }
-                    segments.append(contentsOf: expanded)
-                }
-            }
-            if segments.count > HTTPWrapperSuffixComposer.maximumExpandedSegments {
-                return .dynamic
-            }
-        }
-        return .segments(segments)
-    }
-
-    /// scalar 선언은 값의 실행 시 문자열을 몰라도 segment 하나라는 모델 주장을 보존한다.
-    private func wrapperSuffixScalar(
-        _ expression: ExprSyntax,
-        context: BindingCollector.Context,
-        remaining: Int
-    ) -> HTTPWrapperSuffixComposer.Segment? {
-        guard remaining > 0 else { return nil }
-        let value = wrapperSuffixValue(expression)
-        guard !isNonScalarSuffixValue(value) else { return nil }
-        let resolved = bindings.resolveString(value, in: context)
-        if !resolved.isDynamic { return .literal(resolved.text) }
-        if let bound = bindings.constantExpression(for: value, in: context) {
-            return wrapperSuffixScalar(
-                bound.expression, context: bound.context, remaining: remaining - 1
-            )
-        }
-        return .value
-    }
-
-    /// array 선언은 길이를 증명한 배열 리터럴만 펼친다. 빈 배열은 segment를 추가하지 않는다.
-    private func wrapperSuffixArray(
-        _ expression: ExprSyntax,
-        context: BindingCollector.Context,
-        remaining: Int
-    ) -> [HTTPWrapperSuffixComposer.Segment]? {
-        guard remaining > 0 else { return nil }
-        let value = wrapperSuffixValue(expression)
-        if let array = value.as(ArrayExprSyntax.self) {
-            guard array.elements.count <= HTTPWrapperSuffixComposer.maximumExpandedSegments else { return nil }
-            var result: [HTTPWrapperSuffixComposer.Segment] = []
-            for element in array.elements {
-                guard let segment = wrapperSuffixScalar(
-                    element.expression, context: context, remaining: remaining - 1
-                ) else { return nil }
-                result.append(segment)
-            }
-            return result
-        }
-        guard let bound = bindings.constantExpression(for: value, in: context) else { return nil }
-        return wrapperSuffixArray(
-            bound.expression, context: bound.context, remaining: remaining - 1
-        )
-    }
-
-    private func wrapperSuffixValue(_ expression: ExprSyntax) -> ExprSyntax {
-        var value = HTTPSyntax.unwrapped(expression)
-        while let cast = value.as(AsExprSyntax.self) {
-            value = HTTPSyntax.unwrapped(cast.expression)
-        }
-        return value
-    }
-
-    private func isNonScalarSuffixValue(_ expression: ExprSyntax) -> Bool {
-        expression.is(NilLiteralExprSyntax.self)
-            || expression.is(ArrayExprSyntax.self)
-            || expression.is(DictionaryExprSyntax.self)
-            || expression.is(TupleExprSyntax.self)
-            || expression.is(ClosureExprSyntax.self)
     }
 
     /// 인자 값의 모양. 동사 판정에 필요한 만큼만 가른다.

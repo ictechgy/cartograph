@@ -424,7 +424,7 @@ struct RouteCallsTests {
         #expect(fact.channelPrefix == "/v1/items")
         #expect(result.limitations.contains(
             "http-wrapper-unresolved: 1 call(s) had unresolved configured suffix segments"
-                + "; sites: [\"Sources/Client.swift:4 Client.load(segments:)\"]"
+                + "; arguments: [\"segments\"]; sites: [\"Sources/Client.swift:4 Client.load(segments:)\"]"
         ))
     }
 

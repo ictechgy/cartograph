@@ -28,6 +28,8 @@ public struct RouteCallScanCounts: Hashable, Sendable {
     public var unprovenReceiverSites: [RouteCallSite] = []
     /// 호출은 사실로 냈지만 구성된 v2 suffix segment를 정적으로 적용하지 못한 자리.
     public var wrapperSuffixUnresolvedSites: [RouteCallSite] = []
+    /// 구성된 suffix 인자가 호출에 없고 알려진 어느 시그니처에도 없는 자리. 선언 파일의 레이블을 봐야 한다.
+    public var undeclaredSuffixSites: [RouteCallSite] = []
     /// 요청 조립을 읽지 못한 Alamofire 라우터(`URLRequestConvertible`)와 경로 멤버가 없는 Moya 타겟 수.
     public var unmodelledRouters = 0
     /// 요청 URL 을 바꾸는 Moya `endpointClosure` 매핑과 Alamofire 요청 어댑터 수.
@@ -51,6 +53,7 @@ public struct RouteCallScanCounts: Hashable, Sendable {
         result.unreadableSinkSites += rhs.unreadableSinkSites
         result.unprovenReceiverSites += rhs.unprovenReceiverSites
         result.wrapperSuffixUnresolvedSites += rhs.wrapperSuffixUnresolvedSites
+        result.undeclaredSuffixSites += rhs.undeclaredSuffixSites
         result.unmodelledRouters += rhs.unmodelledRouters
         result.urlRewriters += rhs.urlRewriters
         result.unmodelledClientImports.merge(rhs.unmodelledClientImports, uniquingKeysWith: +)

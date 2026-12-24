@@ -83,6 +83,21 @@ struct RouteCallLimitationsTests {
         #expect(control.contains("\\n") && control.contains("\\u0085"))
     }
 
+    // MARK: 래퍼 인자
+
+    @Test("경로를 확정하지 못한 래퍼 호출은 까닭마다 따로 세고 문제가 된 인자를 적는다")
+    func wrapperArgumentMessages() {
+        let place = site("/p/A.swift", 3, "load()", names: ["suffix"])
+        let tail = "; arguments: [\"suffix\"]; sites: [\"A.swift:3 load()\"]"
+        #expect(messages { $0.wrapperSuffixUnresolvedSites = [place] } == [
+            "http-wrapper-unresolved: 1 call(s) had unresolved configured suffix segments" + tail,
+        ])
+        #expect(messages { $0.undeclaredSuffixSites = [place] } == [
+            "http-wrapper-unresolved: 1 call(s) omit a pathSuffix argument that no scanned signature of the wrapper has, "
+                + "so their paths were not finalized; check its label in the wrapper declaration" + tail,
+        ])
+    }
+
     // MARK: 소스에서 끝까지
 
     @Test("싱크 한계는 어느 함수를 선언해야 하는지 말하고 URL·식 원문은 싣지 않는다")

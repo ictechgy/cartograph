@@ -691,7 +691,6 @@ struct HTTPRouteCallScannerTests {
 
         for body in [
             "func load(tags: [String]) { request(path: \"/v1/items\", id: \"x\", tags: tags) }",
-            "func load() { request(path: \"/v1/items\") }",
             "func load() { request(path: \"/v1/items\", id: nil, tags: []) }",
             "func load() { request(path: \"/v1/items\", id: [\"x\"], tags: []) }",
             "func load() { request(path: \"/v1/items\", id: \".\", tags: []) }",
@@ -703,6 +702,11 @@ struct HTTPRouteCallScannerTests {
             #expect(fact.channel != "/v1/items/fixed%2Fsegment/x")
             #expect(fact.channelPrefix == "/v1/items")
         }
+
+        // 생략하면 시그니처의 `nil`·`[]` 기본값이 쓰인다. 명시한 `nil` 은 위에서처럼 dynamic 이다.
+        let omitted = try scan("func load() { request(path: \"/v1/items\") }")
+        #expect(omitted.channel == "/v1/items/fixed%2Fsegment")
+        #expect(!omitted.isDynamic)
 
         let emptyArray = try scan(
             "func load() { request(path: \"/v1/items\", id: \"x\", tags: []) }"
