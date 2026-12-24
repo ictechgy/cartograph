@@ -35,21 +35,22 @@ struct MechanicalFixTests {
 
     private func service(
         snapshot: IndexSnapshot,
-        fileSystem: InMemoryFileSystem,
+        fileSystem: any FileSystem,
         reportScope: ReportScope? = nil,
-        projectPath: String = "/p"
+        projectPath: String = "/p",
+        afterAnalysis: (@Sendable () -> Void)? = nil
     ) -> CartographService {
         var configuration = CartographConfiguration.default
         configuration.projectPath = projectPath
-        return CartographService(
-            configuration: configuration,
-            environment: .init(
-                fileSystem: fileSystem,
-                indexProviderOverride: StaticIndexProvider(snapshot),
-                usesSyntaxCache: false
-            ),
-            reportScope: reportScope
+        var environment = CartographEnvironment(
+            fileSystem: fileSystem,
+            indexProviderOverride: StaticIndexProvider(snapshot),
+            usesSyntaxCache: false
         )
+        if let afterAnalysis {
+            environment.queryPhaseObserver = { phase, _ in if phase == .syntaxContext { afterAnalysis() } }
+        }
+        return CartographService(configuration: configuration, environment: environment, reportScope: reportScope)
     }
 
     private func fileSystem(_ source: String = MechanicalFixTests.source) -> InMemoryFileSystem {
@@ -138,6 +139,111 @@ struct MechanicalFixTests {
             _ = try service.mechanicalFixes(apply: true, format: "json")
             #expect(try contents(fileSystem).contains("import Combine") == !removes)
         }
+    }
+
+    /// 분석이 끝난 뒤 편집기가 저장한 내용. 자리는 그대로라 위치 대조만으로는 바뀐 줄 모른다.
+    private static let savedLater = source + "\nlet subject = PassthroughSubject<Int, Never>()\n"
+
+    @Test("분석한 뒤 저장한 파일은 건너뛰고 이유를 남기며, 바뀌지 않은 파일은 그대로 고친다")
+    func skipsFilesSavedAfterAnalysis() throws {
+        // import 와 파라미터의 자리는 같지만 "안 쓴다"는 근거는 저장하기 전의 것이다. 지우면 빌드가 깨진다.
+        let other = "/p/Sources/B.swift"
+        var builder = SnapshotBuilder(path: other)
+        builder.symbol("other", name: "other()", kind: .function, path: other, line: 3, column: 6)
+        builder.reference(from: "App", to: "other", kind: .call, path: Self.sourcePath)
+        builder.fileModuleUsage(path: other, owningModule: "App")
+        var snapshot = snapshot()
+        let extra = builder.build()
+        snapshot.symbols += extra.symbols
+        snapshot.references += extra.references
+        snapshot.fileModuleUsages.merge(extra.fileModuleUsages) { first, _ in first }
+
+        let fileSystem = InMemoryFileSystem(files: [
+            Self.sourcePath: Self.source, other: "import Combine\n\nfunc other() {}\n",
+        ])
+        let service = service(snapshot: snapshot, fileSystem: fileSystem, afterAnalysis: {
+            try? fileSystem.write(text: Self.savedLater, to: Self.sourcePath)
+        })
+        let outcome = try service.mechanicalFixes(apply: true, format: "json")
+        let document = try document(outcome)
+        #expect(document.edits.map(\.file) == [other])
+        #expect(document.skipped.map(\.rule) == ["unused-import", "unused-parameter"])
+        #expect(document.skipped.allSatisfy { $0.file == Self.sourcePath && $0.reason == "sourceChanged" })
+        #expect(try contents(fileSystem) == Self.savedLater)
+        #expect(fileSystem.text(at: other) == "\nfunc other() {}\n")
+        // 적용하지 못한 편집은 `--strict` 의 실패 사유다.
+        #expect(outcome.findingCount == 2)
+    }
+
+    @Test("드라이런도 분석한 뒤 저장한 파일의 편집을 계획에 넣지 않는다")
+    func dryRunSkipsFilesSavedAfterAnalysis() throws {
+        let fileSystem = fileSystem()
+        let service = service(snapshot: snapshot(), fileSystem: fileSystem, afterAnalysis: {
+            try? fileSystem.write(text: Self.savedLater, to: Self.sourcePath)
+        })
+        let outcome = try service.mechanicalFixes(apply: false, format: "text")
+        #expect(outcome.output.contains("skipped \(Self.sourcePath):1:1: sourceChanged (unused-import)"))
+        #expect(outcome.output.contains("0 fix(es) in 0 file(s) — dry run"))
+    }
+
+    @Test("편집을 준비하는 동안 저장한 파일은 쓰기 직전에 알아보고 덮어쓰지 않는다")
+    func skipsFilesSavedWhilePreparingEdits() throws {
+        // 수정 단계가 다시 읽은 바이트는 분석한 것과 같다. 그 읽기 바로 뒤에 저장하면 첫 대조는 통과한다.
+        let fileSystem = fileSystem()
+        let service = service(snapshot: snapshot(), fileSystem: fileSystem, afterAnalysis: {
+            fileSystem.saveAfterNextRead(of: Self.sourcePath, contents: Self.savedLater)
+        })
+        let document = try document(try service.mechanicalFixes(apply: true, format: "json"))
+        #expect(document.editCount == 0)
+        #expect(document.skipped.map(\.reason) == ["sourceChanged", "sourceChanged"])
+        #expect(try contents(fileSystem) == Self.savedLater)
+    }
+
+    @Test("다시 빌드해 인덱스가 사용처를 알면 저장한 import 를 보고하지 않는다")
+    func rebuiltIndexKeepsTheImportSavedLater() throws {
+        var rebuilt = snapshot()
+        rebuilt.fileModuleUsages[Self.sourcePath]?.referencedModules.insert("Combine")
+        let fileSystem = fileSystem(Self.savedLater)
+        let service = service(snapshot: rebuilt, fileSystem: fileSystem)
+        let document = try document(try service.mechanicalFixes(apply: true, format: "json"))
+        #expect(document.edits.map(\.rule) == ["unused-parameter"])
+        #expect(document.skippedCount == 0)
+        #expect(try contents(fileSystem).hasPrefix("import Combine\n"))
+    }
+
+    @Test("검증을 고른 실행도 분석한 뒤 저장한 파일을 원본으로 삼지 않는다")
+    func verifiedRunDoesNotAdoptFilesSavedAfterAnalysis() throws {
+        let temporary = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fix-saved-later-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let fileSystem = LocalFileSystem()
+        let project = try fileSystem.realPath(at: temporary.path) + "/project"
+        let path = project + "/A.swift"
+        try fileSystem.write(text: Self.source, to: path)
+        let service = service(
+            snapshot: snapshot(sourcePath: path), fileSystem: fileSystem, projectPath: project,
+            afterAnalysis: { try? fileSystem.write(text: Self.savedLater, to: path) }
+        )
+        let document = try document(try service.mechanicalFixes(
+            apply: true, format: "json",
+            verification: .init(arguments: ["/usr/bin/true"], recoveryDirectory: temporary.path + "/recovery")
+        ))
+        #expect(document.editCount == 0)
+        #expect(document.skipped.map(\.reason) == ["sourceChanged", "sourceChanged"])
+        #expect(try fileSystem.readText(at: path) == Self.savedLater)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: temporary.path + "/recovery")
+            .allSatisfy { !$0.hasPrefix("original-") })
+    }
+
+    @Test("BOM 으로 시작하는 파일도 바뀌지 않았으면 고친다")
+    func fixesUnchangedFilesWithByteOrderMark() throws {
+        // 지문은 디코딩한 텍스트가 아니라 바이트를 견준다. 한쪽만 BOM 을 버리면 영원히 "바뀐 파일"로 남는다.
+        let fileSystem = fileSystem("\u{FEFF}" + Self.source)
+        let document = try document(
+            try service(snapshot: snapshot(), fileSystem: fileSystem).mechanicalFixes(apply: false, format: "json"))
+        #expect(document.skipped.allSatisfy { $0.reason != "sourceChanged" })
+        #expect(document.edits.contains { $0.rule == "unused-parameter" })
     }
 
     /// 같은 모듈을 두 줄에서 import 하는 파일.

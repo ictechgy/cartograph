@@ -457,7 +457,9 @@ public struct ReachabilityAnalyzer: Sendable {
         }
         // 프로젝트 프로토콜을 거친 준수(`protocol APIRequest: Encodable` 뒤의 `struct Login: APIRequest`)도
         // 합성 구현이 저장 프로퍼티를 읽는다. 보존 판정과 같은 폐포를 써서 assign-only 판정이 어긋나지 않게 한다.
-        for usr in RetentionPolicy.synthesizedConformances(in: snapshot).keys {
+        // 폐포에는 읽기를 합성하지 않는 준수(`CodingKey`)도 있으므로 표식까지 본다.
+        for (usr, attributes) in RetentionPolicy.synthesizedConformances(in: snapshot)
+        where !attributes.isDisjoint(with: Self.synthesizedReaderAttributes) {
             hidden.insert(NodeID(usr))
         }
         for node in graph.sortedNodes {
@@ -487,6 +489,9 @@ public struct ReachabilityAnalyzer: Sendable {
         "s:SE",  // Encodable
         "s:Se",  // Decodable
     ]
+
+    /// 합성 구현이 저장 프로퍼티를 읽는다는 뜻의 준수 표식.
+    static let synthesizedReaderAttributes: Set<SymbolAttribute> = [.codable, .equatable, .hashable]
 
     /// 테스트·프리뷰만 붙잡고 있는 선언.
     ///

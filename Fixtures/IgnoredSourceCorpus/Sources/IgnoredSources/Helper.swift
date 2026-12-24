@@ -17,6 +17,14 @@ struct Helper {
 // 무시 파일의 익스텐션만 넓힌다. 익스텐션은 대상을 쓰지 않으므로 보고되어야 한다.
 struct ExtendedOnly {}
 
+// 무시 파일이 케이스 하나만 이름으로 부른다. 지우면 생성 코드의 익스텐션이 깨지므로 열거형도 나머지 케이스도
+// 보고되면 안 된다. 케이스에는 원시값·allCases 라는 조건부 근거도 함께 있다.
+enum GeneratedMode: String { case fastByGenerated, slowMode }
+enum GeneratedFlag: CaseIterable { case activeByGenerated, inactiveFlag }
+
+// 무시 파일이 넓히기만 하고 케이스는 부르지 않는 원시값 열거형. 보고되어야 한다.
+enum ExtendedOnlyMode: String { case neverNamed }
+
 // 무시 파일의 타입이 준수한다. 지우면 생성 코드가 컴파일되지 않으므로 보고되면 안 된다.
 protocol AdoptedByGenerated {}
 

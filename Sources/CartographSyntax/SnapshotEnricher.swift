@@ -16,6 +16,11 @@ public struct SnapshotEnricher: Sendable {
         public let unresolvedLocalFunctionsByPath: [String: Int]
         /// 개수만으로 알 수 없는 함수별 제외 원인을 보존한다.
         public let localFunctionDiagnostics: [LocalFunctionDiagnostic]
+        /// 경로마다 구문 사실을 만든 소스 바이트의 SHA-256. 구문을 읽지 못한 파일은 없다.
+        ///
+        /// 결과의 위치와 사용 여부는 이 바이트에 대해서만 참이다. 파일을 다시 읽어 고치는 호출자가 그 사이의
+        /// 저장을 알아보게 한다.
+        public let sourceDigests: [String: String]
     }
 
     private let fileSystem: any FileSystem
@@ -154,7 +159,8 @@ public struct SnapshotEnricher: Sendable {
         let unresolved = Dictionary(grouping: refinement.diagnostics, by: { $0.location.path }).mapValues(\.count)
         return Result(snapshot: enriched, missingSourcePaths: missing, unreadableSourcePaths: unreadable,
             runtimeFiles: facts.values.compactMap(\.runtimeFacts).sorted { $0.path < $1.path },
-            unresolvedLocalFunctionsByPath: unresolved, localFunctionDiagnostics: refinement.diagnostics)
+            unresolvedLocalFunctionsByPath: unresolved, localFunctionDiagnostics: refinement.diagnostics,
+            sourceDigests: facts.compactMapValues(\.sourceDigest))
     }
 
     private static func isMissingFile(_ error: any Error) -> Bool {

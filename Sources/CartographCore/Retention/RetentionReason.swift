@@ -39,6 +39,8 @@ public enum RetentionReason: String, Codable, Sendable, CaseIterable {
     case propertyWrapperRequirement
     /// `@resultBuilder` 가 요구하는 멤버.
     case resultBuilderRequirement
+    /// `@dynamicCallable` 이 요구하는 메서드. 컴파일러가 값을 함수처럼 부르는 자리를 이 호출로 바꾼다.
+    case dynamicCallableRequirement
     /// 외부(SDK) 선언을 오버라이드.
     case externalOverride
     /// 외부 프로토콜 요구사항 구현.
@@ -100,6 +102,8 @@ public enum RetentionReason: String, Codable, Sendable, CaseIterable {
         case .externalConformance, .externalOverride, .equatableProperty, .hashableProperty, .codableEnumCase: true
         // `init(rawValue:)` 와 `allCases` 도 그 열거형을 이름으로 부르는 코드가 있어야 케이스를 만든다.
         case .rawRepresentableEnumCase, .caseIterableEnumCase: true
+        // 값을 부르는 자리는 그 타입의 값을 누군가 만들었을 때만 있다.
+        case .dynamicCallableRequirement: true
         default: false
         }
     }
@@ -120,6 +124,8 @@ public enum RetentionReason: String, Codable, Sendable, CaseIterable {
              .equatableProperty, .hashableProperty, .codableEnumCase: false
         // 케이스가 열거형을 살리면 아무도 쓰지 않는 `enum Legacy: String` 이 한 번도 보고되지 않는다.
         case .rawRepresentableEnumCase, .caseIterableEnumCase: false
+        // 규약 메서드는 `@dynamicCallable` 타입이면 반드시 있다. 타입을 쓴다는 근거가 되지 못한다.
+        case .dynamicCallableRequirement: false
         default: true
         }
     }
@@ -149,6 +155,7 @@ public enum RetentionReason: String, Codable, Sendable, CaseIterable {
         case .runtimeManaged: "stored and read by a runtime (Core Data, SwiftData or Observation)"
         case .propertyWrapperRequirement: "required by the @propertyWrapper contract"
         case .resultBuilderRequirement: "required by the @resultBuilder contract"
+        case .dynamicCallableRequirement: "required by the @dynamicCallable contract"
         case .externalOverride: "an override of a declaration outside the analyzed code"
         case .externalConformance: "required by a protocol declared outside the analyzed code"
         case .dynamicDispatch: "reachable through dynamic dispatch"

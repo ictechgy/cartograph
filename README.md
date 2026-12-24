@@ -423,11 +423,14 @@ Everything else that `dead` reports needs a human decision.
 
 The default is a dry run. Every edit is looked up in the current source rather than applied by
 position: the declaration at the recorded location must still match, an import line must not carry
-other code, and the rewritten file must re-parse before anything is written. Anything that fails
-those checks is reported as skipped with a reason instead of guessed at. Writes are atomic per
-file, and findings already accepted in the baseline (`baseline` records both classes) or outside
-`--since` are left alone. Without `--apply`, `--strict` fails while the plan is non-empty; with
-`--apply` it fails only when an edit had to be skipped.
+other code, and the rewritten file must re-parse before anything is written. The file's bytes must
+also be the ones the analysis read: a file saved while `fix` runs is skipped as `sourceChanged`,
+checked when it is read again and once more just before it is written. Anything that fails those
+checks is reported as skipped with a reason instead of guessed at. Writes are atomic per file, but
+files are not locked, so keep other edits idle while applying. Findings already accepted in the
+baseline (`baseline` records both classes) or outside `--since` are left alone. Without `--apply`,
+`--strict` fails while the plan is non-empty; with `--apply` it fails only when an edit had to be
+skipped.
 
 ```console
 $ cartograph fix
@@ -1945,7 +1948,8 @@ fill that gap, and every one of them records *why* so `--explain` can answer for
 | Cases of `Codable` enums without raw values (`retain_codable_properties`) | synthesized decoding creates them by name |
 | Stored properties of `Equatable`/`Hashable` (and `Comparable`) types | synthesized `==`/`hash(into:)` leaves no reference |
 | Members that override or satisfy a declaration outside the analyzed code | the framework calls them — the owning type is not kept by this rule |
-| `subscript(dynamicMember:)`, `dynamicallyCall` on `@dynamicCallable` types, `@_dynamicReplacement`, `dynamic` | dynamic dispatch |
+| `dynamicallyCall(withArguments:)`, `dynamicallyCall(withKeywordArguments:)` instance methods on `@dynamicCallable` types | the compiler calls them for `value(1)` — only once the type itself is reachable |
+| `subscript(dynamicMember:)`, `@_dynamicReplacement`, `dynamic` | dynamic dispatch |
 | Compiler-synthesized declarations | you cannot delete them — they do not keep their type alive either |
 | `// cartograph:ignore`, `// cartograph:ignore:all` | you said so |
 | `retained_names`, `retained_files` globs | you said so |
@@ -1973,8 +1977,9 @@ type through its stored properties. `Codable` and explicit retention rules remai
 
 **Enum cases do not keep their enum alive.** `init(rawValue:)`, `allCases` and synthesized decoding
 create cases nobody names, but only for code that names the enum, so an enum nothing refers to is
-reported once, as the enum. `CodingKeys` stay unconditional: synthesized coding leaves no reference
-to them, so their owner never looks reachable.
+reported once, as the enum. A case that is used by name does keep its enum, also when the only use
+is in a Git-ignored source the compiler indexed. `CodingKeys` stay unconditional: synthesized coding
+leaves no reference to them, so their owner never looks reachable.
 
 These conformances are read from the compiler index as well as the inheritance clause, so they also
 apply when written as `Swift.Codable`, as a composition (`Codable & Hashable`), through a type alias

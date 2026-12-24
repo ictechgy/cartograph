@@ -38,6 +38,8 @@ public enum MechanicalFixSkipReason: String, Sendable, Codable, Equatable {
     case overlapping
     /// 소스를 다시 읽지 못했다.
     case unreadable
+    /// 분석한 뒤에 파일이 바뀌었다. 자리가 맞아도 "안 쓴다"는 근거가 예전 내용의 것이다.
+    case sourceChanged
 }
 
 /// 요청 하나의 처리 결과.

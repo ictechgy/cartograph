@@ -128,7 +128,7 @@ struct SymbolNameTests {
 
 @Suite("보존 근거의 전파 여부")
 struct RetentionReasonPropagationTests {
-    @Test("합성·매크로 참조·외부 증인·합성 비교와 해시 프로퍼티·동적으로 만드는 케이스는 컨테이너로 전파하지 않는다")
+    @Test("합성·매크로 참조·외부 증인·합성 비교와 해시 프로퍼티·동적으로 만드는 케이스와 호출은 컨테이너로 전파하지 않는다")
     func reasonsThatDoNotKeepTheirContainer() {
         // 새 근거를 더하는 사람이 반드시 이 판단을 내리게 하려고 목록을 통째로 고정한다.
         // 기본값(전파함)으로 조용히 떨어지면, 아무도 쓰지 않는 타입이 자기 합성 멤버
@@ -136,7 +136,7 @@ struct RetentionReasonPropagationTests {
         let doNotPropagate = Set(RetentionReason.allCases.filter { !$0.retainsContainingType })
         #expect(doNotPropagate == [.compilerSynthesized, .compileTimeReference, .externalConformance,
                                   .externalOverride, .equatableProperty, .hashableProperty, .codableEnumCase,
-                                  .rawRepresentableEnumCase, .caseIterableEnumCase])
+                                  .rawRepresentableEnumCase, .caseIterableEnumCase, .dynamicCallableRequirement])
     }
 }
 
@@ -193,6 +193,7 @@ struct RetentionReasonSentenceTests {
             .runtimeManaged: "stored and read by a runtime (Core Data, SwiftData or Observation)",
             .propertyWrapperRequirement: "required by the @propertyWrapper contract",
             .resultBuilderRequirement: "required by the @resultBuilder contract",
+            .dynamicCallableRequirement: "required by the @dynamicCallable contract",
             .externalOverride: "an override of a declaration outside the analyzed code",
             .externalConformance: "required by a protocol declared outside the analyzed code",
             .dynamicDispatch: "reachable through dynamic dispatch",

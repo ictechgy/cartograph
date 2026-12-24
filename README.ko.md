@@ -418,8 +418,10 @@ cartograph fix --apply --verify-command '["swift","build","--build-tests"]'
 
 기본은 드라이런입니다. 편집은 위치로 밀어 넣지 않고 **지금 소스**에서 다시 찾습니다:
 기록된 자리의 선언이 요청과 일치해야 하고, import 줄에 다른 코드가 없어야 하며,
-고쳐 쓴 파일이 다시 파싱되어야 씁니다. 이 검사를 통과하지 못한 편집은 추측하지 않고
-이유와 함께 건너뜁니다. 쓰기는 파일 단위로 원자적이고, 베이스라인이 이미 받아들였거나
+고쳐 쓴 파일이 다시 파싱되어야 씁니다. 파일의 바이트도 분석이 읽은 것과 같아야 합니다. `fix`가 도는
+동안 저장한 파일은 `sourceChanged`로 건너뛰며, 다시 읽을 때와 쓰기 직전에 확인합니다. 이 검사를 통과하지
+못한 편집은 추측하지 않고 이유와 함께 건너뜁니다. 쓰기는 파일 단위로 원자적이지만 파일을 잠그지는
+않으므로 적용하는 동안에는 다른 편집을 멈추세요. 베이스라인이 이미 받아들였거나
 (`baseline`이 두 종류를 모두 기록합니다) `--since` 범위 밖인 발견은 건드리지 않습니다.
 `--apply` 없이 `--strict`를 주면 계획이 남아 있는 동안 실패하고, `--apply`와 함께면 건너뛴
 편집이 있을 때만 실패합니다.
@@ -1862,7 +1864,8 @@ Interface Builder 연결, 원시값 열거형의 동적 생성은 전부 보이�
 | 원시값 없는 `Codable` 열거형의 케이스(`retain_codable_properties`) | 합성 디코딩이 케이스 이름으로 만듦 |
 | `Equatable`/`Hashable`(그리고 `Comparable`) 타입의 저장 프로퍼티 | 합성된 `==`/`hash(into:)`가 참조를 남기지 않음 |
 | 분석 범위 밖 선언을 오버라이드하거나 준수하는 **멤버** | 프레임워크가 호출. 이 규칙만으로 소유 타입까지 살리지는 않음 |
-| `subscript(dynamicMember:)`, `@dynamicCallable` 타입의 `dynamicallyCall`, `@_dynamicReplacement`, `dynamic` | 동적 디스패치 |
+| `@dynamicCallable` 타입의 인스턴스 메서드 `dynamicallyCall(withArguments:)`, `dynamicallyCall(withKeywordArguments:)` | 컴파일러가 `value(1)` 자리에서 호출. 타입 자체가 도달 가능할 때만 |
+| `subscript(dynamicMember:)`, `@_dynamicReplacement`, `dynamic` | 동적 디스패치 |
 | 컴파일러 합성 선언 | 지울 수 없음. 그것을 담은 타입까지 살리지도 않음 |
 | `// cartograph:ignore`, `// cartograph:ignore:all` | 사용자가 지정 |
 | `retained_names`, `retained_files` 글롭 | 사용자가 지정 |
@@ -1890,8 +1893,9 @@ Periphery는 둘 다 꺼져 있습니다. 합성된 `==`나 `hash(into:)`만 읽
 
 **열거형 케이스는 자기 열거형을 살리지 않습니다.** `init(rawValue:)`, `allCases`, 합성 디코딩은 아무도
 이름으로 부르지 않은 케이스를 만들지만, 그 열거형을 이름으로 부르는 코드가 있을 때만 그렇습니다. 그래서
-아무도 참조하지 않는 열거형은 열거형 한 건으로 보고합니다. `CodingKeys`는 무조건 보존합니다. 합성 코딩이
-참조를 남기지 않아 그 소유자가 도달 가능해 보이는 일이 없기 때문입니다.
+아무도 참조하지 않는 열거형은 열거형 한 건으로 보고합니다. 이름으로 부른 케이스는 자기 열거형을 살립니다.
+컴파일러가 색인한 Git 무시 소스에서만 불러도 마찬가지입니다. `CodingKeys`는 무조건 보존합니다. 합성
+코딩이 참조를 남기지 않아 그 소유자가 도달 가능해 보이는 일이 없기 때문입니다.
 
 이 준수들은 상속 절뿐 아니라 컴파일러 인덱스에서도 읽습니다. 그래서 `Swift.Codable`, 조합
 (`Codable & Hashable`), 타입 별칭(`typealias Model = Codable & Hashable`), 프로젝트 프로토콜 경유

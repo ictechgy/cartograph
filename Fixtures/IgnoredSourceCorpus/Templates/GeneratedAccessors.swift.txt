@@ -12,6 +12,19 @@ enum GeneratedAccessors {
 
 struct GeneratedConformer: AdoptedByGenerated {}
 
+// 케이스만 이름으로 부른다. 익스텐션 대상은 사용으로 세지 않으므로 열거형을 살릴 근거는 케이스의 표식뿐이다.
+extension GeneratedMode {
+    static var selected: Self { .fastByGenerated }
+}
+
+extension GeneratedFlag {
+    static var first: Self { .activeByGenerated }
+}
+
+extension ExtendedOnlyMode {
+    static var generatedLabel: String { "mode" }
+}
+
 extension ExtendedOnly {
     static var generatedName: String { "extended" }
 }

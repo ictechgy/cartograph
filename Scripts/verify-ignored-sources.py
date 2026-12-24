@@ -50,10 +50,16 @@ EXPECTED_STATES = {
     "usedByGenerated": ("retained", "ignoredSourceReference"),
     "fallbackTitle": ("retained", "ignoredSourceReference"),
     "AdoptedByGenerated": ("retained", "ignoredSourceReference"),
+    # 케이스에는 소유 열거형이 살아야 성립하는 근거도 있다. 직접 쓴 표식이 그 조건을 이겨야 열거형까지 남는다.
+    "fastByGenerated": ("retained", "ignoredSourceReference"),
+    "activeByGenerated": ("retained", "ignoredSourceReference"),
+    "slowMode": ("retained", "rawRepresentableEnumCase"),
+    "inactiveFlag": ("retained", "caseIterableEnumCase"),
     "neverCalled": ("unreachable", None),
     "usedOnlyByUncompiledCopy": ("unreachable", None),
     "usedOnlyByExcludedGenerated": ("unreachable", None),
     "ExtendedOnly": ("unreachable", None),
+    "ExtendedOnlyMode": ("unreachable", None),
     "DeadCallee": ("unreachable", None),
 }
 

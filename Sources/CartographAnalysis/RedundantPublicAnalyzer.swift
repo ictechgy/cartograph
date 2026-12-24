@@ -120,6 +120,8 @@ struct RedundantPublicAnalyzer: Sendable {
         .entryPoint, .xcTest, .swiftTesting, .preview, .objectiveCAccessible,
         .interfaceBuilder, .runtimeManaged, .dynamicDispatch, .externalOverride,
         .externalConformance, .userConfigured, .externalBridge, .publicAPI,
+        // 다른 모듈이 값을 부르는 자리는 인덱스에 이 메서드의 참조로 남지 않는다.
+        .dynamicCallableRequirement,
     ]
 
     private func isExcluded(_ node: GraphNode, honoringIgnoreComments: Bool) -> Bool {

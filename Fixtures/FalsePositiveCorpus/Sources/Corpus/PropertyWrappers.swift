@@ -72,6 +72,17 @@ struct DynamicAdder {
 
     /// 규약이 아닌 메서드. 보고되어야 한다.
     func unusedBesideDynamicCall() {}
+
+    // 이름은 같지만 컴파일러가 대신 부르지 않는 멤버들. 셋 다 보고되어야 한다.
+    func dynamicallyCall(_ text: String) { print(text) }
+    static func dynamicallyCall(withArguments values: [String]) { print(values) }
+    var dynamicallyCall: String { "" }
+}
+
+/// 아무도 만들지 않는 `@dynamicCallable` 타입. 규약 메서드가 타입을 살리면 침묵한다. 타입 한 건으로 보고한다.
+@dynamicCallable
+struct DeadDynamicAdder {
+    func dynamicallyCall(withKeywordArguments pairs: KeyValuePairs<String, Int>) -> Int { pairs.count }
 }
 
 func exerciseCompilerCalledMembers() {

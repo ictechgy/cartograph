@@ -31,7 +31,8 @@ The package does not compile without the generated file. `Screen.title` reads
 | `Helper.usedByGenerated()` | `GeneratedAccessors.swift`, compiled | retained, `ignoredSourceReference` |
 | `Screen.fallbackTitle`, `Screen` | `GeneratedAccessors.swift` reads it by name | retained; `Screen.title`, which nobody reads, is reported |
 | `AdoptedByGenerated` | `GeneratedConformer` conforms to it | retained, `ignoredSourceReference` |
-| `ExtendedOnly` | only extended (`extends` is not a use) | reported |
+| `GeneratedMode` (raw values), `GeneratedFlag` (`CaseIterable`) | an extension in `GeneratedAccessors.swift` names one case of each | the named case is retained as `ignoredSourceReference` and keeps its enum; the other cases keep their own reason |
+| `ExtendedOnly`, `ExtendedOnlyMode` (raw values) | only extended (`extends` is not a use) | reported |
 | `Helper.usedOnlyByUncompiledCopy()` | `.claude/worktrees/copy/...`, not compiled, so no index records | reported |
 | `Helper.usedOnlyByExcludedGenerated()` | `R.generated.swift`, compiled, but the default exclude `**/*.generated.swift` filters it | reported |
 | `deadCaller()` → `DeadCallee.run()` | ignored link `Links/DeadChain.swift` to the tracked file | both reported; the link is not read again as an ignored source |
@@ -97,6 +98,8 @@ To see the verifier fail, make one of these changes, rebuild, and rerun:
 - Return every ignored path from `untrackedSources`. `DeadCallee` disappears from the list.
 - Drop the `pathFilter` from `ignoredSourceFiles`. `usedOnlyByExcludedGenerated()` disappears from
   the list.
-- Count `extends` as a use. `ExtendedOnly` disappears from the list.
+- Count `extends` as a use. `ExtendedOnly` and `ExtendedOnlyMode` disappear from the list.
+- Return the reason that needs a reachable owner before the ignored-source mark in
+  `RetentionPolicy.reason`. `GeneratedMode` and `GeneratedFlag` appear in the list.
 - Drop the outside-scope sentence from the limitation. The limitation check fails. A binary built from
   the commit before this corpus fails there and nowhere else.

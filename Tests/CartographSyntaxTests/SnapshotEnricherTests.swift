@@ -264,6 +264,26 @@ struct SnapshotEnricherTests {
         #expect(result.snapshot.symbols.isEmpty)
     }
 
+    @Test("분석한 소스 바이트의 지문을 캐시를 썼는지와 무관하게 돌려준다")
+    func reportsTheDigestOfTheAnalyzedBytes() throws {
+        // 고치는 쪽은 이 값으로 분석한 뒤의 저장을 알아본다. 캐시에서 되살린 사실이 예전 지문을 들고 오면 안 된다.
+        let path = "/p/A.swift"
+        let hidden = "/p/Hidden.swift"
+        let fileSystem = InMemoryFileSystem(files: [path: "struct A {}\n"])
+        fileSystem.setReadError(.fileReadNoPermission, for: hidden)
+        var builder = SnapshotBuilder()
+        builder.symbol("A", kind: .structType, path: path)
+        builder.symbol("Hidden", kind: .structType, path: hidden)
+        let enricher = SnapshotEnricher(fileSystem: fileSystem, retention: .default, cachePath: "/cache.json")
+        let first = enricher.enrichWithDiagnostics(builder.build()).sourceDigests
+        #expect(first == [path: "5adf9d55551c894db7b263a573c7673cf99d058f9740388e01abaf94214dbad4"])
+        #expect(enricher.enrichWithDiagnostics(builder.build()).sourceDigests == first)
+        try fileSystem.write(text: "struct A { }\n", to: path)
+        let edited = enricher.enrichWithDiagnostics(builder.build()).sourceDigests
+        #expect(edited[path] != nil)
+        #expect(edited[path] != first[path])
+    }
+
     @Test("Swift 가 아닌 파일은 분석하지 않는다")
     func nonSwiftFilesAreIgnored() {
         let fileSystem = InMemoryFileSystem(files: ["/p/Legacy.m": "@implementation Legacy @end"])

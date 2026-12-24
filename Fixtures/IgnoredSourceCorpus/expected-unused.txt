@@ -1,4 +1,5 @@
 enum 'IgnoredSources.DeadCallee' is never used
+enum 'IgnoredSources.ExtendedOnlyMode' is never used
 function 'IgnoredSources.deadCaller()' is never used
 method 'IgnoredSources.neverCalled()' is never used
 method 'IgnoredSources.usedOnlyByExcludedGenerated()' is never used

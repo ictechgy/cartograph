@@ -2,13 +2,17 @@ enum 'Corpus.DeadFilterOption' is never used
 enum 'Corpus.DeadRawStatus' is never used
 enum 'Corpus.DeadSectionState' is never used
 method 'Corpus.concreteDefaultHelper()' is never used
+method 'Corpus.dynamicallyCall(_:)' is never used
+method 'Corpus.dynamicallyCall(withArguments:)' is never used
 method 'Corpus.run()' is never used
 method 'Corpus.run()' is never used
 method 'Corpus.unusedBesideDynamicCall()' is never used
 method 'Corpus.unusedProtocolExtensionHelper()' is never used
 method 'Corpus.unusedSequenceExtensionHelper()' is never used
+property 'Corpus.dynamicallyCall' is never used
 property 'Corpus.genuinelyUnusedState' is never used
 struct 'Corpus.DeadCourseCard' is never used
+struct 'Corpus.DeadDynamicAdder' is never used
 struct 'Corpus.DeadPreferencesController' is never used
 struct 'Corpus.DeadSplitCard' is never used
 subscript 'Corpus.subscript(unusedIndex:)' is never used

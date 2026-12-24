@@ -39,6 +39,20 @@ struct RedundantPublicTests {
         #expect(finding.node.accessibility == .publicLevel)
     }
 
+    @Test("모듈 안에서 직접 불러도 @dynamicCallable 의 규약 메서드는 줄이라고 하지 않는다")
+    func staysQuietForDynamicCallContractMethods() {
+        // 다른 모듈의 `callable(1)` 은 값의 참조로만 남는다. 밖에서 쓰지 않는다는 증거가 없다.
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Callable", kind: .structType, accessibility: .publicLevel, attributes: [.dynamicCallable])
+        for name in ["dynamicallyCall(withArguments:)", "ordinary()"] {
+            builder.symbol(name, kind: .method, parent: "Callable", accessibility: .publicLevel)
+            builder.reference(from: "App", to: name, kind: .call, position: .body)
+        }
+        builder.reference(from: "App", to: "Callable", kind: .reference, position: .body)
+        #expect(names(analyze(builder.build())) == ["Callable", "ordinary()"])
+    }
+
     @Test("다른 모듈에서 참조되는 public 선언은 보고하지 않는다")
     func staysQuietWhenReferencedCrossModule() {
         var builder = SnapshotBuilder()

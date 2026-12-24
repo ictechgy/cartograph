@@ -21,7 +21,7 @@ nothing. Building against SwiftUI measured at 7 seconds, so fidelity won.
 | File | Pattern | Was reported as unused |
 |---|---|---|
 | `PropertyWrappers.swift` | a property read only through `$projected` | the wrapped property |
-| `PropertyWrappers.swift` | a wrapper on a class property, which the compiler reads and writes through `static subscript(_enclosingInstance:wrapped:storage:)`, and a call through a `@dynamicCallable` value; found in the 2026-12 parallel review of cartograph 0.30.0 (`e69bfc5`) | the subscript and everything only it calls, and `dynamicallyCall(withArguments:)`; an ordinary subscript and method beside them stay reported |
+| `PropertyWrappers.swift` | a wrapper on a class property, which the compiler reads and writes through `static subscript(_enclosingInstance:wrapped:storage:)`, and a call through a `@dynamicCallable` value; found in the 2026-12 parallel review of cartograph 0.30.0 (`e69bfc5`) | the subscript and everything only it calls, and `dynamicallyCall(withArguments:)`; an ordinary subscript and method beside them, members that only share the `dynamicallyCall` name (another label, `static`, a property) and a `@dynamicCallable` type nobody creates stay reported |
 | `Accessors.swift` | calls inside a getter and a `willSet` | the callee |
 | `Enums.swift` | a case consumed only through `allCases` | the case |
 | `Names.swift` | `` `default` ``, `init?(rawValue:)` | analysed as internal, then unused |

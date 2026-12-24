@@ -160,18 +160,17 @@ public struct RetentionPolicy: Sendable {
         if isDynamicallyDispatched(node) { return .dynamicDispatch }
         if node.attributes.contains(.runtimeManaged) { return .runtimeManaged }
 
-        if let reason = parentDrivenReason(for: node, in: graph, synthesizedConformances: synthesizedConformances) {
-            return reason
-        }
-        if let reason = externalRelationReason(for: node, symbolsWithExternalBase: symbolsWithExternalBase,
-            typeWitnesses: typeWitnesses) {
-            return reason
-        }
+        let derived = parentDrivenReason(for: node, in: graph, synthesizedConformances: synthesizedConformances)
+            ?? externalRelationReason(for: node, symbolsWithExternalBase: symbolsWithExternalBase,
+                typeWitnesses: typeWitnesses)
         // 무시됐지만 컴파일된 소스(생성 코드)가 부른다. 그 소스는 분석 범위 밖이라 그래프에 간선이 없다.
-        // 마지막 폴백이다. 앞에 두면 publicAPI·진입점·테스트 근거가 이 근거로 바뀌어 redundant-public 과
-        // 테스트 루트 분류가 달라진다. 근거가 없던 선언만 살려야 이 근거가 새 판정을 만들지 않는다.
-        if node.attributes.contains(.referencedFromIgnoredSource) { return .ignoredSourceReference }
-        return nil
+        // 무조건 성립하는 근거보다는 뒤다. 앞에 두면 publicAPI·진입점·테스트 근거가 이 근거로 바뀌어
+        // redundant-public 과 테스트 루트 분류가 달라진다. 소유 타입이 살아야 성립하는 근거보다는 앞이다. 직접 쓴
+        // 증거가 있는데 조건부 근거만 남기면, 케이스 하나를 이름으로 부르는 생성 코드가 있어도 열거형이 보고된다.
+        if node.attributes.contains(.referencedFromIgnoredSource), derived?.needsReachableOwner != false {
+            return .ignoredSourceReference
+        }
+        return derived
     }
 
     private func reviewReasons(
@@ -323,8 +322,8 @@ public struct RetentionPolicy: Sendable {
         }
         // `callable(1, 2)` 를 컴파일러가 `dynamicallyCall(withArguments:)` 로 바꾸지만 인덱스에는 값의 참조만
         // 남는다. 미사용으로 보고해 지우면 호출하는 자리가 컴파일되지 않는다.
-        if parent.attributes.contains(.dynamicCallable), node.baseName == Self.dynamicCallMethodName {
-            reasons.append(.dynamicDispatch)
+        if parent.attributes.contains(.dynamicCallable), Self.isDynamicCallMethod(node) {
+            reasons.append(.dynamicCallableRequirement)
         }
         if parent.attributes.contains(.resultBuilder), node.baseName.hasPrefix("build") {
             reasons.append(.resultBuilderRequirement)
@@ -507,8 +506,18 @@ public struct RetentionPolicy: Sendable {
     private static func isEnclosingInstanceSubscript(_ node: GraphNode) -> Bool {
         node.kind == .subscriptDeclaration && node.name.hasPrefix("subscript(_enclosingInstance:")
     }
+    /// `callable(1, 2)` 나 `callable(a: 1)` 을 컴파일러가 바꿔 부르는 메서드인지.
+    ///
+    /// 컴파일러는 이 두 이름의 인스턴스 메서드만 찾는다. 기본 이름만 보면 `dynamicallyCall(_:)` 나 같은 이름의
+    /// 프로퍼티처럼 소스가 직접 불러야 하는 멤버까지 살아남는다. 정적 메서드는 종류가 같으므로 맹글링된 USR 이
+    /// 함수 표식 뒤에 붙이는 `Z` 로 가른다.
+    private static func isDynamicCallMethod(_ node: GraphNode) -> Bool {
+        node.kind == .method && dynamicCallMethodNames.contains(node.name) && node.usr?.hasSuffix("FZ") != true
+    }
     /// `@dynamicCallable` 타입이 제공해야 하는 메서드 이름.
-    static let dynamicCallMethodName = "dynamicallyCall"
+    static let dynamicCallMethodNames: Set<String> = [
+        "dynamicallyCall(withArguments:)", "dynamicallyCall(withKeywordArguments:)",
+    ]
     /// `@main` 타입이 제공해야 하는 진입 메서드 이름.
     static let entryPointMethodName = "main"
 }

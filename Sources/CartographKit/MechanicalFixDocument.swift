@@ -1,6 +1,7 @@
 import CartographAnalysis
 import CartographCore
 import CartographSyntax
+import CryptoKit
 import Foundation
 
 /// 안전한 기계적 수정 계획과 그 적용 결과.
@@ -93,6 +94,10 @@ extension CartographService {
     /// 찾는다. 자리가 어긋났거나 편집 결과가 파싱되지 않으면 그 편집은 건너뛰고
     /// 이유를 남긴다 — 확인되지 않은 텍스트는 쓰지 않는다. 쓰기는 파일 단위로
     /// 원자적이다(`FileSystem.write`).
+    ///
+    /// 분석한 뒤에 바뀐 파일은 통째로 건너뛴다. 자리가 그대로여도 "안 쓴다"는 근거가 예전 내용의 것이라, 그 사이에
+    /// 더한 사용처를 모르는 채 import 를 지울 수 있다. 다시 읽은 직후와 쓰기 직전에 본다. 파일을 잠그지는 않으므로
+    /// 마지막 확인과 쓰기 사이의 저장까지 막지는 못한다.
     public func mechanicalFixes(apply: Bool, format: String) throws -> CommandOutcome {
         try mechanicalFixes(apply: apply, format: format, verification: nil)
     }
@@ -173,7 +178,18 @@ extension CartographService {
                 skipped += fileEntries.map { $0.skipped(reason: MechanicalFixSkipReason.unreadable.rawValue) }
                 continue
             }
+            // 편집을 준비하기 전에 본다. 검증을 고른 실행에서도 바뀐 파일이 원본으로 채택되지 않는다.
+            guard context.sourceDigests[path] == Self.sourceDigest(of: original) else {
+                skipped += fileEntries.map { $0.skipped(reason: MechanicalFixSkipReason.sourceChanged.rawValue) }
+                continue
+            }
             let application = fixer.apply(fileEntries.map(\.request), to: source, path: path)
+            // 검증을 고른 실행은 `MechanicalFixTransaction` 이 쓰기마다 같은 대조를 하고, 어긋나면 전체를 되돌린다.
+            if apply, application.changed, verification == nil,
+               (try? environment.fileSystem.readData(at: path)) != original {
+                skipped += fileEntries.map { $0.skipped(reason: MechanicalFixSkipReason.sourceChanged.rawValue) }
+                continue
+            }
             for (index, entry) in fileEntries.enumerated() {
                 switch application.statuses[index] {
                 case let .fixable(replacement):
@@ -248,6 +264,11 @@ extension CartographService {
                 "Fix verification \($0.status); rollback \($0.rollback). Inspect "
                     + PrintableText.printable($0.recoveryDirectory) + "." }
         )
+    }
+
+    /// 구문 분석이 `SourceFileFacts.sourceDigest` 에 남기는 것과 같은 값.
+    private static func sourceDigest(of data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     private static func renderFixes(_ document: MechanicalFixDocument) -> String {

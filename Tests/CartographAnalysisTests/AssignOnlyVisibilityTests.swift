@@ -80,6 +80,44 @@ struct AssignOnlyVisibilityTests {
     }
 
 
+    @Test("CodingKey 만 채택한 타입의 저장 프로퍼티는 대입만 보이면 보고한다", arguments: [false, true])
+    func codingKeyConformanceDoesNotHideStoredProperties(throughProjectProtocol: Bool) {
+        // `CodingKey` 는 저장 프로퍼티를 읽는 코드를 합성하지 않는다. 준수를 알아본다는 이유로 숨기면
+        // `struct Key: CodingKey` 의 안 읽는 저장소가 침묵한다.
+        var builder = liveProperties()
+        if throughProjectProtocol {
+            builder.symbol("ProjectKey", kind: .protocolType, attributes: [.codingKey])
+            builder.reference(from: "ProjectKey", to: "s:s9CodingKeyP", kind: .conformance)
+            builder.reference(from: "Box", to: "ProjectKey", kind: .conformance)
+        } else {
+            builder.reference(from: "Box", to: "s:s9CodingKeyP", kind: .conformance)
+        }
+        #expect(assignOnly(builder) == ["Box.plain", "Box.value"])
+    }
+
+    @Test("읽기를 합성하는 준수가 있으면 CodingKey 와 함께 있어도 저장 프로퍼티를 숨긴다",
+        arguments: ["s:SE", "s:Se", "s:SQ", "s:SL", "s:SH"])
+    func synthesizedReadersStillHideStoredProperties(protocolUSR: String) {
+        for throughProjectProtocol in [false, true] {
+            var builder = liveProperties()
+            builder.reference(from: "Box", to: "s:s9CodingKeyP", kind: .conformance)
+            if throughProjectProtocol {
+                builder.symbol("Contract", kind: .protocolType)
+                builder.reference(from: "Contract", to: protocolUSR, kind: .conformance)
+                builder.reference(from: "Box", to: "Contract", kind: .conformance)
+            } else {
+                builder.reference(from: "Box", to: protocolUSR, kind: .conformance)
+            }
+            #expect(assignOnly(builder).isEmpty)
+        }
+    }
+
+    private func assignOnly(_ builder: SnapshotBuilder) -> [NodeID] {
+        let snapshot = builder.build()
+        let graph = GraphBuilder(options: .init(level: .symbol)).build(from: snapshot)
+        return ReachabilityAnalyzer().analyze(graph: graph, snapshot: snapshot).assignOnly.map(\.id)
+    }
+
     @Test("동명 타입의 다른 모듈 프로퍼티까지 외부 증인이나 불완전 소스로 묶지 않는다",
           arguments: [false, true])
     func preservesSameNamedPropertyInAnotherModule(sourceUnavailable: Bool) throws {

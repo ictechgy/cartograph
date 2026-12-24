@@ -45,7 +45,8 @@ not establish every target, platform or private application configuration.
 
 ## Apply and recovery contract
 
-Before writing anything, Cartograph rechecks all planned files against the exact bytes used
+A file saved after the analysis read it is skipped as `sourceChanged` and never becomes a recorded
+original. Before writing anything, Cartograph rechecks all planned files against the exact bytes used
 to calculate the edit. Verified application requires regular files physically inside the
 project. It retains original bytes and POSIX modes in a new private directory outside the
 project. Existing recovery directories are refused. The directory is mode 0700; backups,

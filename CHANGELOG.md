@@ -41,7 +41,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   written a needed import looked unused and `fix --apply` could remove it. Such files now report no
   `unused-import` until they are rebuilt (`index-staleness` still counts them), and a
   `cartograph:ignore:all` comment covering such an import is not called superfluous. Files whose index
-  date is unknown behave as before.
+  date is unknown behave as before. A file saved while `fix` runs is skipped with the new reason
+  `sourceChanged`: `fix` compares its bytes with the ones the analysis read, when it reads the file again
+  and once more just before writing.
 - `fix` rewrites an unused subscript parameter to `_` when it has a single name. `subscript(index: Int)`
   became `subscript(index _: Int)`, which adds an argument label and breaks every `value[1]` call.
 - Two identical unused imports in one file are each fixed at their own line. Both findings resolved to
@@ -66,13 +68,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the self-edge left the call without an owner, so a method nothing calls looked used from the entry point.
 - Members only the compiler calls are no longer reported as unused: the
   `static subscript(_enclosingInstance:wrapped:storage:)` (and `projected:`) of a `@propertyWrapper` type,
-  and `dynamicallyCall` on a `@dynamicCallable` type.
+  and the instance methods `dynamicallyCall(withArguments:)` and `dynamicallyCall(withKeywordArguments:)` of
+  a `@dynamicCallable` type that is itself reachable (new retention reason `dynamicCallableRequirement`).
+  **Upgrade note:** an analysis snapshot saved by this version can contain the new `dynamicCallable`
+  attribute, which earlier versions refuse to read (exit 2). When versions are mixed, upgrade the one that
+  reads snapshots first. Snapshots saved by earlier versions still load.
 - Raw-value and `CaseIterable` enums nothing refers to are now reported. Their cases were kept
   unconditionally and kept the enum alive. The cases are now kept only while the enum is reachable, and a
-  reachable case keeps its enum. `CodingKeys` stay unconditional, also when the conformance is written
-  through a type alias or a project protocol. Findings in Alamofire, Kingfisher and Swift Argument Parser
-  at the revisions pinned in `Scripts/verify-retention-feedback.py` did not change, with or without
-  `--retain-public`.
+  case that is used, also from a Git-ignored source the compiler indexed, keeps its enum. `CodingKeys` stay
+  unconditional, also when the conformance is written through a type alias or a project protocol. In
+  Alamofire, Kingfisher and Swift Argument Parser at the revisions pinned in
+  `Scripts/verify-retention-feedback.py`, nothing changed with `--retain-public`. Without it, ten enums whose
+  cases reachable code uses are no longer reported (six in Alamofire, four in Kingfisher), and six
+  Alamofire declarations that were folded into those enums are now reported on their own.
 - Rebasing a saved analysis snapshot to another project root keeps every import flag. Losing the
   file-comment origin changed the superfluous-ignore answer for the same source.
 - A malformed `.xctestrun` target row is reported as an invalid target scope instead of relying on a

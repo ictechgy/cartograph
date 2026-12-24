@@ -507,8 +507,8 @@ struct RetentionPolicyTests {
         builder.symbol("plain", name: "dynamicallyCall(withArguments:)", kind: .method, parent: "Plain")
 
         let retained = reasons(builder.build())
-        #expect(retained["arguments"] == .dynamicDispatch)
-        #expect(retained["keywords"] == .dynamicDispatch)
+        #expect(retained["arguments"] == .dynamicCallableRequirement)
+        #expect(retained["keywords"] == .dynamicCallableRequirement)
         #expect(retained["helper"] == nil)
         #expect(retained["plain"] == nil)
         // 타입 자체는 그 표식만으로 살아나지 않는다.
