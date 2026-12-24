@@ -2051,6 +2051,33 @@ struct HTTPStoredPropertyTests {
         #expect(Self.authorities(Self.scan(files: [source], pathArg: .init(label: "path"))) == [variant.host])
     }
 
+    @Test(
+        "주 선언을 `#if` 안에 둔 중첩 타입은 바깥의 같은 이름을 가린다고 보지 않는다",
+        arguments: [("false", nil), ("DEBUG", nil), ("", "api.example.com"), (nil, "accounts.example.org")]
+            as [(String?, String?)]
+    )
+    func conditionalNestedTypeBesideAnOuterNamesake(condition: String?, host: String?) {
+        // `#if false` 의 `Client.Endpoint` 는 컴파일되지 않아 `Endpoint(.users)` 는 최상위 `Endpoint` 를 만든다. 안쪽
+        // 이름을 먼저 찾았다고 그 타입으로 좁히면 `init(_: Old)` 로 엉뚱한 URL 을 확정한다.
+        let nested = "struct Endpoint {\n        init(_ value: Old) {}\n    }"
+        let body = condition.map { $0.isEmpty ? nested : "#if \($0)\n    \(nested)\n    #endif" } ?? ""
+        let source = """
+            enum Old: String { case users = "https://api.example.com/items" }
+            enum Live: String { case users = "https://accounts.example.org/users" }
+            struct Endpoint {
+                init(_ value: Live) {}
+            }
+            struct Client {
+                \(body)
+                static func run() {
+                    _ = Endpoint(.users)
+                }
+            }
+
+            """
+        #expect(Self.authorities(Self.scan(files: [source])) == [host])
+    }
+
     @Test("블록이 끝나면 거기서 선언한 지역 변수가 옮겨 받은 값도 끝난다")
     func localCopiesEndWithTheirBlock() {
         let surface = HTTPRouteCallScanner.declarations(source: """

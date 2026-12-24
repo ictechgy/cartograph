@@ -783,6 +783,14 @@ extension HTTPDeclarationSurface {
             let scope = enclosingType(writtenAs: chain.prefix(depth).joined(separator: "."), at: path, in: lookup)
             let found = nestedType(named: name, in: scope, from: viewer, path: path, in: lookup)
             if case .undeclared = found { continue }
+            // 주 선언을 `#if` 안에 둔 타입은 빌드에 따라 없다. 그때 그 이름은 바깥의 같은 이름을 가리킨다.
+            if case let .declared(type) = found, isConditionallyDeclared(type), (0 ..< depth).contains(where: { outer in
+                let scope = enclosingType(writtenAs: chain.prefix(outer).joined(separator: "."), at: path, in: lookup)
+                if case .undeclared = nestedType(named: name, in: scope, from: viewer, path: path, in: lookup) {
+                    return false
+                }
+                return true
+            }) { return .unknown }
             return found
         }
         return .undeclared

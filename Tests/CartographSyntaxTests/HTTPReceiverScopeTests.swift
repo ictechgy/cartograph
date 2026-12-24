@@ -1943,4 +1943,49 @@ struct HTTPReceiverScopeTests {
             """
         #expect(Self.channels(files: [calls]) == (condition.isEmpty ? ["/event"] : []))
     }
+
+    @Test(
+        "주 선언이 조건 없이 있으면 그 타입의 조건부 익스텐션이나 다른 파일의 조건부 선언이 있어도 중첩 타입이 먼저다",
+        arguments: [
+            (before: "#if DEBUG\nextension Provider.APIClient {}\n#endif\n", after: "", other: ""),
+            (before: "", after: "#if DEBUG\nextension Provider.APIClient {}\n#endif\n", other: ""),
+            (
+                before: "", after: "",
+                other: "private struct Provider {\n    #if DEBUG\n    class APIClient {}\n    #endif\n}\n"
+            ),
+            (
+                before: "", after: "",
+                other: "private struct Provider { class APIClient {} }\n"
+                    + "#if DEBUG\nextension Provider.APIClient {}\n#endif\n"
+            ),
+        ],
+        ["Serving", "Service"]
+    )
+    func unconditionalNestedTypeBesideConditionalDeclarations(
+        variant: (before: String, after: String, other: String), extended: String
+    ) {
+        // `class APIClient` 는 어느 빌드에나 있다. 그 앞에 적은 `#if DEBUG` 의 빈 익스텐션이나 다른 파일의 비공개
+        // `Provider` 가 `#if` 안에 둔 다른 `APIClient` 를 이 타입의 조건으로 읽으면 실제 호출을 놓친다.
+        let calls = """
+            struct LocalBus { func send(_ topic: String) {} }
+            protocol Service {}
+            typealias Serving = Service
+            extension \(extended) { static func APIClient(host: String) -> LocalBus { LocalBus() } }
+            private class Base { init(host: String) {} }
+            \(variant.before)private struct Provider: Service {
+                class APIClient: Base {
+                    func send(_ path: String) {}
+                }
+            }
+            \(variant.after)func load() {
+                let client = Provider.APIClient(host: "foo")
+                client.send("/event")
+            }
+
+            """
+        let layouts = variant.other.isEmpty ? [[calls]] : [[variant.other, calls], [calls, variant.other]]
+        for files in layouts {
+            #expect(Self.channels(files: files) == ["/event"])
+        }
+    }
 }

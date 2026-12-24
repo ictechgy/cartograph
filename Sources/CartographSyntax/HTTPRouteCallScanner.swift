@@ -47,6 +47,8 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         let kind: PrimaryTypeKind
         /// 주 선언이 있는 파일. 모르면 빈 문자열이다.
         let path: String
+        /// 주 선언이 `#if` 안에 있어 빌드에 따라 없을 수 있는지.
+        let isConditional: Bool
         /// 본문에 언제나 컴파일되는 initializer가 있는지. `#if` 안의 것은 빌드에 따라 없다.
         let declaresInitializer: Bool
         /// class 주 선언에 적힌 전체 상속 타입 사슬. 첫 타입이 superclass인지 확인한다. class 가 아니면 nil 이다.
@@ -329,12 +331,10 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
             // 모를 때도 가리지 않는다.
             // 프로토콜인지는 함수마다 그것을 적은 익스텐션이 확장하는 타입으로 가린다. `typealias Serving = Service`
             // 의 `extension Serving` 이 준 함수도 프로토콜이 준 것이다.
-            // `#if` 안에서 선언한 타입은 빌드에 따라 없다. 그때는 프로토콜이 준 함수를 부른다.
+            // 주 선언을 `#if` 안에 둔 타입은 빌드에 따라 없다. 그때는 프로토콜이 준 함수를 부른다.
             guard !owner.chain.isEmpty, functions.allSatisfy({ isProtocol($0.declaredOwner) }),
                   case let .declared(type) = nestedType(named: name, in: owner, from: viewer, path: path, in: lookup),
-                  isConcreteType(type.chain), typeConditionality[type.chain]?.contains(true) != true else {
-                return true
-            }
+                  isConcreteType(type.chain), !isConditionallyDeclared(type) else { return true }
             let constructs = constructs(
                 type, labels: call.labels, trailingClosures: call.trailingClosures, from: viewer, path: path, in: lookup
             )
@@ -392,32 +392,35 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         }
     }
 
-    fileprivate mutating func addPrimaryClass(_ chain: [String], _ node: ClassDeclSyntax, path: String) {
+    /// - Parameter site: 주 선언이 있는 파일과, 그 선언이 `#if` 안에 있는지.
+    fileprivate mutating func addPrimaryClass(_ chain: [String], _ node: ClassDeclSyntax, at site: PrimarySite) {
         let inheritance = node.inheritanceClause?.inheritedTypes.map {
             InheritedType(components: HTTPSyntax.typeComponents($0.type))
         }
-        addPrimaryType(chain, kind: .classType, members: node.memberBlock, path: path, inheritance: inheritance ?? [])
+        addPrimaryType(chain, kind: .classType, members: node.memberBlock, at: site, inheritance: inheritance ?? [])
     }
 
-    fileprivate mutating func addPrimaryStruct(_ chain: [String], _ node: StructDeclSyntax, path: String) {
-        let memberwise = HTTPMemberwiseInitializer(node.memberBlock, path: path)
-        addPrimaryType(chain, kind: .structType, members: node.memberBlock, path: path, memberwise: memberwise)
+    fileprivate mutating func addPrimaryStruct(_ chain: [String], _ node: StructDeclSyntax, at site: PrimarySite) {
+        let memberwise = HTTPMemberwiseInitializer(node.memberBlock, path: site.path)
+        addPrimaryType(chain, kind: .structType, members: node.memberBlock, at: site, memberwise: memberwise)
     }
 
-    fileprivate mutating func addPrimaryEnum(_ chain: [String], _ node: EnumDeclSyntax, path: String) {
-        addPrimaryType(chain, kind: .enumType, members: node.memberBlock, path: path)
+    fileprivate mutating func addPrimaryEnum(_ chain: [String], _ node: EnumDeclSyntax, at site: PrimarySite) {
+        addPrimaryType(chain, kind: .enumType, members: node.memberBlock, at: site)
     }
 
-    fileprivate mutating func addPrimaryActor(_ chain: [String], _ node: ActorDeclSyntax, path: String) {
-        addPrimaryType(chain, kind: .actor, members: node.memberBlock, path: path)
+    fileprivate mutating func addPrimaryActor(_ chain: [String], _ node: ActorDeclSyntax, at site: PrimarySite) {
+        addPrimaryType(chain, kind: .actor, members: node.memberBlock, at: site)
     }
+
+    fileprivate typealias PrimarySite = (path: String, isConditional: Bool)
 
     private mutating func addPrimaryType(
-        _ chain: [String], kind: PrimaryTypeKind, members: MemberBlockSyntax, path: String,
+        _ chain: [String], kind: PrimaryTypeKind, members: MemberBlockSyntax, at site: PrimarySite,
         inheritance: [InheritedType]? = nil, memberwise: HTTPMemberwiseInitializer? = nil
     ) {
         primaryDeclarations[chain.joined(separator: "."), default: []].insert(PrimaryDeclaration(
-            kind: kind, path: path,
+            kind: kind, path: site.path, isConditional: site.isConditional,
             declaresInitializer: members.members.contains { $0.decl.is(InitializerDeclSyntax.self) },
             inheritance: inheritance, memberwise: memberwise
         ))
@@ -433,6 +436,14 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
 
     /// 소스에서 주 선언을 본 class·struct·enum·actor 인지.
     func isConcreteType(_ chain: String) -> Bool { primaryDeclarations[chain] != nil }
+
+    /// 그 타입의 주 선언이 `#if` 안에 있어 빌드에 따라 없을 수 있는지.
+    ///
+    /// 주 선언만 본다. `#if DEBUG` 안의 `extension Provider.APIClient {}` 나 다른 파일이 같은 표기로 선언한 다른
+    /// 타입은 이 타입이 있는지와 무관하다.
+    func isConditionallyDeclared(_ type: HTTPDeclaredType) -> Bool {
+        primaryDeclarations(of: type).contains(where: \.isConditional)
+    }
 
     /// 같은 타입이 여러 번 선언됐는지. 그렇다면 여기 모인 멤버가 한 타입에 함께 있다고 볼 수 없다. 파일마다 따로
     /// 선언한 사슬은 그 타입의 선언이 있는 파일에서만 센다.
@@ -874,6 +885,8 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
 
     private var chain: [String] { typeNames.flatMap { $0.split(separator: ".").map(String.init) } }
 
+    private var primarySite: HTTPDeclarationSurface.PrimarySite { (recorder.path, conditionalDepth > 0) }
+
     private func push(
         _ name: String, _ node: some DeclSyntaxProtocol, inheritance: InheritanceClauseSyntax?,
         genericParameters: GenericParameterClauseSyntax? = nil, isProtocol: Bool = false,
@@ -915,7 +928,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             node.name.text, node, inheritance: node.inheritanceClause,
             genericParameters: node.genericParameterClause
         )
-        surface.addPrimaryClass(chain, node, path: recorder.path)
+        surface.addPrimaryClass(chain, node, at: primarySite)
         return result
     }
     override func visitPost(_: ClassDeclSyntax) { pop() }
@@ -924,7 +937,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             node.name.text, node, inheritance: node.inheritanceClause,
             genericParameters: node.genericParameterClause
         )
-        surface.addPrimaryStruct(chain, node, path: recorder.path)
+        surface.addPrimaryStruct(chain, node, at: primarySite)
         return result
     }
     override func visitPost(_: StructDeclSyntax) { pop() }
@@ -934,7 +947,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             genericParameters: node.genericParameterClause,
             isStringBacked: HTTPRouterSurfaceRecorder.isStringBacked(node.inheritanceClause)
         )
-        surface.addPrimaryEnum(chain, node, path: recorder.path)
+        surface.addPrimaryEnum(chain, node, at: primarySite)
         return result
     }
     override func visitPost(_: EnumDeclSyntax) { pop() }
@@ -943,7 +956,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             node.name.text, node, inheritance: node.inheritanceClause,
             genericParameters: node.genericParameterClause
         )
-        surface.addPrimaryActor(chain, node, path: recorder.path)
+        surface.addPrimaryActor(chain, node, at: primarySite)
         return result
     }
     override func visitPost(_: ActorDeclSyntax) { pop() }
