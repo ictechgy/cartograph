@@ -1410,6 +1410,89 @@ struct HTTPStoredPropertyTests {
         #expect(other.flatMap(Self.routes) == [isResolved ? "GET /items" : "GET ?"])
     }
 
+    @Test(
+        "제네릭 인자를 적은 별칭의 익스텐션이 적은 오버로드는 그 인자일 때만 있어 원래 이니셜라이저를 밀어내지 않는다",
+        arguments: ["Endpoint<String>", "Endpoint<Int>"], ["Endpoint<Int>", "Endpoint"]
+    )
+    func overloadInAnExtensionOfASpecializingAlias(call: String, target: String) {
+        // `extension Backend` 의 `init(_:)` 는 `T == Int` 일 때만 있다. `Endpoint<String>(_:)` 는 `init(_:retries:)` 를
+        // 불러 `route` 에 담는다. 별칭이 적은 인자를 버리고 `init(_:)` 가 먼저라고 하면 `route` 를 바꾼 뒤에도 이전
+        // URL 을 확정한다. 호출이 적은 인자와는 견주지 않으므로 두 본문을 모두 따른다.
+        let types = """
+            class Endpoint<T> {
+                var route = ""
+                var backup = ""
+                convenience init(_ input: String, retries: Int = 0) {
+                    self.init()
+                    route = input
+                }
+            }
+            typealias Backend = \(target)
+            extension Backend {
+                convenience init(_ input: String) {
+                    self.init()
+                    backup = input
+                }
+            }
+
+            """
+        let uses = { (statement: String) in
+            "func load() {\n    let e = \(call)(\"https://api.example.com/items\")\n    \(statement)\n"
+                + "    print(e.route)\n}\n"
+        }
+        for property in ["route", "backup"] {
+            let changed = Self.scan(files: [types + uses("e.\(property) = \"https://accounts.example.org/users\"")])
+            // 인자를 적지 않은 별칭이면 `init(_:)` 가 언제나 먼저고, 그것은 `backup` 에만 담는다.
+            let isKept = target == "Endpoint" && property == "route"
+            #expect(changed.flatMap(Self.routes) == [isKept ? "GET /items" : "GET ?"], "\(property)")
+            #expect(changed.flatMap(\.calls).first?.fact.authority == (isKept ? "api.example.com" : nil), "\(property)")
+            #expect(changed.flatMap(Self.mutatedNames) == (isKept ? [] : [[property]]), "\(property)")
+        }
+        let kept = Self.scan(files: [types + uses("")])
+        #expect(kept.flatMap(Self.routes) == ["GET /items"])
+        #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com")
+    }
+
+    /// `Endpoint` 가 준수하는 프로토콜과, 그 익스텐션이 주는 `init(_: Live)`.
+    private static func service(extending extended: String = "Service") -> String {
+        liveAndOld + """
+            protocol Service {
+                init()
+                var route: String { get set }
+            }
+            typealias Serving = Service
+            extension \(extended) {
+                init(_ value: Live) {
+                    self.init()
+                    route = value.rawValue
+                }
+            }
+
+            """
+    }
+
+    private static let implicitUse = "func load() {\n    let e = Endpoint(.users)\n    print(e.route)\n}\n"
+
+    @Test("별칭으로 적은 프로토콜 익스텐션의 이니셜라이저도 타입이 직접 적은 것보다 뒤다", arguments: ["Serving", "Service"])
+    func initializerInAProtocolExtensionWrittenThroughAnAlias(extended: String) {
+        // `extension Serving` 은 `Service` 의 익스텐션이다. Swift 는 `Endpoint` 가 직접 적은 `init(_: Old)` 를 부른다.
+        // 사슬의 이름(`Serving`)이 프로토콜인지만 물으면 어느 쪽인지 가리지 못한다.
+        let endpoint = """
+            private struct Endpoint: Service {
+                var route = ""
+                init() {}
+                init(_ value: Old) { route = value.rawValue }
+            }
+
+            """ + Self.implicitUse
+        let service = Self.service(extending: extended)
+        for files in [[service + endpoint], [service, endpoint], [endpoint, service]] {
+            let facts = Self.scan(files: files).flatMap(\.calls).map(\.fact)
+            #expect(facts.map(\.channel) == ["/items"])
+            #expect(facts.first?.authority == "api.example.com")
+        }
+    }
+
     @Test("블록이 끝나면 거기서 선언한 지역 변수가 옮겨 받은 값도 끝난다")
     func localCopiesEndWithTheirBlock() {
         let surface = HTTPRouteCallScanner.declarations(source: """

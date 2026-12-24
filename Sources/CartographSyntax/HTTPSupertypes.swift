@@ -19,6 +19,9 @@ struct HTTPTypeAliasSite: Hashable, Sendable {
     let path: String
     /// 가리키는 타입의 이름들. 이름으로 읽지 못한 타입(`[String]`, 함수 타입)이면 nil 이다.
     let target: [String]?
+    /// 대상에 제네릭 인자를 적었으면(`Endpoint<Int>`) 그 표기. 없으면 빈 문자열이다. 그 별칭으로 적은 익스텐션은
+    /// `where T == Int` 처럼 그 인자일 때만의 것이다.
+    let specialization: String
     /// `#if` 안에 있어 빌드에 따라 없을 수 있는지.
     let isConditional: Bool
 }
@@ -568,14 +571,40 @@ extension HTTPDeclarationSurface {
     /// 한정자와 상속 절의 이름은 별칭을 따라가지 않는다. 익스텐션은 무엇을 확장하는지 알아야 거기 적은 멤버와
     /// 이니셜라이저가 누구의 것인지 안다. 모르면 그 익스텐션은 이름이 닿는 모든 타입의 것일 수 있다.
     private func aliasedType(_ names: [String], at path: String, in lookup: HTTPSupertypeLookup) -> QualifiedOwner {
+        followingAliases(names, at: path, in: lookup).owner
+    }
+
+    /// `path` 파일의 익스텐션 머리에 적은 사슬이 거친 별칭들이 적은 제네릭 인자. 거치지 않았으면 비어 있다.
+    ///
+    /// `typealias Backend = Endpoint<Int>` 의 `extension Backend` 는 `Endpoint` 를 확장하지만 `T == Int` 일 때만의
+    /// 것이다. 사슬이 가리키는 타입만 남기면 그 조건을 잃어, `Endpoint<String>` 의 호출이 부를 수 없는 이니셜라이저가
+    /// 조건 없는 것과 같은 자리에 선다.
+    func specialization(
+        writtenAs chain: String, at path: String, in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()
+    ) -> [String] {
+        let names = chain.split(separator: ".").map(String.init)
+        // 별칭의 이름이 하나도 없는 사슬은 풀어 보지 않는다.
+        guard names.contains(where: { aliasSites[$0] != nil }),
+              case .unknown = qualifiedOwner(names, from: [], path: path, in: lookup) else { return [] }
+        return followingAliases(names, at: path, in: lookup).specialization
+    }
+
+    private func followingAliases(
+        _ names: [String], at path: String, in lookup: HTTPSupertypeLookup
+    ) -> (owner: QualifiedOwner, specialization: [String]) {
         var owner = HTTPDeclaredType("")
+        var specialization: [String] = []
         for name in names {
             var found = nestedType(named: name, in: owner, from: "", path: path, in: lookup)
-            if case .unknown = found { found = aliasTarget(named: name, in: owner, from: path, in: lookup) }
-            guard case let .declared(next) = found else { return .unknown }
+            if case .unknown = found {
+                let target = aliasTarget(named: name, in: owner, from: path, in: lookup)
+                found = target.owner
+                if !target.specialization.isEmpty { specialization.append(target.specialization) }
+            }
+            guard case let .declared(next) = found else { return (.unknown, specialization) }
             owner = next
         }
-        return .declared(owner)
+        return (.declared(owner), specialization)
     }
 
     /// 타입(빈 사슬이면 모듈)이 직접 선언한 그 이름의 별칭이 가리키는 타입. 하나로 정해지지 않으면 `.unknown` 이다.
@@ -585,7 +614,7 @@ extension HTTPDeclarationSurface {
     /// 밖의 타입이라 적힌 이름이 곧 타입이다.
     private func aliasTarget(
         named name: String, in scope: HTTPDeclaredType, from path: String, in lookup: HTTPSupertypeLookup
-    ) -> QualifiedOwner {
+    ) -> (owner: QualifiedOwner, specialization: String) {
         let holders = scope.chain.isEmpty
             ? [HTTPTypeRecords(chain: "") { _ in true }] : records(of: spellings(of: scope, in: lookup))
         var visible: [HTTPTypeAliasSite] = []
@@ -599,22 +628,23 @@ extension HTTPDeclarationSurface {
             let hidesAlias = typeAccess[key, default: []].contains {
                 holder.holds($0.path) && isVisible($0.access, at: $0.path) != false
             }
-            if hidesAlias { return .unknown }
+            if hidesAlias { return (.unknown, "") }
             for alias in aliases(writtenAs: key) where holder.holds(alias.path) {
                 switch isVisible(alias.access, at: alias.path) {
                 case true?: visible.append(alias)
                 case false?: continue
-                case nil: return .unknown
+                case nil: return (.unknown, "")
                 }
             }
         }
         guard visible.count == 1, let alias = visible.first, !alias.isConditional, let target = alias.target else {
-            return .unknown
+            return (.unknown, "")
         }
         let scope = alias.chain.split(separator: ".").dropLast().map(String.init)
         switch qualifiedOwner(target, from: scope, path: alias.path, in: lookup) {
-        case .undeclared: return .declared(type(target.joined(separator: "."), seenFrom: alias.path))
-        case let found: return found
+        case .undeclared:
+            return (.declared(type(target.joined(separator: "."), seenFrom: alias.path)), alias.specialization)
+        case let found: return (found, alias.specialization)
         }
     }
 

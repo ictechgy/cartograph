@@ -19,6 +19,9 @@ struct HTTPCallableCandidate {
     /// 두 파일의 `extension Network.Provider.Env` 는 같은 사슬이어도 다른 타입일 수 있고, 한 타입의 것이어도 다른
     /// 파일이 같은 표기로 선언한 다른 타입과 섞어 세면 안 된다.
     let declaredOwner: HTTPDeclaredType
+    /// 시그니처를 적은 익스텐션의 머리가 거친 별칭들이 적은 제네릭 인자. `typealias Backend = Endpoint<Int>` 의
+    /// `extension Backend` 에 적은 것은 `T == Int` 일 때만 부를 수 있다.
+    let specialization: [String]
     /// 그 타입이 여러 번 선언됐는지(타깃마다 따로 두는 동명 타입 등).
     let isOwnerDeclaredRepeatedly: Bool
     let signature: HTTPCallableSignature
@@ -60,6 +63,7 @@ struct HTTPViableSignature {
     func isPreferred(over other: Self) -> Bool {
         guard usesEveryParameter, !other.usesEveryParameter,
               candidate.declaredOwner == other.candidate.declaredOwner,
+              candidate.specialization == other.candidate.specialization,
               !candidate.isOwnerDeclaredRepeatedly, signature.traits.isUsable(whereverUsable: other.signature.traits),
               // 최상위 함수는 파일이 다르면 다른 모듈의 것일 수 있다.
               !candidate.owner.isEmpty || signature.traits.path == other.signature.traits.path,
@@ -206,17 +210,17 @@ extension HTTPDeclarationSurface {
     /// 파일이 같은 표기로 선언한 다른 타입까지 세어, 한 번 선언한 타입을 여러 번 선언했다고 본다.
     private func candidates(_ signatures: [HTTPCallableSignature], in chain: String) -> [HTTPCallableCandidate] {
         let lookup = HTTPSupertypeLookup()
-        var owners: [String: (type: HTTPDeclaredType, isRepeated: Bool)] = [:]
+        var owners: [String: (type: HTTPDeclaredType, specialization: [String], isRepeated: Bool)] = [:]
         return signatures.map { signature in
             let path = signature.traits.path
             let owner = owners[path] ?? {
                 let type = enclosingType(writtenAs: chain, at: path, in: lookup)
-                return (type, isDeclaredRepeatedly(type))
+                return (type, specialization(writtenAs: chain, at: path, in: lookup), isDeclaredRepeatedly(type))
             }()
             owners[path] = owner
             return HTTPCallableCandidate(
-                owner: chain, declaredOwner: owner.type, isOwnerDeclaredRepeatedly: owner.isRepeated,
-                signature: signature,
+                owner: chain, declaredOwner: owner.type, specialization: owner.specialization,
+                isOwnerDeclaredRepeatedly: owner.isRepeated, signature: signature,
                 mayTakeClosure: signature.closureFits.map { mayTakeClosure($0, shadowedBy: signature.shadowedTypeNames) }
             )
         }

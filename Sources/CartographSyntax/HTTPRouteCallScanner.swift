@@ -319,13 +319,17 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
             let declaring = owner.chain.isEmpty ? [HTTPTypeRecords(chain: "") { _ in true }] : records(
                 of: supertypes(of: owner, in: lookup).memberChains + unresolvedExtensions(of: owner.chain, in: lookup)
             )
-            let functions = declaring.filter { accepts(functionCandidates(named: name, in: $0), declaredIn: $0.chain) }
+            let functions = declaring.flatMap { record in
+                functionCandidates(named: name, in: record).filter { accepts([$0], declaredIn: record.chain) }
+            }
             guard !functions.isEmpty else { return false }
             // 프로토콜이 준 함수뿐이면 그 타입에 중첩한 같은 이름의 타입이 먼저다. `Provider.APIClient()` 는
             // `struct APIClient` 를 만들고, `extension Service { static func APIClient() }` 를 부르지 않는다. 타입이나
             // 상위 클래스가 직접 선언한 함수와 겹치면 어느 쪽인지 가리지 않는다. 그 타입을 이 호출로 만들 수 있는지
             // 모를 때도 가리지 않는다.
-            guard !owner.chain.isEmpty, functions.allSatisfy({ protocolChains.contains($0.chain) }),
+            // 프로토콜인지는 함수마다 그것을 적은 익스텐션이 확장하는 타입으로 가린다. `typealias Serving = Service`
+            // 의 `extension Serving` 이 준 함수도 프로토콜이 준 것이다.
+            guard !owner.chain.isEmpty, functions.allSatisfy({ isProtocol($0.declaredOwner) }),
                   case let .declared(type) = nestedType(named: name, in: owner, from: viewer, path: path, in: lookup),
                   isConcreteType(type.chain) else { return true }
             let constructs = constructs(
@@ -540,8 +544,10 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         let others = all.viable(labels, trailingClosures: 0).filter {
             !owners.contains($0.candidate.owner) && isCallable($0) != false
         }
+        // 프로토콜인지는 후보마다 그것을 적은 익스텐션이 확장하는 타입으로 가린다. 별칭으로 적은
+        // `extension Serving` 도 프로토콜 익스텐션이다.
         guard !all.mayBeUnresolved(labels, trailingClosures: 0),
-              others.allSatisfy({ protocolChains.contains($0.candidate.owner) }) else { return [] }
+              others.allSatisfy({ isProtocol($0.candidate.declaredOwner) }) else { return [] }
         let candidates = own.map { viable -> [String]? in
             guard actualIndex < viable.mapping.count else { return nil }
             let parameterIndex = viable.mapping[actualIndex]
@@ -975,7 +981,8 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
         surface.typeAliasNames.insert(name)
         surface.addAliasSite(HTTPTypeAliasSite(
             chain: (chain + [name]).joined(separator: "."), access: .readable(node.modifiers, of: node),
-            path: recorder.path, target: Self.namedType(node.initializer.value), isConditional: conditionalDepth > 0
+            path: recorder.path, target: Self.namedType(node.initializer.value),
+            specialization: Self.specialization(node.initializer.value), isConditional: conditionalDepth > 0
         ))
         guard let target = HTTPRouterSurfaceRecorder.typeComponents(node.initializer.value) else { return .skipChildren }
         let location = recorderLocation(of: node)
@@ -994,6 +1001,20 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
         }
         guard let member = type.as(MemberTypeSyntax.self), let base = namedType(member.baseType) else { return nil }
         return base + [SyntaxIdentifiers.unescaped(member.name.text)]
+    }
+
+    /// 이름을 점으로 이은 타입 표기가 제네릭 인자를 적었으면 그 표기 전체. 적지 않았으면 빈 문자열이다.
+    private static func specialization(_ type: TypeSyntax) -> String {
+        var current: TypeSyntax? = type
+        while let syntax = current {
+            if let identifier = syntax.as(IdentifierTypeSyntax.self) {
+                return identifier.genericArgumentClause == nil ? "" : HTTPCallableTraits.text(type)
+            }
+            guard let member = syntax.as(MemberTypeSyntax.self) else { return "" }
+            if member.genericArgumentClause != nil { return HTTPCallableTraits.text(type) }
+            current = member.baseType
+        }
+        return ""
     }
 
     private func recorderLocation(of node: some SyntaxProtocol) -> CartographCore.SourceLocation {

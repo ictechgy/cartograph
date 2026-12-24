@@ -1885,4 +1885,36 @@ struct HTTPReceiverScopeTests {
         #expect(Self.channels(files: [declarations, calls]) == ["/event"])
         #expect(Self.channels(files: [calls, declarations]) == ["/event"])
     }
+
+    @Test(
+        "별칭으로 적은 프로토콜 익스텐션의 팩터리도 타입에 중첩한 타입보다 뒤다",
+        arguments: ["Serving", "Service"], [true, false]
+    )
+    func factoryInAProtocolExtensionWrittenThroughAnAlias(extended: String, hasNestedType: Bool) {
+        // `extension Serving` 은 `Service` 의 익스텐션이다. `Provider.APIClient(host:)` 는 중첩한 타입이 있으면 그것을
+        // 만들고, 없으면 `LocalBus` 를 돌려주는 팩터리다. 사슬의 이름(`Serving`)이 프로토콜인지만 물으면 중첩한 타입이
+        // 있어도 어느 쪽인지 가리지 못해 래퍼 호출을 놓친다.
+        let nested = "class APIClient: Base {\n        func send(_ path: String) {}\n    }"
+        let declarations = """
+            struct LocalBus { func send(_ topic: String) {} }
+            protocol Service {}
+            typealias Serving = Service
+            extension \(extended) { static func APIClient(host: String) -> LocalBus { LocalBus() } }
+
+            """
+        let calls = """
+            private class Base { init(host: String) {} }
+            private struct Provider: Service {
+                \(hasNestedType ? nested : "")
+            }
+            func load() {
+                let client = Provider.APIClient(host: "foo")
+                client.send("/event")
+            }
+
+            """
+        for files in [[declarations + calls], [declarations, calls], [calls, declarations]] {
+            #expect(Self.channels(files: files) == (hasNestedType ? ["/event"] : []))
+        }
+    }
 }
