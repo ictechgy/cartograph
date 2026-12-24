@@ -123,6 +123,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stores. A protocol extension written through an alias (`typealias Serving = Service`,
   `extension Serving`) is a protocol extension wherever that decides the order: a nested type still
   comes before a factory it gives, and the type's own initializer before an initializer it gives.
+  Generic arguments are compared where they are written: two extensions count as holding under the
+  same condition only when they go through the same alias declaration, or write the same constraint
+  (`extension Endpoint<Marker>`, `where T == Marker`) in the same file. With `private struct Marker {}`
+  in two files, an initializer in one file's extension no longer displaces the overload the other
+  file's `Endpoint<Marker>("…")` calls.
+  A nested type declared only inside `#if` does not come before a factory a protocol gives: the build
+  may not have it, so `Provider.APIClient(host:)` is not read as constructing it.
   A `private` or `fileprivate` protocol or `typealias` in another file no longer stands in for this
   file's type of the same name: `class APIClient: Base` beside `private class Base` inherits that
   class's initializers although another file declares `private protocol Base {}` or `private typealias
@@ -218,7 +225,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   an initializer of such an extension that the call, or a `self.init` or `super.init` on the way, may
   have reached. So does a call that fits no initializer in the sources when a supertype cannot be read
   (`final class Endpoint: Backend {}` with `typealias Backend = Base` inherits `init(_:)` from an
-  extension of `Base`). `partition(by:)`, `popFirst()`,
+  extension of `Base`); an initializer the call cannot reach (`private convenience init(_ input: Int)`
+  called from outside) or a memberwise struct of the same name in another file does not count as
+  fitting. A `self.init` or `super.init` that finds no initializer to go to while a supertype cannot
+  be read (`super.init(label:)` in that `Endpoint`, or in a subclass of a class outside the sources)
+  does the same instead of guessing from the label; a struct's `self.init` to its memberwise
+  initializer still goes by the label. `partition(by:)`, `popFirst()`,
   `replace(_:with:)`, `trimPrefix(_:)` and the `withUnsafeMutableBufferPointer` family count as in-place
   changes of a suffix array like `reverse()` did.
 - Every `git` child runs through one runner with `/dev/null` as standard input. `--since` and the
@@ -254,9 +266,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   leaves `Endpoint(.users)` to an inherited initializer or to one a protocol extension adds
   (`extension Service { init(_ value: Live) }`), so the path stays `dynamic`. An initializer of another file's
   `private` or `fileprivate` type of the same name is not one the call can reach, whatever access the
-  initializer itself has. Where the call can reach it, the type's own initializer comes before a protocol
-  extension's, unless every such initializer is inside `#if`, carries an attribute such as `@available` or is
-  `async`: the call may not be able to use those, so the path stays `dynamic`.
+  initializer itself has, and neither is one of a same-named type nested elsewhere (`Other.Endpoint`): the
+  name the call writes is resolved where the call is, only that type's initializers decide, and the path stays
+  `dynamic` when the name cannot be resolved to one type. Where the call can reach it, the type's own
+  initializer comes before a protocol extension's, unless every such initializer is inside `#if`, carries an
+  attribute such as `@available`, is `async` or has a generic constraint (`where T == Int`,
+  `extension Endpoint<Int>`): the call may not be able to use those, so the path stays `dynamic`. The same
+  holds when no protocol extension's initializer is seen but a supertype cannot be read
+  (`struct Endpoint: Serving` with `typealias Serving = Service`).
 - `routes` resolves a `pathSuffix` argument the call omits instead of always emitting `dynamic`: an overload
   without that parameter and a `nil` or `[]` default add nothing, and a non-empty literal default is appended.
   It stays `dynamic` when the signature is unknown, matching overloads disagree, or the default is `""` or not

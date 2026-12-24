@@ -1607,14 +1607,16 @@ An explicit `nil` stays `dynamic`. A path the declaration cannot vouch for is no
   initializer stores such a result in (`self.init(log: String(describing: kind))`), also when only one
   branch of `??` or a ternary is such a result, or when the value is the receiver as well
   (`kind.label(for: kind)`). A value handed to another initializer (`self.init(value: raw)`, `super.init(…)`) is
-  followed into that initializer's body; where that body does not show the property either, the label
-  it was passed under and the parameter's name are used as well. An argument the call leaves to its
+  followed into that initializer's body; where that body does not show the property either, or the
+  target is a struct's memberwise initializer, the label it was passed under and the parameter's name
+  are used as well. An argument the call leaves to its
   default is traced like one it passes. An overload Swift is known not to pick is not consulted. When initializers call each
   other in a circle or more than eight deep, or an initializer the call or a `self.init`/`super.init` on
   the way may have reached sits in an extension whose type cannot be resolved (written through a
   `typealias` that cannot be followed, such as one inside `#if` or an alias of an alias), or the call
-  fits no initializer in the sources while a supertype cannot be read (`final class Endpoint: Backend {}`
-  with `typealias Backend = Base`), a change to any property makes the fact `dynamic`.
+  or such a delegation fits no initializer it can reach in the sources while a supertype cannot be read
+  (`final class Endpoint: Backend {}` with `typealias Backend = Base`, or a superclass outside the
+  sources), a change to any property makes the fact `dynamic`.
 - A ternary path argument yields one fact per branch, up to eight; a branch that cannot be read is
   emitted as `dynamic` next to the others. If no branch can be read, the whole expression is one
   `dynamic` fact. A branch that passes a parameter of the enclosing function through is not emitted but
@@ -1646,9 +1648,11 @@ Constructor wrappers select a declaration whose configured path argument actuall
 An implicit path enum case is resolved only when a complete, unambiguous initializer signature
 proves its String-backed enum type, including safe project type aliases. Missing or competing
 initializer surfaces, inherited/memberwise possibilities, initializers the call cannot reach
-(`private` ones called from outside the type, those of another file's `private` type), a type's own
-initializers that are all conditional, marked with an attribute such as `@available`, or `async` beside
-one a protocol extension adds, and generic/local shadows stay dynamic.
+(`private` ones called from outside the type, those of another file's `private` type), a called name
+that does not resolve to one type where the call is (only that type's initializers count, not those of
+a same-named `Other.Endpoint`), a type's own initializers that are all conditional, marked with an
+attribute such as `@available`, `async` or generically constrained beside one a protocol extension adds
+or a supertype that cannot be read, and generic/local shadows stay dynamic.
 
 
 Common libraries need no declaration. Each rule follows the library's source and was checked against
