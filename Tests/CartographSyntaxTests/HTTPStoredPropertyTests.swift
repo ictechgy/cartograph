@@ -989,6 +989,63 @@ struct HTTPStoredPropertyTests {
         }
     }
 
+    @Test(
+        "같은 타입을 확장한 다른 파일의 익스텐션이 적은 이니셜라이저와 위임 대상도 그 타입의 것이다",
+        arguments: ["private", "fileprivate"], ["Network.Provider.Env", "Actual.Provider.Env"]
+    )
+    func initializerInAnotherFilesExtensionOfTheSameType(access: String, extended: String) {
+        // 두 파일의 `Network` 는 다른 타입이지만 둘 다 `Actual.Provider` 를 물려받는다. 뒤 파일의 익스텐션은 앞 파일이
+        // 선언한 `Env` 를 확장한다. 그 이니셜라이저를 빼면 경로를 담은 `route` 를 바꿔도 이전 URL 을 확정한다.
+        let variants = [
+            // 호출이 부르는 이니셜라이저가 다른 파일의 익스텐션에 있다.
+            (own: "", added: "convenience init(_ input: String) {\n        self.init()\n        route = input\n    }"),
+            // 주 선언의 이니셜라이저가 다른 파일의 익스텐션에 있는 것에 위임한다.
+            (
+                own: "convenience init(_ input: String) { self.init(label: input) }",
+                added: "convenience init(label: String) {\n        self.init()\n        route = label\n    }"
+            ),
+        ]
+        for variant in variants {
+            let declarations = """
+                class Actual { class Provider {} }
+                \(access) class Network: Actual {}
+                extension Network.Provider {
+                    class Env {
+                        var route = ""
+                        var retries = 0
+                        \(variant.own)
+                    }
+                }
+
+                """
+            let uses = { (statement: String) in
+                """
+                \(access) class Network: Actual {}
+                extension \(extended) {
+                    \(variant.added)
+                }
+                final class Endpoint: Actual.Provider.Env {}
+                func load() {
+                    let e = Endpoint("https://api.example.com/items")
+                    \(statement)
+                }
+
+                """
+            }
+            for files in [{ [declarations, $0] }, { [$0, declarations] }] as [(String) -> [String]] {
+                let changed = Self.scan(files: files(uses("e.route = \"https://accounts.example.org/users\"")))
+                #expect(changed.flatMap(Self.routes) == ["GET ?"], "\(variant.own)")
+                #expect(changed.flatMap(\.calls).first?.fact.authority == nil, "\(variant.own)")
+                #expect(changed.flatMap(Self.mutatedNames) == [["route"]], "\(variant.own)")
+                for statement in ["print(e.route)", "e.retries = 3"] {
+                    let kept = Self.scan(files: files(uses(statement)))
+                    #expect(kept.flatMap(Self.routes) == ["GET /items"], "\(variant.own) \(statement)")
+                    #expect(kept.flatMap(\.calls).first?.fact.authority == "api.example.com", "\(statement)")
+                }
+            }
+        }
+    }
+
     @Test("위임하는 이니셜라이저가 어느 타입의 것인지 풀지 못하면 경로를 담은 속성을 정하지 않는다")
     func delegationFromAnUnresolvedOwnerIsIncomplete() {
         // 별칭은 따라가지 않는다. `Alias.Endpoint` 가 `Outer.Endpoint` 인지 모르면 `self.init(input)` 이 어디로

@@ -46,6 +46,8 @@ struct HTTPTypeSpelling: Hashable, Sendable {
     fileprivate var files: Set<String>?
     /// 그 사슬이 다른 타입을 가리키는 파일들.
     fileprivate var foreign: Set<String> = []
+    /// 그 사슬로 적은 익스텐션이 이 타입을 확장한다고 푼 파일들. `viewer` 가 보는 선언과 무관하게 이 타입의 것이다.
+    fileprivate var extending: Set<String> = []
     /// 이 타입의 선언이 있는 파일. 주 선언을 파일마다 따로 한 사슬(`private class Network`)일 때만 있다. 그 파일이
     /// 보는 선언에 적은 것만 이 타입의 것이다.
     fileprivate var viewer: String?
@@ -54,7 +56,7 @@ struct HTTPTypeSpelling: Hashable, Sendable {
     init(_ chain: String) { self.chain = chain }
 
     /// 파일을 가리지 않고 사슬 전체를 가리키는지.
-    fileprivate var isWhole: Bool { files == nil && foreign.isEmpty && viewer == nil }
+    fileprivate var isWhole: Bool { files == nil && foreign.isEmpty && extending.isEmpty && viewer == nil }
 }
 
 extension HTTPTypeSpelling: Comparable {
@@ -62,7 +64,7 @@ extension HTTPTypeSpelling: Comparable {
 
     /// 같은 표면이면 언제나 같은 순서가 되도록 견주는 값.
     private var order: [String] {
-        [chain, viewer ?? "", (files ?? []).sorted().joined(separator: "\0"), foreign.sorted().joined(separator: "\0")]
+        [chain, viewer ?? ""] + [files ?? [], foreign, extending].map { $0.sorted().joined(separator: "\0") }
     }
 }
 
@@ -282,9 +284,20 @@ extension HTTPDeclarationSurface {
     // MARK: 사슬과 파일
 
     /// 그 사슬에 `path` 파일에서 기록한 것이 그 타입의 것인지.
+    ///
+    /// 그 파일의 익스텐션이 이 타입을 확장한다고 풀었으면 그렇다. 풀지 않은 파일은 그 파일에서 보이는 선언으로
+    /// 가린다. `A.swift` 와 `main.swift` 가 저마다 `private class Network: Actual {}` 를 선언했으면 두 `Network` 는
+    /// 다른 타입이지만, `main.swift` 의 `extension Network.Provider.Env` 는 `A.swift` 가 선언한
+    /// `Actual.Provider.Env` 를 확장한다. 첫 이름이 파일마다 다르다고 그 익스텐션을 빼면 안 된다.
     func holds(_ spelling: HTTPTypeSpelling, recordedAt path: String) -> Bool {
         guard !spelling.foreign.contains(path), spelling.files?.contains(path) != false else { return false }
-        return isSameDeclaration(of: spelling.chain, recordedAt: path, seenFrom: spelling.viewer)
+        return spelling.extending.contains(path)
+            || isSameDeclaration(of: spelling.chain, recordedAt: path, seenFrom: spelling.viewer)
+    }
+
+    /// `path` 파일에 있는 그 사슬의 주 선언이 그 타입의 것인지. 가를 수 없으면 그렇다고 본다.
+    func declares(_ type: HTTPDeclaredType, at path: String) -> Bool {
+        isSameDeclaration(of: type.chain, recordedAt: path, seenFrom: type.path)
     }
 
     /// 사슬마다 한 번씩, 거기 기록된 것 가운데 그 타입들의 것을 가르는 조건. 순서는 처음 나온 대로다.
@@ -395,7 +408,8 @@ extension HTTPDeclarationSurface {
     /// 멤버와 상속 절은 적힌 사슬에 기록된다. `class Network: Actual {}` 의 `extension Network.Provider` 가 적은 것을
     /// `Actual.Provider` 에서 찾으려면 두 사슬을 모두 봐야 한다. 익스텐션이 무엇을 확장하는지는 그 익스텐션이 있는
     /// 파일이 정하므로 사슬마다 그 타입을 확장한 파일만 든다. 다른 파일에서 같은 표기로 다른 타입을 확장한 것은
-    /// 그 타입의 것이 아니다. 묻는 자리와는 무관하다. 주 선언의 사슬에서는 그 선언이 있는 파일이 보는 것만 든다.
+    /// 그 타입의 것이 아니다. 묻는 자리와는 무관하다. 주 선언의 사슬에서는 그 타입을 확장한다고 푼 익스텐션의 파일과
+    /// 그 선언이 있는 파일이 보는 것만 든다.
     ///
     /// - Parameter type: 주 선언. 파일을 모르고 익스텐션에만 적힌 사슬이면 그것이 확장하는 타입이 하나일 때 그
     ///   타입이다.
@@ -417,8 +431,15 @@ extension HTTPDeclarationSurface {
                 }
                 return isSame(found, as: type)
             }
-            // 주 선언의 사슬도 다른 파일에서는 다른 타입의 익스텐션일 수 있다.
-            own.foreign = extensionPaths[chain, default: []].filter { extends(chain, at: $0) == false }
+            // 주 선언의 사슬도 다른 파일에서는 다른 타입의 익스텐션일 수 있다. 파일마다 따로 선언한 사슬이면 이 타입을
+            // 확장한 파일도 따로 든다. 그 파일이 보는 첫 이름의 선언이 달라도 같은 타입의 익스텐션이다.
+            for path in extensionPaths[chain, default: []] {
+                switch extends(chain, at: path) {
+                case false?: own.foreign.insert(path)
+                case true? where type.path != nil: own.extending.insert(path)
+                default: break
+                }
+            }
             var result = [own]
             for other in typeChainsByLastName[name, default: []].sorted() where other != chain {
                 let files = extensionPaths[other, default: []].filter { extends(other, at: $0) == true }
@@ -662,13 +683,12 @@ extension HTTPDeclarationSurface {
         // 적힌 사슬에서는 그 이름을 선언한 파일만 푼다. 그 사슬의 익스텐션을 모두 풀지 않는다.
         let written = primary(in: [(scope.chain, { declarationPath in
             guard !scope.chain.isEmpty else { return true }
-            guard isSameDeclaration(of: scope.chain, recordedAt: declarationPath, seenFrom: scope.path) else {
-                return false
-            }
             switch declaredType(writtenAs: scope.chain, at: declarationPath, in: lookup) {
             case let .declared(found): return isSame(found, as: scope)
-            // 풀지 못한 사슬도 같은 파일에서는 같은 타입이다.
-            case .unknown: return declarationPath == path ? true : nil
+            case .unknown:
+                guard declares(scope, at: declarationPath) else { return false }
+                // 풀지 못한 사슬도 같은 파일에서는 같은 타입이다.
+                return declarationPath == path ? true : nil
             case .undeclared: return true
             }
         })])

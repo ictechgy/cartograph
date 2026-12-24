@@ -1691,4 +1691,78 @@ struct HTTPReceiverScopeTests {
         #expect(Self.channels(files: [bus, api]) == ["/api"])
         #expect(Self.channels(files: [api, bus]) == ["/api"])
     }
+
+    @Test(
+        "같은 타입을 확장한 다른 파일의 익스텐션이 적은 멤버도 그 타입의 것이다",
+        arguments: ["private", "fileprivate"], ["Network.Provider.Env", "Actual.Provider.Env"]
+    )
+    func membersOfAnotherFilesExtensionOfTheSameType(access: String, extended: String) {
+        // 두 파일의 `Network` 는 다른 타입이지만 둘 다 `Actual.Provider` 를 물려받는다. 뒤 파일의
+        // `extension Network.Provider.Env` 는 앞 파일이 선언한 `Env` 를 확장한다. 첫 이름이 파일마다 다르다고 그
+        // 익스텐션이 적은 것을 빼면 로컬 버스의 팩터리 호출이 래퍼 생성자가 된다.
+        let declarations = """
+            struct APIClient { func send(_ path: String) {} }
+            struct LocalBus { func send(_ topic: String) {} }
+            class Actual { class Provider {} }
+            \(access) class Network: Actual {}
+            extension Network.Provider { struct Env {} }
+            protocol Service {}
+
+            """
+        let load = """
+            func load() {
+                let made = Actual.Provider.Env.APIClient()
+                made.send("/factory")
+                let constructed = APIClient()
+                constructed.send("/constructed")
+            }
+
+            """
+        // 직접 적은 팩터리와 속성. 직접 적은 속성은 프로토콜이 준 같은 이름보다 먼저다.
+        let direct = """
+            \(access) class Network: Actual {}
+            extension Service {
+                var client: APIClient { APIClient() }
+                var api: LocalBus { LocalBus() }
+            }
+            extension Actual.Provider.Env: Service {}
+            extension \(extended) {
+                static func APIClient() -> LocalBus { LocalBus() }
+                var client: LocalBus { LocalBus() }
+                var api: APIClient { .init() }
+                func relay() {
+                    client.send("/bus")
+                    api.send("/api")
+                }
+            }
+
+            """
+        #expect(Self.channels(files: [declarations, direct + load]) == ["/api", "/constructed"])
+        #expect(Self.channels(files: [direct + load, declarations]) == ["/api", "/constructed"])
+        // 그 익스텐션에서 채택한 프로토콜이 준 팩터리.
+        let adopted = """
+            \(access) class Network: Actual {}
+            extension Service { static func APIClient() -> LocalBus { LocalBus() } }
+            extension \(extended): Service {}
+
+            """
+        #expect(Self.channels(files: [declarations, adopted + load]) == ["/constructed"])
+        #expect(Self.channels(files: [adopted + load, declarations]) == ["/constructed"])
+        // 그 익스텐션에 중첩한 타입의 팩터리.
+        let nested = """
+            \(access) class Network: Actual {}
+            extension \(extended) {
+                struct Inner { static func APIClient() -> LocalBus { LocalBus() } }
+            }
+            func relay() {
+                let made = Actual.Provider.Env.Inner.APIClient()
+                made.send("/factory")
+                let constructed = APIClient()
+                constructed.send("/constructed")
+            }
+
+            """
+        #expect(Self.channels(files: [declarations, nested]) == ["/constructed"])
+        #expect(Self.channels(files: [nested, declarations]) == ["/constructed"])
+    }
 }
