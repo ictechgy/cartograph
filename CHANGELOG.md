@@ -297,6 +297,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   declaration in another branch of the `#if` that holds the extension. When every primary declaration is in
   another branch (`#if DEBUG struct Box<Paths> {} #else typealias Box = Base … #endif`), the extension's own
   branch decides the type through its alias or inherited nested type; otherwise the name stays unresolved.
+  There a nested type declared directly (also through an alias of the enclosing type) comes before an inherited
+  one, an alias under a further `#if` keeps the alias-free type in play, and inheritance clauses of other
+  branches are left out.
   A `.init(path: .users)` without a type is read from the type its context writes,
   the result type of the function that returns it or the annotation of the binding it initializes, and no
   longer as the enclosing type's own initializer; as an argument or inside a closure it stays `dynamic`, and so
