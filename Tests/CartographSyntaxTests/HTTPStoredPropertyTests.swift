@@ -2401,6 +2401,52 @@ struct HTTPStoredPropertyTests {
         }
     }
 
+    @Test(
+        "다른 가지의 주 선언만 있는 중첩 타입의 익스텐션은 그 가지에서 직접 선언한 것과 언제나 있지는 않은 별칭도 본다",
+        arguments: [
+            (
+                shared: "class Base { struct Inner {} }\n",
+                conditional: "#if DEBUG\nclass Box { struct Inner {} }\n#else\nclass Box<Other: Namespace>: Base {}\n"
+                    + "typealias Alias<U: Namespace> = Box<U>\nextension Alias { struct Inner {} }\nEXTENSION#endif\n",
+                host: nil
+            ),
+            (
+                shared: "class Base { struct Inner {} }\n",
+                conditional: "#if DEBUG\nclass Box { struct Inner {} }\n#else\nclass Box<Other: Namespace>: Base {}\n"
+                    + "EXTENSION#endif\n",
+                host: "api.example.com"
+            ),
+            (
+                shared: "class Parent { struct Inner<Other: Namespace> {} }\nstruct Standin<T: Namespace> {}\n",
+                conditional: "#if DEBUG\nclass Box { struct Inner {} }\n#else\nclass Box<Other: Namespace>: Parent {}\n"
+                    + "#if MOCK\nextension Box { typealias Inner = Standin }\n#endif\nEXTENSION#endif\n",
+                host: nil
+            ),
+            (
+                shared: "class Parent { struct Inner<Other: Namespace> {} }\nstruct Standin<T: Namespace> {}\n",
+                conditional: "#if DEBUG\nclass Box { struct Inner {} }\n#else\nclass Box<Other: Namespace>: Parent {}\n"
+                    + "extension Box { typealias Inner = Standin }\nEXTENSION#endif\n",
+                host: "api.example.com"
+            ),
+        ] as [(shared: String, conditional: String, host: String?)]
+    )
+    func extensionOfANestedTypeDeclaredOnlyInAnotherBranch(
+        variant: (shared: String, conditional: String, host: String?)
+    ) {
+        // `extension Alias { struct Inner {} }` 는 `Box<Other>` 에 `Inner` 를 직접 중첩해 `Base.Inner` 보다 먼저다.
+        // `#if MOCK` 안의 `typealias Inner = Standin` 은 언제나 있지 않아 물려받은 `Parent.Inner<Other>` 도 남는다.
+        // 어느 쪽이든 `Other.Endpoint` 를 모듈의 타입으로 읽으면 `init(path: Old)` 의 URL 을 확정한다.
+        let shared = Self.associatedNamesake + variant.shared
+        let conditional = variant.conditional.replacingOccurrences(
+            of: "EXTENSION",
+            with: "extension Box.Inner {\n    static func build() -> String {\n"
+                + "        Other.Endpoint(path: .users).route\n    }\n}\n"
+        )
+        for files in [[shared + conditional], [shared, conditional], [conditional, shared]] {
+            #expect(Self.authorities(Self.scan(files: files, pathArg: .init(label: "path"))) == [variant.host])
+        }
+    }
+
     @Test("다른 파일의 `#if` 가지에 든 주 선언의 제네릭 매개변수는 빌드 조건을 견주지 않고 본다")
     func genericParameterOfAConditionalPrimaryDeclarationInAnotherFile() {
         // 다른 파일의 `#if DEBUG` 와 이 파일의 `#if !DEBUG` 가 함께 컴파일되는지는 조건을 풀어야 안다. 풀지 않으므로

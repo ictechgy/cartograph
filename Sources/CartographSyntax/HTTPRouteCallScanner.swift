@@ -463,6 +463,15 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         primaryDeclarations(of: type).filter { site.isCompiled(with: $0.branches, at: $0.path) }
     }
 
+    /// 그 사슬의 주 선언 가운데 `site` 의 익스텐션과 함께 컴파일될 수 있는 것마다, 그 선언이 있는 파일과 익스텐션이
+    /// 컴파일되는 빌드에 언제나 있는 선언인지.
+    func compiledPrimaries(
+        of chain: String, with site: HTTPExtensionSite
+    ) -> [(path: String, isGuaranteed: Bool)] {
+        primaryDeclarations[chain, default: []].filter { site.isCompiled(with: $0.branches, at: $0.path) }
+            .map { ($0.path, site.guarantees($0.branches, at: $0.path)) }
+    }
+
     /// 그 타입의 주 선언이 있지만 모두 `site` 의 익스텐션과 함께 컴파일되지 않는 가지의 것인지.
     ///
     /// `#if DEBUG struct Box<Paths> {} #else typealias Box = Base … extension Box { … } #endif` 의 익스텐션에서

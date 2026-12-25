@@ -8,6 +8,8 @@ struct HTTPWrittenSupertype: Hashable, Sendable {
     let scope: String
     /// 상속 절이 있는 파일. 모르면 빈 문자열이다. 그 파일에서 볼 수 없는 타입은 이 이름이 가리키는 것이 아니다.
     let path: String
+    /// 상속 절을 감싼 `#if` 마다 그 절이 든 가지(`HTTPSyntax.conditionalBranches`).
+    let branches: [Int: Int]
 }
 
 /// 별칭 선언 하나와 그것을 볼 수 있는 범위.
@@ -48,6 +50,14 @@ struct HTTPExtensionSite {
         path != self.path || branches.allSatisfy { conditional, branch in
             self.branches[conditional].map { $0 == branch } ?? true
         }
+    }
+
+    /// 이 익스텐션이 컴파일되는 빌드에는 `path` 파일에서 그 가지들에 든 선언도 언제나 있는지.
+    ///
+    /// 선언을 감싼 가지가 모두 익스텐션도 감싼 것이어야 한다. 익스텐션 밖의 `#if MOCK` 안에 든 선언은 함께 컴파일될 수
+    /// 있지만 언제나 있지는 않다. 다른 파일의 선언은 `#if` 밖에 있을 때만 언제나 있다고 본다.
+    func guarantees(_ branches: [Int: Int], at path: String) -> Bool {
+        branches.isEmpty || (path == self.path && branches.allSatisfy { self.branches[$0.key] == $0.value })
     }
 }
 
@@ -230,13 +240,16 @@ extension HTTPDeclarationSurface {
         guard let clause else { return }
         let key = chain.joined(separator: ".")
         let scope = isExtension ? "" : chain.dropLast().joined(separator: ".")
+        let branches = HTTPSyntax.conditionalBranches(around: clause)
         var pending = clause.inheritedTypes.map(\.type)
         while let type = pending.popLast() {
             if let composition = type.as(CompositionTypeSyntax.self) {
                 pending += composition.elements.map(\.type)
             } else if let components = HTTPSyntax.typeComponents(type), !components.isEmpty {
                 supertypeNames[key, default: []].insert(
-                    HTTPWrittenSupertype(name: components.joined(separator: "."), scope: scope, path: path)
+                    HTTPWrittenSupertype(
+                        name: components.joined(separator: "."), scope: scope, path: path, branches: branches
+                    )
                 )
             } else if !type.is(SuppressedTypeSyntax.self) {
                 chainsWithUnreadableSupertypes.insert(key)
@@ -292,27 +305,10 @@ extension HTTPDeclarationSurface {
         while let next = pending.popLast() {
             if chainsWithUnreadableSupertypes.contains(next.chain) { result.isComplete = false }
             for written in supertypeNames[next.chain, default: []] where holds(next, recordedAt: written.path) {
-                guard let name = written.name.split(separator: ".").last.map(String.init) else { continue }
-                let named = Set(
-                    typeChainsByLastName[name, default: []].map { spelling(of: $0, seenFrom: written.path) }
-                )
-                let declared: Set<HTTPTypeSpelling>
-                switch chains(writtenAs: written, in: lookup) {
-                case let .exact(chains): declared = chains
-                case .named:
-                    declared = named
-                    if named.count > 1 { result.hasAmbiguousName = true }
-                case .unproven:
-                    // 경로를 증명하지 못하면 이름이 같은 타입을 모두 남긴다. 끝이 같은 하나로 좁히지 않는다.
-                    declared = named
-                    result.hasAmbiguousName = true
-                    result.isComplete = false
-                }
-                let isKnown = declared.contains { isConcreteType($0.chain) || protocolChains.contains($0.chain) }
-                if mayNameAlias(name, from: written.path) || (!isKnown && !Self.inertSupertypes.contains(name)) {
-                    result.isComplete = false
-                }
-                for inherited in declared where visited.insert(inherited).inserted {
+                guard let declared = self.supertypes(writtenAs: written, in: lookup) else { continue }
+                if declared.hasAmbiguousName { result.hasAmbiguousName = true }
+                if !declared.isComplete { result.isComplete = false }
+                for inherited in declared.chains where visited.insert(inherited).inserted {
                     // 이름으로 고른 사슬이 물은 타입의 사슬이면 물려받은 것이 아니다.
                     let isOwn = own.contains { $0 == inherited || (inherited.isWhole && $0.chain == inherited.chain) }
                     if !isOwn { supertypes.insert(inherited) }
@@ -322,6 +318,34 @@ extension HTTPDeclarationSurface {
         }
         result.chains = supertypes.sorted()
         return result
+    }
+
+    /// 상속 절에 적힌 타입 하나가 가리킬 수 있는 사슬들과, 이름이 같은 것을 가리지 못했는지, 모두 아는 타입인지.
+    /// 이름을 읽지 못하면 nil 이다.
+    private func supertypes(
+        writtenAs written: HTTPWrittenSupertype, in lookup: HTTPSupertypeLookup
+    ) -> (chains: Set<HTTPTypeSpelling>, hasAmbiguousName: Bool, isComplete: Bool)? {
+        guard let name = written.name.split(separator: ".").last.map(String.init) else { return nil }
+        let named = Set(typeChainsByLastName[name, default: []].map { spelling(of: $0, seenFrom: written.path) })
+        let declared: Set<HTTPTypeSpelling>
+        var hasAmbiguousName = false
+        var isComplete = true
+        switch chains(writtenAs: written, in: lookup) {
+        case let .exact(chains): declared = chains
+        case .named:
+            declared = named
+            hasAmbiguousName = named.count > 1
+        case .unproven:
+            // 경로를 증명하지 못하면 이름이 같은 타입을 모두 남긴다. 끝이 같은 하나로 좁히지 않는다.
+            declared = named
+            hasAmbiguousName = true
+            isComplete = false
+        }
+        let isKnown = declared.contains { isConcreteType($0.chain) || protocolChains.contains($0.chain) }
+        if mayNameAlias(name, from: written.path) || (!isKnown && !Self.inertSupertypes.contains(name)) {
+            isComplete = false
+        }
+        return (declared, hasAmbiguousName, isComplete)
     }
 
     // MARK: 사슬과 파일
@@ -656,13 +680,17 @@ extension HTTPDeclarationSurface {
     /// 주 선언이 모두 `site` 의 익스텐션과 다른 가지에 있는 타입의 이름이 그 익스텐션에서 가리킬 수 있는 타입들.
     /// 증명하지 못하면 nil 이다.
     ///
-    /// 그 가지에서 보이는 별칭이 하나면 그 대상이다(`#else typealias Box = Base`). 별칭이 없으면 감싸는 타입의 상위
-    /// 타입이 중첩한 같은 이름의 타입들이다(`#else class Box: Base {}` 의 `Box.Inner` 는 `Base.Inner`). 감싸는
-    /// 타입도 다른 가지의 것이면 먼저 같은 방법으로 찾는다. 상위 타입을 다 알지 못하거나 거기서 찾지 못하면 그 이름은
-    /// 소스 밖의 타입일 수 있다.
+    /// 그 가지에서 보이는 별칭이 하나면 그 대상이다(`#else typealias Box = Base`). 익스텐션이 컴파일되는 빌드에
+    /// 언제나 있는 별칭이 아니면(`#if MOCK extension Box { typealias Inner = Standin } #endif`) 별칭이 없는 빌드의
+    /// 타입도 함께 든다. 별칭이 없으면 감싸는 타입에 중첩한 같은 이름의 타입이다. 감싸는 타입을 다른 표기로 확장한
+    /// 익스텐션이 직접 선언한 것이 먼저고(`typealias Alias = Box` 의 `extension Alias { struct Inner {} }`), 다음이
+    /// 가까운 상위 타입부터 물려받은 것이다(`#else class Box: Base {}` 의 `Box.Inner` 는 `Base.Inner`). 언제나 있는
+    /// 선언을 찾으면 그보다 먼 상위 타입은 보지 않는다. 감싸는 타입도 다른 가지의 것이면 먼저 같은 방법으로 찾는다.
+    /// 상위 타입을 다 알지 못하거나 거기서 찾지 못하면 그 이름은 소스 밖의 타입일 수 있다.
     private func compiledOwners(
         of type: HTTPDeclaredType, at site: HTTPExtensionSite, in lookup: HTTPSupertypeLookup
     ) -> Set<HTTPDeclaredType>? {
+        var owners: Set<HTTPDeclaredType> = []
         let aliases = aliases(writtenAs: type.chain).filter {
             ($0.access >= .internalAccess || $0.path == site.path) && site.isCompiled(with: $0.branches, at: $0.path)
         }
@@ -670,10 +698,11 @@ extension HTTPDeclarationSurface {
             guard aliases.count == 1, let alias = aliases.first, let target = alias.target else { return nil }
             let scope = alias.chain.split(separator: ".").dropLast().map(String.init)
             switch qualifiedOwner(target, from: scope, path: alias.path, in: lookup) {
-            case let .declared(found): return [found]
-            case .undeclared: return [self.type(target.joined(separator: "."), seenFrom: alias.path)]
+            case let .declared(found): owners.insert(found)
+            case .undeclared: owners.insert(self.type(target.joined(separator: "."), seenFrom: alias.path))
             case .unknown: return nil
             }
+            if site.guarantees(alias.branches, at: alias.path) { return owners }
         }
         guard let separator = type.chain.lastIndex(of: ".") else { return nil }
         let name = String(type.chain[type.chain.index(after: separator)...])
@@ -682,7 +711,6 @@ extension HTTPDeclarationSurface {
         guard !isDeclaredOnlyInOtherBranches(written, than: site) else {
             // 감싸는 이름이 가리키는 타입을 찾았으면 거기서 그 이름을 찾는다.
             guard let outers = compiledOwners(of: written, at: site, in: lookup) else { return nil }
-            var owners: Set<HTTPDeclaredType> = []
             for outer in outers {
                 let nested = nestedType(named: name, in: outer, from: "", path: site.path, in: lookup)
                 guard case let .declared(found) = nested else { return nil }
@@ -690,18 +718,67 @@ extension HTTPDeclarationSurface {
             }
             return owners
         }
-        // 감싸는 타입이 직접 중첩한 것은 다른 가지의 선언뿐이다. 이 가지에서는 물려받은 것이다.
-        let supertypes = supertypes(of: written, in: lookup)
-        guard supertypes.isComplete else { return nil }
-        var owners: Set<HTTPDeclaredType> = []
-        for holder in records(of: supertypes.chains) {
-            let key = holder.chain + "." + name
-            if self.aliases(writtenAs: key).contains(where: { holder.holds($0.path) }) { return nil }
-            for declaration in typeAccess[key, default: []] where holder.holds(declaration.path) {
-                owners.insert(self.type(key, seenFrom: declaration.path))
+        // 감싸는 타입이 적힌 사슬에 직접 중첩한 것은 다른 가지의 선언뿐이다. 다른 표기의 익스텐션이 선언한 것부터 본다.
+        var holders = spellings(of: written, in: lookup)
+        var visited = Set(holders)
+        while !holders.isEmpty {
+            guard let nested = nestedOwners(named: name, in: holders, of: type, at: site, in: lookup) else {
+                return nil
             }
+            owners.formUnion(nested.owners)
+            // 언제나 있는 선언이 가까운 타입에 있으면 그것이 먼 상위 타입의 같은 이름을 가린다.
+            if nested.isGuaranteed { break }
+            var supertypes: Set<HTTPTypeSpelling> = []
+            for holder in holders {
+                if chainsWithUnreadableSupertypes.contains(holder.chain) { return nil }
+                for inherited in supertypeNames[holder.chain, default: []] {
+                    // 익스텐션과 다른 가지에 적은 상속 절은 이 빌드의 상위 타입이 아니다.
+                    guard holds(holder, recordedAt: inherited.path),
+                          site.isCompiled(with: inherited.branches, at: inherited.path),
+                          let declared = self.supertypes(writtenAs: inherited, in: lookup) else { continue }
+                    guard declared.isComplete else { return nil }
+                    supertypes.formUnion(declared.chains)
+                }
+            }
+            holders = supertypes.filter { visited.insert($0).inserted }.sorted()
         }
         return owners.isEmpty ? nil : owners
+    }
+
+    /// 그 사슬들에 직접 중첩한 그 이름의 타입 가운데 `site` 의 익스텐션과 함께 컴파일될 수 있는 것과, 그 가운데
+    /// 익스텐션이 컴파일되는 빌드에 언제나 있는 선언이 있는지. 무엇인지 증명하지 못하면 nil 이다.
+    ///
+    /// 그 이름의 별칭이 있거나, 그 사슬의 타입을 확장하는지 풀지 못한 익스텐션이 그 이름을 선언했으면 증명하지 못한
+    /// 것이다. `#else` 안의 `typealias Alias<U> = Box<U>` 는 따라가지 않으므로 `extension Alias { struct Inner {} }` 가
+    /// `Box` 에 중첩한 `Inner` 를 상위 타입의 `Inner` 로 읽으면 안 된다.
+    ///
+    /// - Parameter type: 찾고 있는 타입. 그 사슬의 별칭은 이미 따라갔다.
+    private func nestedOwners(
+        named name: String, in holders: [HTTPTypeSpelling], of type: HTTPDeclaredType, at site: HTTPExtensionSite,
+        in lookup: HTTPSupertypeLookup
+    ) -> (owners: Set<HTTPDeclaredType>, isGuaranteed: Bool)? {
+        /// 그 사슬에 중첩한 그 이름을 익스텐션과 함께 컴파일될 수 있는 선언이 적었는지.
+        func isDeclared(in chain: String) -> Bool {
+            let key = chain + "." + name
+            return !compiledPrimaries(of: key, with: site).isEmpty || aliases(writtenAs: key).contains {
+                site.isCompiled(with: $0.branches, at: $0.path)
+            }
+        }
+        var owners: Set<HTTPDeclaredType> = []
+        var isGuaranteed = false
+        for holder in records(of: holders) {
+            let key = holder.chain + "." + name
+            let isAliased = key != type.chain && aliases(writtenAs: key).contains {
+                holder.holds($0.path) && site.isCompiled(with: $0.branches, at: $0.path)
+            }
+            let unresolved = unresolvedExtensions(of: holder.chain, in: lookup)
+            if isAliased || unresolved.contains(where: { isDeclared(in: $0.chain) }) { return nil }
+            for declaration in compiledPrimaries(of: key, with: site) where holder.holds(declaration.path) {
+                owners.insert(self.type(key, seenFrom: declaration.path))
+                if declaration.isGuaranteed { isGuaranteed = true }
+            }
+        }
+        return (owners, isGuaranteed)
     }
 
     /// 주 선언이 있고 모두 어느 파일에서나 보이며 같은 이름의 별칭이 없는 사슬인지.
