@@ -2083,6 +2083,25 @@ struct HTTPStoredPropertyTests {
                     + "    _ = Endpoint\n    #endif",
                 hosts: ["api.example.com"]
             ),
+            (
+                parameters: "",
+                body: "#if DEBUG\n    func Endpoint(_ value: Live) -> String { value.rawValue }\n"
+                    + "    _ = Endpoint(.users)\n    #else\n    _ = Endpoint(.users)\n    #endif",
+                hosts: [nil, "api.example.com"]
+            ),
+            (
+                parameters: "",
+                body: "_ = Endpoint(.users)\n    #if DEBUG\n"
+                    + "    func Endpoint(_ value: Live) -> String { value.rawValue }\n"
+                    + "    #else\n    _ = Endpoint(.users)\n    #endif",
+                hosts: [nil, "api.example.com"]
+            ),
+            (
+                parameters: "",
+                body: "#if os(macOS)\n    #if DEBUG\n    func `Endpoint`(_ value: Live) -> String { value.rawValue }\n"
+                    + "    #else\n    _ = Endpoint(.users)\n    #endif\n    _ = Endpoint(.users)\n    #endif",
+                hosts: ["api.example.com", nil]
+            ),
         ] as [(parameters: String, body: String, hosts: [String?])]
     )
     func constructorNameHiddenOnlyWhereTheLocalValueIsVisible(
@@ -2092,7 +2111,8 @@ struct HTTPStoredPropertyTests {
         // 보이지 않는다. 함수 어디든 같은 이름의 값이 있다고 가리면 최상위 `Endpoint` 를 만드는 평범한 호출이 경로를
         // 잃는다. 값이 보이는 자리(블록 안, 안쪽 블록과 클로저)와 지역 함수가 가린 호출은 계속 정하지 않는다.
         // 지역 함수는 `#if` 가지 안에 선언했어도 블록 어디서나 보여, 호출보다 아래에 있어도 그 호출이 부르는 이름이다.
-        // `#if` 안의 값은 선언한 뒤에야 보인다.
+        // `#if` 안의 값은 선언한 뒤에야 보인다. `#if DEBUG` 가지의 지역 함수는 같은 `#if` 의 `#else` 가지와 함께
+        // 컴파일되지 않아 거기서 부른 호출을 가리지 않는다. `#if` 밖의 호출은 그 가지를 고른 빌드가 있어 계속 가린다.
         let use = "func load(\(variant.parameters)) {\n    \(variant.body)\n}\n"
         let types = Self.namesakes(label: "_")
         for files in [[types + use], [types, use], [use, types]] {

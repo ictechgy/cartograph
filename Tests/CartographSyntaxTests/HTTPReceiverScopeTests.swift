@@ -1988,4 +1988,75 @@ struct HTTPReceiverScopeTests {
             #expect(Self.channels(files: files) == ["/event"])
         }
     }
+
+    @Test(
+        "`#if` 가지 안의 지역 함수는 같은 `#if` 의 다른 가지에서 부른 호출을 가리지 않는다",
+        arguments: [
+            (
+                body: "#if DEBUG\n        func send(_ topic: String) {}\n        send(\"/preview\")\n"
+                    + "        #else\n        send(\"/items\")\n        #endif",
+                channels: ["/items"]
+            ),
+            (
+                body: "#if !DEBUG\n        send(\"/items\")\n        #else\n"
+                    + "        func send(_ topic: String) {}\n        send(\"/preview\")\n        #endif",
+                channels: ["/items"]
+            ),
+            (
+                body: "#if DEBUG\n        func send(_ topic: String) {}\n        send(\"/preview\")\n"
+                    + "        #elseif os(macOS)\n        send(\"/items\")\n        #else\n        send(\"/other\")\n"
+                    + "        #endif",
+                channels: ["/items", "/other"]
+            ),
+            (
+                body: "#if os(macOS)\n        #if DEBUG\n        func `send`(_ topic: String) {}\n"
+                    + "        send(\"/preview\")\n        #else\n        send(\"/items\")\n        #endif\n"
+                    + "        #endif",
+                channels: ["/items"]
+            ),
+            (
+                body: "#if os(macOS)\n        send(\"/preview\")\n        func send(_ topic: String) {}\n"
+                    + "        #else\n        send(\"/items\")\n        #endif",
+                channels: ["/items"]
+            ),
+        ] as [(body: String, channels: [String])]
+    )
+    func localFunctionInAnotherConditionalBranch(variant: (body: String, channels: [String])) {
+        // `#if DEBUG` 가지의 지역 `send` 는 `#else` 가지와 함께 컴파일되지 않는다. 블록 처음부터 보인다고 가지를
+        // 가리지 않고 합치면 `#else` 의 `send("/items")` 가 부르는 멤버를 놓친다. 같은 가지 안의 호출은 그 지역 함수를
+        // 부르므로 선언보다 앞에 있어도 세지 않는다.
+        let use = """
+            extension APIClient {
+                func request() {
+                    \(variant.body)
+                }
+            }
+
+            """
+        for files in [[Self.types + use], [Self.types, use], [use, Self.types]] {
+            #expect(Self.channels(files: files) == variant.channels)
+        }
+    }
+
+    @Test("`#if` 가지 안의 지역 함수는 다른 가지에서 같은 이름으로 만든 수신자의 타입을 가리지 않는다")
+    func localFactoryInAnotherConditionalBranch() {
+        // `#if DEBUG` 의 `func APIClient() -> LocalBus` 는 그 가지의 `APIClient()` 만 바꾼다. `#else` 가지의
+        // `APIClient()` 는 타입을 만든다.
+        let use = """
+            func request() {
+                #if DEBUG
+                func APIClient() -> LocalBus { LocalBus() }
+                let client = APIClient()
+                client.send("/preview")
+                #else
+                let client = APIClient()
+                client.send("/items")
+                #endif
+            }
+
+            """
+        for files in [[Self.types + use], [Self.types, use], [use, Self.types]] {
+            #expect(Self.channels(files: files) == ["/items"])
+        }
+    }
 }

@@ -225,6 +225,27 @@ private enum HTTPNameScope {
         var constructor: DeclReferenceExprSyntax?
         /// 타입을 읽은 초기식의 호출. `.init` 을 적었으면 nil 이다.
         var call: HTTPConstructorCall?
+        /// 선언을 감싼 `#if` 마다 그 선언이 든 가지. 블록 처음부터 보이는 지역 함수에만 적는다. 같은 `#if` 의 다른
+        /// 가지에서는 이 선언이 컴파일되지 않는다.
+        var branches: [SyntaxIdentifier: SyntaxIdentifier] = [:]
+
+        /// `branches` 가지들에 든 자리에서 이 선언이 함께 컴파일될 수 있는지. 빌드 조건은 풀지 않는다.
+        func isCompiled(within branches: [SyntaxIdentifier: SyntaxIdentifier]) -> Bool {
+            self.branches.allSatisfy { conditional, branch in branches[conditional].map { $0 == branch } ?? true }
+        }
+    }
+
+    /// 노드를 감싼 `#if` 마다 그 노드가 든 가지.
+    static func branches(around node: Syntax) -> [SyntaxIdentifier: SyntaxIdentifier] {
+        var branches: [SyntaxIdentifier: SyntaxIdentifier] = [:]
+        var current = node.parent
+        while let syntax = current {
+            if syntax.is(IfConfigClauseSyntax.self), let conditional = syntax.parent?.parent {
+                branches[conditional.id] = syntax.id
+            }
+            current = syntax.parent
+        }
+        return branches
     }
 
     /// 지역 변수에 다른 값을 넣는 자리.
@@ -260,20 +281,30 @@ private enum HTTPNameScope {
 
     /// 블록에서 함수로 부를 수 있는 이름까지 본 것. 지역 함수는 블록 어디서나 보인다.
     static func callableDeclarations(of name: String, in list: CodeBlockItemListSyntax) -> [Declaration] {
-        (declaresFunction(name, in: list) ? [Declaration(values: [.other], start: list.position)] : [])
+        var functions = functionBranches(of: name, in: list)
+        // 조건 없이 선언한 함수가 있으면 어느 가지에서나 그것이 보인다.
+        if functions.contains(where: \.isEmpty) { functions = [[:]] }
+        return functions.map { Declaration(values: [.other], start: list.position, branches: $0) }
             + list.flatMap { declarations(of: name, in: $0) + conditionalDeclarations(of: name, in: $0) }
     }
 
-    /// 블록이 그 이름의 지역 함수를 선언했는지. `#if` 가지 안의 함수도 그 가지를 고른 빌드에서는 블록 어디서나
-    /// 보이므로, 호출보다 아래의 `#if os(macOS) func Endpoint(…)` 도 앞의 호출이 부르는 이름이다.
-    private static func declaresFunction(_ name: String, in list: CodeBlockItemListSyntax) -> Bool {
-        list.contains { statement in
+    /// 블록이 선언한 그 이름의 지역 함수마다, 그것을 감싼 `#if` 가지들. `#if` 가지 안의 함수도 그 가지를 고른
+    /// 빌드에서는 블록 어디서나 보이므로, 호출보다 아래의 `#if os(macOS) func Endpoint(…)` 도 앞의 호출이 부르는
+    /// 이름이다. 같은 `#if` 의 `#else` 가지에서는 보이지 않으므로 어느 가지에 들었는지 함께 적는다.
+    private static func functionBranches(
+        of name: String, in list: CodeBlockItemListSyntax, within branches: [SyntaxIdentifier: SyntaxIdentifier] = [:]
+    ) -> [[SyntaxIdentifier: SyntaxIdentifier]] {
+        list.flatMap { statement -> [[SyntaxIdentifier: SyntaxIdentifier]] in
             if let function = statement.item.as(FunctionDeclSyntax.self) {
-                return SyntaxIdentifiers.unescaped(function.name.text) == name
+                return SyntaxIdentifiers.unescaped(function.name.text) == name ? [branches] : []
             }
-            return statement.item.as(IfConfigDeclSyntax.self)?.clauses.contains { clause in
-                clause.elements?.as(CodeBlockItemListSyntax.self).map { declaresFunction(name, in: $0) } == true
-            } == true
+            guard let conditional = statement.item.as(IfConfigDeclSyntax.self) else { return [] }
+            return conditional.clauses.flatMap { clause -> [[SyntaxIdentifier: SyntaxIdentifier]] in
+                guard let items = clause.elements?.as(CodeBlockItemListSyntax.self) else { return [] }
+                var inner = branches
+                inner[conditional.id] = clause.id
+                return functionBranches(of: name, in: items, within: inner)
+            }
         }
     }
 
@@ -660,10 +691,19 @@ struct HTTPFunctionNameScope {
         var blocks: [(id: SyntaxIdentifier, horizon: AbsolutePosition)] = []
         var isHoisted = false
         var later: Lookup?
+        // 이름을 쓴 자리와 같은 `#if` 의 다른 가지에 선언한 지역 함수는 그 자리와 함께 컴파일되지 않는다. 블록의
+        // 선언은 한 번 모아 다시 쓰므로 쓴 자리마다 가른다.
+        var enclosing: [SyntaxIdentifier: SyntaxIdentifier]?
+        func isCompiled(_ declaration: HTTPNameScope.Declaration) -> Bool {
+            guard !declaration.branches.isEmpty else { return true }
+            let branches = enclosing ?? HTTPNameScope.branches(around: reference.node)
+            enclosing = branches
+            return declaration.isCompiled(within: branches)
+        }
         while let parent = current.parent, HTTPSyntax.typeName(of: parent) == nil {
             let list = parent.as(CodeBlockItemListSyntax.self)
             if list != nil, !isHoisted { blocks.append((parent.id, horizon)) }
-            let declared = list.map { declarations(of: name, in: $0) } ?? []
+            let declared = (list.map { declarations(of: name, in: $0) } ?? []).filter(isCompiled)
             let visible = list == nil
                 ? HTTPNameScope.declarations(of: name, in: parent, reachedFrom: current, at: reference.position)
                 : HTTPNameScope.visible(declared, at: reference.position)
