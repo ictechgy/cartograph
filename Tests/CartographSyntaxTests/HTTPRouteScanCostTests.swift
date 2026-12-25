@@ -134,6 +134,42 @@ struct HTTPRouteScanCostTests {
         #expect(lookup.genericParameterVisits == layout.depth)
     }
 
+    @Test(
+        "익스텐션의 머리에 적힌 경로를 첫 이름부터 다시 따라가도 닿는 타입마다 한 번만 찾는다",
+        arguments: [(files: 2, depth: 12), (files: 3, depth: 12), (files: 5, depth: 8)]
+    )
+    func writtenPathWalkVisitsEachTypeOnce(layout: (files: Int, depth: Int)) {
+        // 다른 타입이 `Paths` 를 제네릭 매개변수로 적었으면, 확장한 타입에서 찾지 못한 뒤 적힌 경로의 이름마다 후보를
+        // 다시 모은다. 파일마다 조건부로 선언한 같은 중첩 타입은 후보 하나라 주 선언을 보는 횟수가 늘지 않는다.
+        let conditions = [
+            "!DEBUG && !DEMO && !FAST && !LITE", "DEBUG", "!DEBUG && DEMO", "!DEBUG && !DEMO && FAST",
+            "!DEBUG && !DEMO && !FAST && LITE",
+        ]
+        let levels = (0..<layout.depth).map { "L\($0)" }
+        let nested = levels.map { "enum \($0) { " }.joined() + String(repeating: "} ", count: layout.depth)
+        let chain = levels.joined(separator: ".")
+        let use = """
+            enum Paths: String { case users = "/items" }
+            struct Unrelated<Paths> {}
+            extension \(chain) {
+                static func run() -> String { "\\(Paths.self)" }
+            }
+
+            """
+        var surface = HTTPRouteCallScanner.declarations(source: use, path: "/p/Use.swift")
+        for (index, condition) in conditions.prefix(layout.files).enumerated() {
+            let source = "#if \(condition)\n\(nested)\n#endif\n"
+            surface.merge(HTTPRouteCallScanner.declarations(source: source, path: "/p/Shared\(index).swift"))
+        }
+        let lookup = HTTPSupertypeLookup()
+        let site = HTTPExtensionSite(path: "/p/Use.swift", branches: [:])
+        let isDeclared = surface.extendedTypeMayDeclareGenericParameter(
+            "Paths", extensionOf: chain, at: site, in: lookup
+        )
+        #expect(!isDeclared)
+        #expect(lookup.genericParameterVisits == layout.depth)
+    }
+
     @Test("래퍼와 이름이 다른 호출은 시그니처 후보를 찾지 않는다")
     func queriesSignaturesOnlyForNamedCalls() {
         let wrappers = [("Endpoint", "send"), ("Client", "request"), ("App", "fetch")].map { owner, name in

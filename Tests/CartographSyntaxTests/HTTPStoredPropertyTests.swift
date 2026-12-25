@@ -2559,6 +2559,72 @@ struct HTTPStoredPropertyTests {
         }
     }
 
+    @Test(
+        "중첩 타입의 익스텐션은 머리에 적힌 경로를 첫 이름부터 따라가 그 이름이 가리킬 수 있는 타입을 모두 본다",
+        arguments: [
+            (
+                shared: "class Parent { struct Inner { struct Leaf<Other: Namespace> {} } }\n",
+                use: "class Box: Parent { private struct Inner<Other: Namespace> { struct Leaf {} } }\nEXTENSION",
+                extended: "Box.Inner.Leaf", host: nil
+            ),
+            (
+                shared: "class Parent { struct Inner { struct Leaf<T: Namespace> {} } }\n",
+                use: "class Box: Parent { private struct Inner<Other: Namespace> { struct Leaf {} } }\nEXTENSION",
+                extended: "Box.Inner.Leaf", host: "api.example.com"
+            ),
+            (
+                shared: "class Parent { struct Inner { struct Leaf<Other: Namespace> {} } }\n",
+                use: "class Box: Parent {}\n#if MOCK\nextension Box { struct Inner { struct Leaf {} } }\n#endif\n"
+                    + "EXTENSION",
+                extended: "Box.Inner.Leaf", host: nil
+            ),
+            (
+                shared: "class Base { struct Inner {} }\n",
+                use: "#if DEBUG\nclass Box { struct Inner {} }\n#else\nclass Box<Other: Namespace>: Base {}\n"
+                    + "#if MOCK\nstruct Alias {}\n#else\ntypealias Alias<U: Namespace> = Box<U>\n#endif\n"
+                    + "extension Alias { struct Inner {} }\nEXTENSION#endif\n",
+                extended: "Box.Inner", host: nil
+            ),
+            (
+                shared: "class Base { struct Inner {} }\n",
+                use: "#if DEBUG\nclass Box { struct Inner {} }\n#else\nclass Box<Other: Namespace>: Base {}\n"
+                    + "#if MOCK\nstruct Alias {}\n#else\ntypealias Alias<U: Namespace> = Box<U>\n#endif\n"
+                    + "extension Alias { struct Unused {} }\nEXTENSION#endif\n",
+                extended: "Box.Inner", host: "api.example.com"
+            ),
+            (
+                shared: "class Base { struct Inner {} }\n",
+                use: "class Box<Other: Namespace>: Base {}\n#if MOCK\nstruct Alias {}\n#else\n"
+                    + "typealias Alias<U: Namespace> = Box<U>\nextension Alias { struct Inner {} }\n#endif\n"
+                    + "EXTENSION",
+                extended: "Box.Inner", host: nil
+            ),
+            (
+                shared: "class Base { struct Inner {} }\n",
+                use: "class Box<Other: Namespace>: Base {}\n#if MOCK\nstruct Alias {}\n#else\n"
+                    + "typealias Alias<U: Namespace> = Box<U>\n#endif\nEXTENSION",
+                extended: "Box.Inner", host: "api.example.com"
+            ),
+        ] as [(shared: String, use: String, extended: String, host: String?)]
+    )
+    func extensionOfAWrittenPathWithSeveralCandidates(
+        variant: (shared: String, use: String, extended: String, host: String?)
+    ) {
+        // `private struct Inner` 나 `#if MOCK` 안의 `Inner` 아래에 적은 `Leaf` 는 `Parent.Inner.Leaf<Other>` 일 수 있다.
+        // `#if MOCK struct Alias {} #else typealias Alias<U> = Box<U> #endif` 의 `extension Alias { struct Inner {} }`
+        // 는 `Box<Other>` 에 `Inner` 를 직접 중첩했을 수 있다. 다른 가지에 `Box.Inner` 의 선언이 없어도 같다.
+        // 어느 쪽이든 `Other.Endpoint` 를 모듈의 타입으로 읽으면 `init(path: Old)` 의 URL 을 확정한다.
+        let shared = Self.associatedNamesake + variant.shared
+        let use = variant.use.replacingOccurrences(
+            of: "EXTENSION",
+            with: "extension \(variant.extended) {\n    static func build() -> String {\n"
+                + "        Other.Endpoint(path: .users).route\n    }\n}\n"
+        )
+        for files in [[shared + use], [shared, use], [use, shared]] {
+            #expect(Self.authorities(Self.scan(files: files, pathArg: .init(label: "path"))) == [variant.host])
+        }
+    }
+
     @Test("다른 파일의 `#if` 가지에 든 주 선언의 제네릭 매개변수는 빌드 조건을 견주지 않고 본다")
     func genericParameterOfAConditionalPrimaryDeclarationInAnotherFile() {
         // 다른 파일의 `#if DEBUG` 와 이 파일의 `#if !DEBUG` 가 함께 컴파일되는지는 조건을 풀어야 안다. 풀지 않으므로
