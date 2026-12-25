@@ -314,7 +314,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   after that `#endif`), the alias target and the rest of the path under it are read too. The same holds when
   that name is a protocol in the other branch, and a target written as a path (`typealias Alias = Parent.Link`)
   is followed name by name in the branch of the alias, so a `Parent.Link` declared only in another branch does
-  not hide the inherited `Root.Link`.
+  not hide the inherited `Root.Link`; this also applies when the extension sits in the alias's own branch.
   A `.init(path: .users)` without a type is read from the type its context writes,
   the result type of the function that returns it or the annotation of the binding it initializes, and no
   longer as the enclosing type's own initializer; as an argument or inside a closure it stays `dynamic`, and so
