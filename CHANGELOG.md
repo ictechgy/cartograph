@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-25
+
 ### Added
 
 - The Claude Code plugin now declares the MCP server as well as the skill. Enabling it starts
@@ -2544,7 +2546,9 @@ First release.
 - macOS only in practice: the index store format and `libIndexStore` discovery are Apple-toolchain
   specific.
 
-[Unreleased]: https://github.com/ictechgy/cartograph/compare/0.29.0...HEAD
+[Unreleased]: https://github.com/ictechgy/cartograph/compare/0.31.0...HEAD
+[0.31.0]: https://github.com/ictechgy/cartograph/compare/0.30.0...0.31.0
+[0.30.0]: https://github.com/ictechgy/cartograph/compare/0.29.0...0.30.0
 [0.29.0]: https://github.com/ictechgy/cartograph/compare/0.28.0...0.29.0
 [0.28.0]: https://github.com/ictechgy/cartograph/compare/0.27.1...0.28.0
 [0.27.1]: https://github.com/ictechgy/cartograph/compare/0.27.0...0.27.1

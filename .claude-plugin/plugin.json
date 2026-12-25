@@ -1,7 +1,7 @@
 {
   "name": "cartograph",
   "displayName": "cartograph",
-  "version": "0.30.0",
+  "version": "0.31.0",
   "description": "Ask the compiler index before deleting a Swift declaration: who uses it, what it uses, whether it is reachable, and what the analysis cannot see. Ships the skill and the MCP server; requires the cartograph CLI on PATH.",
   "author": { "name": "ictechgy", "url": "https://github.com/ictechgy" },
   "homepage": "https://github.com/ictechgy/cartograph",
