@@ -2135,4 +2135,76 @@ struct HTTPReceiverScopeTests {
             #expect(Self.channels(files: files) == variant.channels)
         }
     }
+
+    @Test(
+        "주 선언이 모두 다른 `#if` 가지에 있는 이름은 익스텐션의 가지에서 가리키는 타입의 제네릭 매개변수를 본다",
+        arguments: [("Paths", "Paths.users.rawValue"), ("`Paths`", "Paths.users.rawValue"), ("T", "/items")],
+        [
+            (
+                shared: "struct Base<GENERIC: Source> {}\n", extended: "Box",
+                conditional: "#if DEBUG\nstruct Box<Paths: Source> {}\n#else\ntypealias Box = Base\nEXTENSION#endif\n"
+            ),
+            (
+                shared: "struct Base<GENERIC: Source> {}\n", extended: "Box",
+                conditional: "#if !DEBUG\nprivate typealias Box = Base\nEXTENSION#else\n"
+                    + "struct Box<Paths: Source> {}\n#endif\n"
+            ),
+            (
+                shared: "struct Base<GENERIC: Source> {}\nstruct Decoy<Other> {}\n", extended: "Box",
+                conditional: "#if DEBUG\nstruct Box<Paths: Source> {}\n#elseif os(macOS)\ntypealias Box = Base\n"
+                    + "EXTENSION#else\ntypealias Box = Decoy\n#endif\n"
+            ),
+            (
+                shared: "struct Base<GENERIC: Source> {}\n", extended: "Box",
+                conditional: "#if os(macOS)\n#if DEBUG\nstruct Box<Paths: Source> {}\n#else\ntypealias Box = Base\n"
+                    + "EXTENSION#endif\n#endif\n"
+            ),
+            (
+                shared: "class Base { struct Inner<GENERIC: Source> {} }\n", extended: "Box.Inner",
+                conditional: "#if DEBUG\nclass Box { struct Inner<Paths: Source> {} }\n#else\nclass Box: Base {}\n"
+                    + "EXTENSION#endif\n"
+            ),
+            (
+                shared: "class Base { struct Inner<GENERIC: Source> {} }\n", extended: "Box.Inner",
+                conditional: "#if !DEBUG\nclass Box: Base {}\nEXTENSION#else\n"
+                    + "class Box { struct Inner<Paths: Source> {} }\n#endif\n"
+            ),
+            (
+                shared: "class Base { struct Inner<GENERIC: Source> {} }\n", extended: "Box.Inner",
+                conditional: "#if os(macOS)\n#if DEBUG\nclass Box { struct Inner<Paths: Source> {} }\n"
+                    + "#elseif !RELEASE\nclass Box: Base {}\nEXTENSION#else\nclass Box {}\n#endif\n#endif\n"
+            ),
+            (
+                shared: "struct Base { struct Inner<GENERIC: Source> {} }\n", extended: "Box.Inner",
+                conditional: "#if DEBUG\nstruct Box { struct Inner<Paths: Source> {} }\n#else\n"
+                    + "typealias Box = Base\nEXTENSION#endif\n"
+            ),
+        ] as [(shared: String, extended: String, conditional: String)]
+    )
+    func nameDeclaredOnlyInAnotherBranchOfTheExtension(
+        generic: (name: String, channel: String), variant: (shared: String, extended: String, conditional: String)
+    ) {
+        // `#else` 가지의 `extension Box` 에서 `Box` 는 `#if DEBUG` 의 `struct Box<Paths>` 가 아니라 `typealias Box =
+        // Base` 가 가리키는 `Base` 고, `class Box: Base {}` 의 `Box.Inner` 는 `Base.Inner` 다. 다른 가지의 선언을
+        // 고른 뒤 그 제네릭 매개변수만 빼면 제네릭 없는 타입으로 읽어, `Base<Paths>` 의 `Paths.users.rawValue` 에
+        // 모듈의 `Paths` 가 적은 경로를 확정한다. 실제 타입의 매개변수 이름이 `T` 면 `Paths` 는 모듈의 그 타입이다.
+        let shared = """
+            protocol Source { static var users: Self { get }; var rawValue: String { get } }
+            enum Live: String, Source { case users = "/users" }
+            enum Paths: String { case users = "/items" }
+
+            """ + variant.shared.replacingOccurrences(of: "GENERIC", with: generic.name)
+        let conditional = variant.conditional.replacingOccurrences(
+            of: "EXTENSION",
+            with: "extension \(variant.extended) {\n    func load() {\n        let client = APIClient()\n"
+                + "        client.send(Paths.users.rawValue)\n    }\n}\n"
+        )
+        let layouts = [
+            [Self.types + shared + conditional], [Self.types + shared, conditional],
+            [conditional, Self.types + shared], [Self.types, shared + conditional],
+        ]
+        for files in layouts {
+            #expect(Self.channels(files: files) == [generic.channel])
+        }
+    }
 }

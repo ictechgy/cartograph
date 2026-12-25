@@ -2361,6 +2361,46 @@ struct HTTPStoredPropertyTests {
         }
     }
 
+    @Test(
+        "주 선언이 모두 다른 `#if` 가지에 있는 이름으로 적은 익스텐션은 그 가지에서 가리키는 타입의 제네릭 매개변수를 본다",
+        arguments: [("Other", nil), ("T", "api.example.com")] as [(String, String?)],
+        [
+            (
+                shared: "struct Base<GENERIC: Namespace> {}\n", extended: "Box",
+                conditional: "#if DEBUG\nstruct Box<Other: Namespace> {}\n#else\ntypealias Box = Base\n"
+                    + "EXTENSION#endif\n"
+            ),
+            (
+                shared: "class Base { struct Inner<GENERIC: Namespace> {} }\n", extended: "Box.Inner",
+                conditional: "#if DEBUG\nclass Box { struct Inner<Other: Namespace> {} }\n#else\n"
+                    + "class Box: Base {}\nEXTENSION#endif\n"
+            ),
+            (
+                shared: "struct Base<GENERIC: Namespace> {}\n", extended: "Box",
+                conditional: "#if DEBUG\nstruct Box<Other: Namespace> {}\n#else\ntypealias Box = Base\n"
+                    + "#endif\nEXTENSION"
+            ),
+        ] as [(shared: String, extended: String, conditional: String)]
+    )
+    func extensionOfANameDeclaredOnlyInAnotherBranch(
+        generic: (name: String, host: String?), variant: (shared: String, extended: String, conditional: String)
+    ) {
+        // `#else typealias Box = Base` 의 `extension Box` 는 `Base` 를 확장한다. `#if DEBUG` 의 `struct Box<Other>` 를
+        // 고른 뒤 그 제네릭 매개변수만 빼면 `Base<Other>` 의 `Other.Endpoint` 를 모듈의 타입으로 읽어 `init(path: Old)`
+        // 의 URL 을 확정한다. 실제 타입의 매개변수 이름이 `T` 면 `Other.Endpoint` 는 모듈의 그 타입이다.
+        // `#if` 밖의 익스텐션은 `struct Box<Other>` 와 함께 컴파일될 수 있어 `T` 여도 정하지 않는다.
+        let shared = Self.associatedNamesake + variant.shared.replacingOccurrences(of: "GENERIC", with: generic.name)
+        let conditional = variant.conditional.replacingOccurrences(
+            of: "EXTENSION",
+            with: "extension \(variant.extended) {\n    static func build() -> String {\n"
+                + "        Other.Endpoint(path: .users).route\n    }\n}\n"
+        )
+        let host = variant.conditional.hasSuffix("EXTENSION") ? nil : generic.host
+        for files in [[shared + conditional], [shared, conditional], [conditional, shared]] {
+            #expect(Self.authorities(Self.scan(files: files, pathArg: .init(label: "path"))) == [host])
+        }
+    }
+
     @Test("다른 파일의 `#if` 가지에 든 주 선언의 제네릭 매개변수는 빌드 조건을 견주지 않고 본다")
     func genericParameterOfAConditionalPrimaryDeclarationInAnotherFile() {
         // 다른 파일의 `#if DEBUG` 와 이 파일의 `#if !DEBUG` 가 함께 컴파일되는지는 조건을 풀어야 안다. 풀지 않으므로

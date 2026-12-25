@@ -32,12 +32,23 @@ struct HTTPTypeAliasSite: Hashable, Sendable {
     }
     /// `#if` 안에 있어 빌드에 따라 없을 수 있는지.
     let isConditional: Bool
+    /// 별칭을 감싼 `#if` 마다 그 선언이 든 가지(`HTTPSyntax.conditionalBranches`).
+    let branches: [Int: Int]
 }
 
 /// 익스텐션 하나의 자리. 그 파일과, 거기서 그것을 감싼 `#if` 마다 든 가지(`HTTPSyntax.conditionalBranches`)다.
 struct HTTPExtensionSite {
     let path: String
     let branches: [Int: Int]
+
+    /// `path` 파일에서 그 가지들에 든 선언이 이 익스텐션과 함께 컴파일될 수 있는지.
+    ///
+    /// 같은 파일에서 같은 `#if` 의 다른 가지에 든 선언만 아니다. 다른 파일의 빌드 조건은 견주지 않는다.
+    func isCompiled(with branches: [Int: Int], at path: String) -> Bool {
+        path != self.path || branches.allSatisfy { conditional, branch in
+            self.branches[conditional].map { $0 == branch } ?? true
+        }
+    }
 }
 
 /// 주 선언 하나. 사슬과, 그 사슬을 파일마다 따로 선언했으면 그 가운데 어느 파일의 선언인지다.
@@ -608,9 +619,19 @@ extension HTTPDeclarationSurface {
     /// `extension Alias { struct Inner {} }` 가 선언한 `Alias.Inner` 를 감싸는 것은 `Box<Other>` 다. 적힌 사슬
     /// `Alias` 에는 주 선언이 없어 그대로 찾으면 `Other` 를 놓친다. 감싸는 이름을 풀지 못하면 증명하지 못한 것이라
     /// 소스의 어느 타입이든 적은 이름을 모두 든다.
+    ///
+    /// 주 선언이 모두 익스텐션과 다른 가지에 있으면 그 이름은 이 가지에서 다른 타입이다. 그 선언의 제네릭 매개변수만
+    /// 빼고 제네릭 없는 타입으로 읽지 않는다. 이 가지의 별칭이나 상위 타입에서 그 타입을 다시 찾고, 하나로 정하지
+    /// 못하면 증명하지 못한 것이다.
     private func declaresGenericParameter(_ type: HTTPDeclaredType, _ search: inout GenericParameterSearch) -> Bool {
         let site = search.site
         if genericParameters(of: type, compiledWith: site).contains(search.name) { return true }
+        if isDeclaredOnlyInOtherBranches(type, than: site) {
+            guard let owners = compiledOwners(of: type, at: site, in: search.lookup) else {
+                return placeholderTypeNames.contains(search.name)
+            }
+            return owners.sorted().contains { mayDeclareGenericParameter(in: $0, &search) }
+        }
         guard let separator = type.chain.lastIndex(of: ".") else { return false }
         let enclosing = String(type.chain[..<separator])
         let paths = primaryPaths(of: type, compiledWith: site)
@@ -630,6 +651,57 @@ extension HTTPDeclarationSurface {
         }
         if !isProven, placeholderTypeNames.contains(search.name) { return true }
         return outers.sorted().contains { mayDeclareGenericParameter(in: $0, &search) }
+    }
+
+    /// 주 선언이 모두 `site` 의 익스텐션과 다른 가지에 있는 타입의 이름이 그 익스텐션에서 가리킬 수 있는 타입들.
+    /// 증명하지 못하면 nil 이다.
+    ///
+    /// 그 가지에서 보이는 별칭이 하나면 그 대상이다(`#else typealias Box = Base`). 별칭이 없으면 감싸는 타입의 상위
+    /// 타입이 중첩한 같은 이름의 타입들이다(`#else class Box: Base {}` 의 `Box.Inner` 는 `Base.Inner`). 감싸는
+    /// 타입도 다른 가지의 것이면 먼저 같은 방법으로 찾는다. 상위 타입을 다 알지 못하거나 거기서 찾지 못하면 그 이름은
+    /// 소스 밖의 타입일 수 있다.
+    private func compiledOwners(
+        of type: HTTPDeclaredType, at site: HTTPExtensionSite, in lookup: HTTPSupertypeLookup
+    ) -> Set<HTTPDeclaredType>? {
+        let aliases = aliases(writtenAs: type.chain).filter {
+            ($0.access >= .internalAccess || $0.path == site.path) && site.isCompiled(with: $0.branches, at: $0.path)
+        }
+        if !aliases.isEmpty {
+            guard aliases.count == 1, let alias = aliases.first, let target = alias.target else { return nil }
+            let scope = alias.chain.split(separator: ".").dropLast().map(String.init)
+            switch qualifiedOwner(target, from: scope, path: alias.path, in: lookup) {
+            case let .declared(found): return [found]
+            case .undeclared: return [self.type(target.joined(separator: "."), seenFrom: alias.path)]
+            case .unknown: return nil
+            }
+        }
+        guard let separator = type.chain.lastIndex(of: ".") else { return nil }
+        let name = String(type.chain[type.chain.index(after: separator)...])
+        let enclosing = declaredType(writtenAs: String(type.chain[..<separator]), at: site.path, in: lookup)
+        guard case let .declared(written) = enclosing else { return nil }
+        guard !isDeclaredOnlyInOtherBranches(written, than: site) else {
+            // 감싸는 이름이 가리키는 타입을 찾았으면 거기서 그 이름을 찾는다.
+            guard let outers = compiledOwners(of: written, at: site, in: lookup) else { return nil }
+            var owners: Set<HTTPDeclaredType> = []
+            for outer in outers {
+                let nested = nestedType(named: name, in: outer, from: "", path: site.path, in: lookup)
+                guard case let .declared(found) = nested else { return nil }
+                owners.insert(found)
+            }
+            return owners
+        }
+        // 감싸는 타입이 직접 중첩한 것은 다른 가지의 선언뿐이다. 이 가지에서는 물려받은 것이다.
+        let supertypes = supertypes(of: written, in: lookup)
+        guard supertypes.isComplete else { return nil }
+        var owners: Set<HTTPDeclaredType> = []
+        for holder in records(of: supertypes.chains) {
+            let key = holder.chain + "." + name
+            if self.aliases(writtenAs: key).contains(where: { holder.holds($0.path) }) { return nil }
+            for declaration in typeAccess[key, default: []] where holder.holds(declaration.path) {
+                owners.insert(self.type(key, seenFrom: declaration.path))
+            }
+        }
+        return owners.isEmpty ? nil : owners
     }
 
     /// 주 선언이 있고 모두 어느 파일에서나 보이며 같은 이름의 별칭이 없는 사슬인지.

@@ -460,11 +460,15 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     private func primaryDeclarations(
         of type: HTTPDeclaredType, compiledWith site: HTTPExtensionSite
     ) -> Set<PrimaryDeclaration> {
-        primaryDeclarations(of: type).filter { declaration in
-            declaration.path != site.path || declaration.branches.allSatisfy { conditional, branch in
-                site.branches[conditional].map { $0 == branch } ?? true
-            }
-        }
+        primaryDeclarations(of: type).filter { site.isCompiled(with: $0.branches, at: $0.path) }
+    }
+
+    /// 그 타입의 주 선언이 있지만 모두 `site` 의 익스텐션과 함께 컴파일되지 않는 가지의 것인지.
+    ///
+    /// `#if DEBUG struct Box<Paths> {} #else typealias Box = Base … extension Box { … } #endif` 의 익스텐션에서
+    /// `Box` 는 그 `struct` 가 아니다. 그 선언의 제네릭 매개변수만 빼고 `Box` 를 제네릭 없는 타입으로 읽으면 안 된다.
+    func isDeclaredOnlyInOtherBranches(_ type: HTTPDeclaredType, than site: HTTPExtensionSite) -> Bool {
+        !primaryDeclarations(of: type).isEmpty && primaryDeclarations(of: type, compiledWith: site).isEmpty
     }
 
     /// 그 타입의 주 선언이 적은 제네릭 매개변수 이름. 감싸는 타입의 것은 들지 않는다.
@@ -1069,7 +1073,8 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
         surface.addAliasSite(HTTPTypeAliasSite(
             chain: (chain + [name]).joined(separator: "."), access: .readable(node.modifiers, of: node),
             path: recorder.path, target: Self.namedType(node.initializer.value),
-            specialization: Self.specialization(node.initializer.value), isConditional: conditionalDepth > 0
+            specialization: Self.specialization(node.initializer.value), isConditional: conditionalDepth > 0,
+            branches: HTTPSyntax.conditionalBranches(around: node)
         ))
         guard let target = HTTPRouterSurfaceRecorder.typeComponents(node.initializer.value) else { return .skipChildren }
         let location = recorderLocation(of: node)
