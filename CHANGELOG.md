@@ -310,6 +310,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   followed name by name: under an intermediate type that is hidden or conditional (`extension Box.Inner.Leaf`
   with `private struct Inner`) the rest is looked up again in the inherited type, and a nested type that an
   unresolved alias extension may declare directly is considered even when no other branch declares that name.
+  When the first name is such a conditional type next to an alias (`extension Alias` or `extension Alias.Inner`
+  after that `#endif`), the alias target and the rest of the path under it are read too.
   A `.init(path: .users)` without a type is read from the type its context writes,
   the result type of the function that returns it or the annotation of the binding it initializes, and no
   longer as the enclosing type's own initializer; as an argument or inside a closure it stays `dynamic`, and so
