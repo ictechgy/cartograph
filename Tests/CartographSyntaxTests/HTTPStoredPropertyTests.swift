@@ -2174,6 +2174,77 @@ struct HTTPStoredPropertyTests {
     }
 
     @Test(
+        "익스텐션 안의 이름이 확장한 타입의 제네릭 매개변수면 모듈의 같은 이름으로 읽지 않는다",
+        arguments: [("Other", nil), ("`Other`", nil), ("T", "api.example.com")] as [(String, String?)],
+        [
+            "static func build() -> Other.Endpoint {\n        func Other() {}\n"
+                + "        return .init(path: .users)\n    }",
+            "static func build() -> Other.Endpoint { .init(path: .users) }",
+            "static func build() -> String {\n        let value: Other.Endpoint = .init(path: .users)\n"
+                + "        return value.route\n    }",
+            "static func build() -> String { Other.Endpoint(path: .users).route }",
+        ]
+    )
+    func nameOfAGenericParameterOfTheExtendedType(generic: (name: String, host: String?), build: String) {
+        // `struct Endpoint<Other: Namespace>` 의 익스텐션이 적은 `Other.Endpoint` 는 제네릭 인자의 연관 타입이다.
+        // 제네릭 매개변수는 주 선언에만 적혀 익스텐션의 구문에는 없다. 구문 조상만 보면 모듈의 `Other.Endpoint` 로 읽어
+        // `init(path: Old)` 의 URL 을 확정한다. 매개변수 이름이 `T` 면 `Other.Endpoint` 는 모듈의 그 타입이다.
+        let types = """
+            enum Old: String { case users = "https://api.example.com/items" }
+            enum Live: String { case users = "https://accounts.example.org/users" }
+            protocol Maker { init(path: Live); var route: String { get } }
+            protocol Namespace { associatedtype Endpoint: Maker }
+            enum Other {
+                struct Endpoint {
+                    let route: String
+                    init(path: Old) { route = path.rawValue }
+                }
+            }
+            struct Endpoint<\(generic.name): Namespace> {
+                init(_ unused: Int) {}
+            }
+
+            """
+        let use = "extension Endpoint {\n    \(build)\n}\n"
+        for files in [[types + use], [types, use], [use, types]] {
+            #expect(Self.authorities(Self.scan(files: files, pathArg: .init(label: "path"))) == [generic.host])
+        }
+    }
+
+    @Test("다른 파일의 같은 이름 타입이 적은 제네릭 매개변수는 이 파일의 익스텐션이 적은 이름을 가리지 않는다")
+    func genericParameterOfAnotherFilesPrivateNamesake() {
+        // 이 파일의 `extension Endpoint` 는 이 파일의 `private struct Endpoint` 를 확장한다. 다른 파일의
+        // `private struct Endpoint<Other: Space>` 는 다른 타입이라 `Other.Endpoint` 는 모듈의 그 타입 그대로다.
+        let other = """
+            protocol Space {}
+            private struct Endpoint<Other: Space> {
+                init(_ unused: Int) {}
+            }
+            private struct Solo: Space {}
+            func unrelated() { _ = Endpoint<Solo>(0) }
+
+            """
+        let own = """
+            enum Old: String { case users = "https://api.example.com/items" }
+            enum Other {
+                struct Endpoint {
+                    let route: String
+                    init(path: Old) { route = path.rawValue }
+                }
+            }
+            private struct Endpoint {
+                init(_ unused: Int) {}
+            }
+            extension Endpoint {
+                static func build() -> Other.Endpoint { .init(path: .users) }
+            }
+
+            """
+        #expect(Self.authorities(Self.scan(files: [other, own], pathArg: .init(label: "path"))) == ["api.example.com"])
+        #expect(Self.authorities(Self.scan(files: [own, other], pathArg: .init(label: "path"))) == ["api.example.com"])
+    }
+
+    @Test(
         "백틱으로 적은 제네릭 매개변수도 같은 이름의 타입을 가린다",
         arguments: [
             (use: "func make<`Endpoint`: Maker>(_ type: Endpoint.Type) { _ = Endpoint(.users) }", host: nil),

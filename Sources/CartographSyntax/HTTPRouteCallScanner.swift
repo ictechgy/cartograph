@@ -49,6 +49,8 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         let path: String
         /// 주 선언이 `#if` 안에 있어 빌드에 따라 없을 수 있는지.
         let isConditional: Bool
+        /// 주 선언이 적은 제네릭 매개변수 이름. 익스텐션에는 적히지 않아 그 타입의 익스텐션에서 이것으로 찾는다.
+        let genericParameters: Set<String>
         /// 본문에 언제나 컴파일되는 initializer가 있는지. `#if` 안의 것은 빌드에 따라 없다.
         let declaresInitializer: Bool
         /// class 주 선언에 적힌 전체 상속 타입 사슬. 첫 타입이 superclass인지 확인한다. class 가 아니면 nil 이다.
@@ -413,14 +415,14 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         addPrimaryType(chain, kind: .actor, members: node.memberBlock, at: site)
     }
 
-    fileprivate typealias PrimarySite = (path: String, isConditional: Bool)
+    fileprivate typealias PrimarySite = (path: String, isConditional: Bool, genericParameters: Set<String>)
 
     private mutating func addPrimaryType(
         _ chain: [String], kind: PrimaryTypeKind, members: MemberBlockSyntax, at site: PrimarySite,
         inheritance: [InheritedType]? = nil, memberwise: HTTPMemberwiseInitializer? = nil
     ) {
         primaryDeclarations[chain.joined(separator: "."), default: []].insert(PrimaryDeclaration(
-            kind: kind, path: site.path, isConditional: site.isConditional,
+            kind: kind, path: site.path, isConditional: site.isConditional, genericParameters: site.genericParameters,
             declaresInitializer: members.members.contains { $0.decl.is(InitializerDeclSyntax.self) },
             inheritance: inheritance, memberwise: memberwise
         ))
@@ -443,6 +445,11 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     /// 타입은 이 타입이 있는지와 무관하다.
     func isConditionallyDeclared(_ type: HTTPDeclaredType) -> Bool {
         primaryDeclarations(of: type).contains(where: \.isConditional)
+    }
+
+    /// 그 타입의 주 선언이 적은 제네릭 매개변수 이름. 감싸는 타입의 것은 들지 않는다.
+    func genericParameters(of type: HTTPDeclaredType) -> Set<String> {
+        primaryDeclarations(of: type).reduce(into: []) { $0.formUnion($1.genericParameters) }
     }
 
     /// 같은 타입이 여러 번 선언됐는지. 그렇다면 여기 모인 멤버가 한 타입에 함께 있다고 볼 수 없다. 파일마다 따로
@@ -879,7 +886,10 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
 
     private var chain: [String] { typeNames.flatMap { $0.split(separator: ".").map(String.init) } }
 
-    private var primarySite: HTTPDeclarationSurface.PrimarySite { (recorder.path, conditionalDepth > 0) }
+    /// 방금 쌓은 주 선언의 자리. 제네릭 매개변수는 그 선언이 적은 것이다.
+    private var primarySite: HTTPDeclarationSurface.PrimarySite {
+        (recorder.path, conditionalDepth > 0, genericTypeNames.last ?? [])
+    }
 
     private func push(
         _ name: String, _ node: some DeclSyntaxProtocol, inheritance: InheritanceClauseSyntax?,

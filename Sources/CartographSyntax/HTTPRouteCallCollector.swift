@@ -84,6 +84,8 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     /// 무관한 호출마다 하면 스캔이 호출 수와 타입 수의 곱으로 는다. 테스트가 이름이 다른 호출에서 0 인지 센다.
     private(set) var signatureQueries = 0
     private(set) var functionNames = HTTPFunctionNameScope()
+    /// `익스텐션이 적은 타입\0이름` → 그 이름이 확장한 타입의 제네릭 매개변수일 수 있는지.
+    private var extendedGenericParameters: [String: Bool] = [:]
 
     let wrappers: [HTTPWrapperDeclaration]
     let surface: HTTPDeclarationSurface
@@ -839,6 +841,9 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
             if generics?.parameters.contains(where: { SyntaxIdentifiers.unescaped($0.name.text) == name }) == true {
                 return true
             }
+            // 익스텐션에는 확장한 타입의 제네릭 매개변수가 적혀 있지 않다. 주 선언에서 찾는다.
+            if let declaration = syntax.as(ExtensionDeclSyntax.self),
+               extendedTypeMayDeclareGenericParameter(name, in: declaration) { return true }
             if let list = syntax.as(CodeBlockItemListSyntax.self), list.parent?.is(SourceFileSyntax.self) != true,
                containsLocalTypeShadow(list, named: name) {
                 return true
@@ -846,6 +851,19 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
             current = syntax.parent
         }
         return false
+    }
+
+    /// 익스텐션 안에서 그 이름이 확장한 타입의 제네릭 매개변수일 수 있는지. 같은 익스텐션의 호출마다 묻지 않게 적어 둔다.
+    private func extendedTypeMayDeclareGenericParameter(_ name: String, in declaration: ExtensionDeclSyntax) -> Bool {
+        let extended = HTTPSyntax.extendedTypeName(declaration.extendedType)
+        guard extended.isIdentified else { return false }
+        let key = extended.text + "\0" + name
+        if let known = extendedGenericParameters[key] { return known }
+        let isDeclared = surface.extendedTypeMayDeclareGenericParameter(
+            name, extensionOf: extended.text, at: surfacePath
+        )
+        extendedGenericParameters[key] = isDeclared
+        return isDeclared
     }
 
     /// 조건부 선언도 같은 지역 스코프를 가릴 수 있다. 함수·중첩 타입의 내부로는 들어가지 않는다.
