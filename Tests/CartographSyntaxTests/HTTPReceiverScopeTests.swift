@@ -2750,4 +2750,81 @@ struct HTTPReceiverScopeTests {
             }
         }
     }
+
+    @Test(
+        "익스텐션의 첫 이름에 언제나 있지는 않은 주 선언과 별칭이 함께 있으면 별칭이 가리키는 타입도 본다",
+        arguments: [("Paths", "Paths.users.rawValue"), ("V", "/items")],
+        [
+            (
+                parent: "struct Parent<GENERIC: Source> {}\n", extended: "Alias",
+                aliases: "#if MOCK\nstruct Alias<T: Source> {}\n#else\ntypealias Alias<U: Source> = Parent<U>\n"
+                    + "#endif\nEXTENSION",
+                isAliased: true
+            ),
+            (
+                parent: "struct Parent<GENERIC: Source> {}\n", extended: "Alias",
+                aliases: "#if !MOCK\ntypealias Alias<U: Source> = Parent<U>\n#else\nstruct Alias<T: Source> {}\n"
+                    + "#endif\nEXTENSION",
+                isAliased: true
+            ),
+            (
+                parent: "struct Parent<GENERIC: Source> {}\n", extended: "Alias",
+                aliases: "#if MOCK\nstruct Alias<T: Source> {}\n#else\ntypealias Alias<U: Source> = Parent<U>\n"
+                    + "EXTENSION#endif\n",
+                isAliased: true
+            ),
+            (
+                parent: "struct Parent<GENERIC: Source> {}\n", extended: "Alias",
+                aliases: "#if MOCK\nstruct Alias<T: Source> {}\nEXTENSION#else\n"
+                    + "typealias Alias<U: Source> = Parent<U>\n#endif\n",
+                isAliased: false
+            ),
+            (
+                parent: "struct Parent<GENERIC: Source> {}\n", extended: "Alias",
+                aliases: "#if MOCK\nstruct Alias<T: Source> {}\n#else\nstruct Alias<W: Source> {}\n#endif\nEXTENSION",
+                isAliased: false
+            ),
+            (
+                parent: "struct Parent { struct Inner<GENERIC: Source> {} }\n", extended: "Alias.Inner",
+                aliases: "#if MOCK\nstruct Alias { struct Inner<T: Source> {} }\n#else\ntypealias Alias = Parent\n"
+                    + "#endif\nEXTENSION",
+                isAliased: true
+            ),
+            (
+                parent: "struct Parent { struct Inner<GENERIC: Source> {} }\n", extended: "Alias.Inner",
+                aliases: "#if !MOCK\ntypealias Alias = Parent\n#else\nstruct Alias { struct Inner<T: Source> {} }\n"
+                    + "#endif\nEXTENSION",
+                isAliased: true
+            ),
+            (
+                parent: "struct Parent { struct Inner<GENERIC: Source> {} }\n", extended: "Alias.Inner",
+                aliases: "#if MOCK\nstruct Alias { struct Inner<T: Source> {} }\n#else\n"
+                    + "struct Alias { struct Inner<W: Source> {} }\n#endif\nEXTENSION",
+                isAliased: false
+            ),
+            (
+                parent: "struct Parent { struct Inner { struct Leaf<GENERIC: Source> {} } }\n",
+                extended: "Alias.Inner.Leaf",
+                aliases: "#if MOCK\nstruct Alias { struct Inner { struct Leaf<T: Source> {} } }\n#else\n"
+                    + "typealias Alias = Parent\n#endif\nEXTENSION",
+                isAliased: true
+            ),
+        ] as [(parent: String, extended: String, aliases: String, isAliased: Bool)]
+    )
+    func firstNameWithAConditionalTypeAndAnAlias(
+        generic: (name: String, channel: String),
+        variant: (parent: String, extended: String, aliases: String, isAliased: Bool)
+    ) {
+        // `#if MOCK` 밖의 `extension Alias` 는 MOCK 에서 `struct Alias<T>` 를, 다른 빌드에서 별칭이 가리키는
+        // `Parent<Paths>` 를 확장한다. 같은 파일에 `Alias` 의 주 선언이 있다고 그것 하나로 정하면 `Parent` 의 `Paths` 를
+        // 놓쳐 MOCK 에서만 맞는 경로를 확정한다. 이름이 더 이어지면 `Parent` 아래에서도 나머지를 찾는다. 주 선언과
+        // 같은 가지의 익스텐션은 그 주 선언의 것이고, 별칭 없이 가지마다 주 선언이 있으면 별칭의 대상은 없다.
+        // `Unrelated<Paths>` 가 있어 `Parent` 가 `V` 를 적은 대조군에서도 경로를 다시 따라간다.
+        let shared = Self.types + Self.pathSources + "struct Unrelated<Paths: Source> {}\n"
+            + variant.parent.replacingOccurrences(of: "GENERIC", with: generic.name)
+        let use = Self.pathsFromAnExtension(of: variant.extended, in: variant.aliases)
+        for files in [[shared + use], [shared, use], [use, shared]] {
+            #expect(Self.channels(files: files) == [variant.isAliased ? generic.channel : "/items"])
+        }
+    }
 }

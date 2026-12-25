@@ -644,14 +644,8 @@ extension HTTPDeclarationSurface {
         writtenAs chain: String, at site: HTTPExtensionSite, in lookup: HTTPSupertypeLookup
     ) -> Set<HTTPDeclaredType>? {
         let names = chain.split(separator: ".").map(String.init)
-        guard names.count > 1 else { return [] }
-        guard case let .declared(first) = declaredType(writtenAs: names[0], at: site.path, in: lookup) else {
+        guard let first = names.first, var owners = extendedTypes(named: first, at: site, in: lookup) else {
             return nil
-        }
-        var owners: Set<HTTPDeclaredType> = [first]
-        if isDeclaredOnlyInOtherBranches(first, than: site) {
-            guard let compiled = compiledOwners(of: first, at: site, in: lookup) else { return nil }
-            owners = compiled
         }
         for name in names.dropFirst() {
             var nested: Set<HTTPDeclaredType> = []
@@ -770,6 +764,37 @@ extension HTTPDeclarationSurface {
         of type: HTTPDeclaredType, at site: HTTPExtensionSite, in lookup: HTTPSupertypeLookup
     ) -> Set<HTTPDeclaredType>? {
         guard let owners = compiledTypes(named: type, at: site, in: lookup), !owners.isEmpty else { return nil }
+        return owners
+    }
+
+    /// `site` 의 익스텐션 머리에 적힌 첫 이름이 그 익스텐션이 컴파일되는 빌드에서 가리킬 수 있는 타입들. 증명하지
+    /// 못하면 nil 이다.
+    ///
+    /// 그 파일에 그 이름의 주 선언이 있으면 `declaredType(writtenAs:at:in:)` 은 그것을 고른다. 그 선언이 익스텐션이
+    /// 컴파일되는 빌드에 언제나 있는 것이 아니면, 그것이 없는 빌드에서는 같은 이름의 별칭이 가리키는 타입이다.
+    /// `#if MOCK struct Alias<T> {} #else typealias Alias<U> = Parent<U> #endif` 밖의 `extension Alias` 는 MOCK 이
+    /// 아닌 빌드에서 `Parent` 를 확장한다. 함께 컴파일될 수 있고 익스텐션의 머리에서 보이는 별칭의 대상을 모두 든다.
+    private func extendedTypes(
+        named name: String, at site: HTTPExtensionSite, in lookup: HTTPSupertypeLookup
+    ) -> Set<HTTPDeclaredType>? {
+        guard case let .declared(first) = declaredType(writtenAs: name, at: site.path, in: lookup) else { return nil }
+        if isDeclaredOnlyInOtherBranches(first, than: site) { return compiledOwners(of: first, at: site, in: lookup) }
+        var owners: Set<HTTPDeclaredType> = [first]
+        let compiled = compiledPrimaries(of: first, with: site)
+        // 주 선언이 언제나 있는 이름에 별칭을 또 선언하면 컴파일되지 않는다.
+        guard !compiled.isEmpty, !compiled.contains(where: \.isGuaranteed) else { return owners }
+        for alias in aliases(writtenAs: name) where site.isCompiled(with: alias.branches, at: alias.path) {
+            let isVisible = isVisible(
+                alias.access, declaredIn: "", path: alias.path, from: "", path: site.path, in: lookup
+            )
+            guard isVisible != false else { continue }
+            guard let target = alias.target else { return nil }
+            switch qualifiedOwner(target, from: [], path: alias.path, in: lookup) {
+            case let .declared(found): owners.insert(found)
+            case .undeclared: owners.insert(self.type(target.joined(separator: "."), seenFrom: alias.path))
+            case .unknown: return nil
+            }
+        }
         return owners
     }
 
