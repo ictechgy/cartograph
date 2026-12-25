@@ -2683,6 +2683,65 @@ struct HTTPStoredPropertyTests {
         }
     }
 
+    @Test(
+        "익스텐션의 첫 이름이 조건부 프로토콜이거나 별칭의 대상이 경로여도 그 익스텐션이 확장할 수 있는 타입을 모두 본다",
+        arguments: [
+            (
+                shared: "struct Parent<Other: Namespace> {}\n",
+                use: "#if MOCK\nprotocol Alias {}\n#else\ntypealias Alias<U: Namespace> = Parent<U>\n#endif\n"
+                    + "EXTENSION",
+                extended: "Alias", host: nil
+            ),
+            (
+                shared: "struct Parent<V: Namespace> {}\nstruct Unrelated<Other: Namespace> {}\n",
+                use: "#if MOCK\nprotocol Alias {}\n#else\ntypealias Alias<U: Namespace> = Parent<U>\n#endif\n"
+                    + "EXTENSION",
+                extended: "Alias", host: "api.example.com"
+            ),
+            (
+                shared: "struct Parent<Other: Namespace> {}\n", use: "protocol Alias {}\nEXTENSION",
+                extended: "Alias", host: "api.example.com"
+            ),
+            (
+                shared: "class Root { struct Link { struct Inner<Other: Namespace> {} } }\nclass Parent: Root {}\n",
+                use: "#if MOCK\nextension Parent { struct Link { struct Inner<T: Namespace> {} } }\n"
+                    + "struct Alias { struct Inner<T: Namespace> {} }\n#else\ntypealias Alias = Parent.Link\n"
+                    + "#endif\nEXTENSION",
+                extended: "Alias.Inner", host: nil
+            ),
+            (
+                shared: "class Root { struct Link { struct Inner<Other: Namespace> {} } }\nclass Parent: Root {}\n",
+                use: "extension Parent { struct Link { struct Inner<T: Namespace> {} } }\n"
+                    + "#if MOCK\nstruct Alias { struct Inner<T: Namespace> {} }\n#else\n"
+                    + "typealias Alias = Parent.Link\n#endif\nEXTENSION",
+                extended: "Alias.Inner", host: "api.example.com"
+            ),
+            (
+                shared: "class Root { struct Link { struct Inner<V: Namespace> {} } }\nclass Parent: Root {}\n"
+                    + "struct Unrelated<Other: Namespace> {}\n",
+                use: "#if MOCK\nextension Parent { struct Link { struct Inner<T: Namespace> {} } }\n"
+                    + "struct Alias { struct Inner<T: Namespace> {} }\n#else\ntypealias Alias = Parent.Link\n"
+                    + "#endif\nEXTENSION",
+                extended: "Alias.Inner", host: "api.example.com"
+            ),
+        ] as [(shared: String, use: String, extended: String, host: String?)]
+    )
+    func extensionOfAProtocolOrAnAliasOfAPath(variant: (shared: String, use: String, extended: String, host: String?)) {
+        // `#if MOCK protocol Alias {} #else typealias Alias<U> = Parent<U> #endif` 밖의 `extension Alias` 는 MOCK 이
+        // 아닌 빌드에서 `Parent<Other>` 를 확장한다. `#else` 의 `typealias Alias = Parent.Link` 는 `#if MOCK` 안의
+        // `Parent.Link` 가 아니라 물려받은 `Root.Link` 를 가리켜 `extension Alias.Inner` 가 `Root.Link.Inner<Other>` 를
+        // 확장한다. 어느 쪽이든 `Other.Endpoint` 를 모듈의 타입으로 읽으면 MOCK 에서만 맞는 URL 을 확정한다.
+        let shared = Self.associatedNamesake + variant.shared
+        let use = variant.use.replacingOccurrences(
+            of: "EXTENSION",
+            with: "extension \(variant.extended) {\n    static func build() -> String {\n"
+                + "        Other.Endpoint(path: .users).route\n    }\n}\n"
+        )
+        for files in [[shared + use], [shared, use], [use, shared]] {
+            #expect(Self.authorities(Self.scan(files: files, pathArg: .init(label: "path"))) == [variant.host])
+        }
+    }
+
     @Test("다른 파일의 `#if` 가지에 든 주 선언의 제네릭 매개변수는 빌드 조건을 견주지 않고 본다")
     func genericParameterOfAConditionalPrimaryDeclarationInAnotherFile() {
         // 다른 파일의 `#if DEBUG` 와 이 파일의 `#if !DEBUG` 가 함께 컴파일되는지는 조건을 풀어야 안다. 풀지 않으므로

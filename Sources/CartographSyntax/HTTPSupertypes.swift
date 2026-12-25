@@ -641,12 +641,12 @@ extension HTTPDeclarationSurface {
     ///
     /// 소스에 주 선언이 없는 타입에 중첩한 이름은 소스 밖의 타입이라 따라가지 않는다.
     private func extendedTypes(
-        writtenAs chain: String, at site: HTTPExtensionSite, in lookup: HTTPSupertypeLookup
+        writtenAs chain: String, at site: HTTPExtensionSite, in lookup: HTTPSupertypeLookup,
+        following followed: Set<HTTPTypeAliasSite> = []
     ) -> Set<HTTPDeclaredType>? {
         let names = chain.split(separator: ".").map(String.init)
-        guard let first = names.first, var owners = extendedTypes(named: first, at: site, in: lookup) else {
-            return nil
-        }
+        guard let first = names.first,
+              var owners = extendedTypes(named: first, at: site, in: lookup, following: followed) else { return nil }
         for name in names.dropFirst() {
             var nested: Set<HTTPDeclaredType> = []
             for owner in owners.sorted() where isConcreteType(owner.chain) {
@@ -774,26 +774,44 @@ extension HTTPDeclarationSurface {
     /// 컴파일되는 빌드에 언제나 있는 것이 아니면, 그것이 없는 빌드에서는 같은 이름의 별칭이 가리키는 타입이다.
     /// `#if MOCK struct Alias<T> {} #else typealias Alias<U> = Parent<U> #endif` 밖의 `extension Alias` 는 MOCK 이
     /// 아닌 빌드에서 `Parent` 를 확장한다. 함께 컴파일될 수 있고 익스텐션의 머리에서 보이는 별칭의 대상을 모두 든다.
+    /// 그 이름이 프로토콜이어도 같다(`#if MOCK protocol Alias {} #else typealias Alias<U> = Parent<U> #endif`).
+    /// 프로토콜은 주 선언으로 세지 않아 언제나 있는지 모르므로 별칭을 늘 찾아본다.
+    ///
+    /// 별칭의 대상도 적힌 경로다. 별칭과 익스텐션이 함께 컴파일되는 가지에서 첫 이름부터 같은 방법으로 내려간다.
+    /// `#if MOCK extension Parent { struct Link {} } #else typealias Alias = Parent.Link #endif` 의 별칭은 그
+    /// `Link` 가 아니라 `Parent` 가 물려받은 `Root.Link` 를 가리킨다.
+    ///
+    /// - Parameter followed: 여기까지 따라온 별칭 선언들. 다시 만나면 되돌아오는 별칭이라 증명하지 못한 것이다.
     private func extendedTypes(
-        named name: String, at site: HTTPExtensionSite, in lookup: HTTPSupertypeLookup
+        named name: String, at site: HTTPExtensionSite, in lookup: HTTPSupertypeLookup,
+        following followed: Set<HTTPTypeAliasSite>
     ) -> Set<HTTPDeclaredType>? {
         guard case let .declared(first) = declaredType(writtenAs: name, at: site.path, in: lookup) else { return nil }
         if isDeclaredOnlyInOtherBranches(first, than: site) { return compiledOwners(of: first, at: site, in: lookup) }
         var owners: Set<HTTPDeclaredType> = [first]
-        let compiled = compiledPrimaries(of: first, with: site)
         // 주 선언이 언제나 있는 이름에 별칭을 또 선언하면 컴파일되지 않는다.
-        guard !compiled.isEmpty, !compiled.contains(where: \.isGuaranteed) else { return owners }
+        if compiledPrimaries(of: first, with: site).contains(where: \.isGuaranteed) { return owners }
         for alias in aliases(writtenAs: name) where site.isCompiled(with: alias.branches, at: alias.path) {
             let isVisible = isVisible(
                 alias.access, declaredIn: "", path: alias.path, from: "", path: site.path, in: lookup
             )
             guard isVisible != false else { continue }
-            guard let target = alias.target else { return nil }
+            guard let target = alias.target, !followed.contains(alias) else { return nil }
             switch qualifiedOwner(target, from: [], path: alias.path, in: lookup) {
             case let .declared(found): owners.insert(found)
             case .undeclared: owners.insert(self.type(target.joined(separator: "."), seenFrom: alias.path))
             case .unknown: return nil
             }
+            // 대상의 경로는 별칭과 익스텐션이 함께 있는 가지에서 다시 따라간다.
+            let declared = HTTPExtensionSite(
+                path: alias.path,
+                branches: alias.path == site.path ? site.branches.merging(alias.branches) { $1 } : alias.branches
+            )
+            let written = extendedTypes(
+                writtenAs: target.joined(separator: "."), at: declared, in: lookup, following: followed.union([alias])
+            )
+            guard let written else { return nil }
+            owners.formUnion(written)
         }
         return owners
     }

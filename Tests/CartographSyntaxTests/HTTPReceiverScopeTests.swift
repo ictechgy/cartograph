@@ -2827,4 +2827,135 @@ struct HTTPReceiverScopeTests {
             #expect(Self.channels(files: files) == [variant.isAliased ? generic.channel : "/items"])
         }
     }
+
+    @Test(
+        "익스텐션의 첫 이름이 빌드에 따라 프로토콜이거나 별칭이면 별칭이 가리키는 타입도 본다",
+        arguments: [("Paths", "Paths.users.rawValue"), ("V", "/items")],
+        [
+            (
+                parent: "struct Parent<GENERIC: Source> {}\n",
+                aliases: "#if MOCK\nprotocol Alias {}\n#else\ntypealias Alias<U: Source> = Parent<U>\n#endif\n"
+                    + "EXTENSION",
+                isAliased: true
+            ),
+            (
+                parent: "struct Parent<GENERIC: Source> {}\n",
+                aliases: "#if !MOCK\ntypealias Alias<U: Source> = Parent<U>\n#else\nprotocol Alias {}\n#endif\n"
+                    + "EXTENSION",
+                isAliased: true
+            ),
+            (
+                parent: "struct Parent<GENERIC: Source> {}\n",
+                aliases: "#if MOCK\nprotocol Alias {}\n#else\ntypealias Alias = Parent<Live>\n#endif\nEXTENSION",
+                isAliased: true
+            ),
+            (
+                parent: "struct Parent<GENERIC: Source> {}\n",
+                aliases: "#if MOCK\nprotocol Alias {}\n#else\ntypealias Alias<U: Source> = Parent<U>\n"
+                    + "EXTENSION#endif\n",
+                isAliased: true
+            ),
+            (
+                parent: "enum Outer { struct Parent<GENERIC: Source> {} }\n",
+                aliases: "#if MOCK\nprotocol Alias {}\n#else\ntypealias Alias<U: Source> = Outer.Parent<U>\n"
+                    + "#endif\nEXTENSION",
+                isAliased: true
+            ),
+            (
+                parent: "struct Parent<GENERIC: Source> {}\n",
+                aliases: "#if MOCK\nprotocol Alias {}\nEXTENSION#else\n"
+                    + "typealias Alias<U: Source> = Parent<U>\n#endif\n",
+                isAliased: false
+            ),
+            (
+                parent: "struct Parent<GENERIC: Source> {}\n", aliases: "protocol Alias {}\nEXTENSION",
+                isAliased: false
+            ),
+        ] as [(parent: String, aliases: String, isAliased: Bool)]
+    )
+    func firstNameWithAConditionalProtocolAndAnAlias(
+        generic: (name: String, channel: String), variant: (parent: String, aliases: String, isAliased: Bool)
+    ) {
+        // `#if MOCK protocol Alias {} #else typealias Alias<U> = Parent<U> #endif` 밖의 `extension Alias` 는 MOCK 에서
+        // 프로토콜을, 다른 빌드에서 `Parent<Paths>` 를 확장한다. 프로토콜은 주 선언으로 세지 않는다. 주 선언이 없다고
+        // 그 이름 하나로 정하면 `Parent` 의 `Paths` 를 놓쳐 MOCK 에서만 맞는 경로를 확정한다. 프로토콜과 같은 가지의
+        // 익스텐션이나 별칭이 없는 프로토콜의 익스텐션은 프로토콜의 것이다.
+        let shared = Self.types + Self.pathSources + "struct Unrelated<Paths: Source> {}\n"
+            + variant.parent.replacingOccurrences(of: "GENERIC", with: generic.name)
+        let use = Self.pathsFromAnExtension(of: "Alias", in: variant.aliases)
+        for files in [[shared + use], [shared, use], [use, shared]] {
+            #expect(Self.channels(files: files) == [variant.isAliased ? generic.channel : "/items"])
+        }
+    }
+
+    @Test(
+        "별칭의 대상에 적힌 경로도 별칭과 익스텐션이 함께 컴파일되는 가지에서 이름마다 다시 찾는다",
+        arguments: [("Paths", "Paths.users.rawValue"), ("V", "/items")],
+        [
+            (
+                root: "class Root { struct Link { struct Inner<GENERIC: Source> {} } }\n", extended: "Alias.Inner",
+                aliases: "#if MOCK\nextension Parent { struct Link { struct Inner<T: Source> {} } }\n"
+                    + "struct Alias { struct Inner<T: Source> {} }\n#else\ntypealias Alias = Parent.Link\n#endif\n"
+                    + "EXTENSION",
+                isInherited: true
+            ),
+            (
+                root: "class Root { struct Link { struct Inner<GENERIC: Source> {} } }\n", extended: "Alias.Inner",
+                aliases: "#if !MOCK\ntypealias Alias = Parent.Link\n#else\n"
+                    + "extension Parent { struct Link { struct Inner<T: Source> {} } }\n"
+                    + "struct Alias { struct Inner<T: Source> {} }\n#endif\nEXTENSION",
+                isInherited: true
+            ),
+            (
+                root: "class Root { struct Link { struct Inner<GENERIC: Source> {} } }\n", extended: "Alias.Inner",
+                aliases: "#if ALT\nextension Parent { struct Link { struct Inner<T: Source> {} } }\n#endif\n"
+                    + "#if MOCK\nstruct Alias { struct Inner<T: Source> {} }\n#else\n"
+                    + "typealias Alias = Parent.Link\n#endif\nEXTENSION",
+                isInherited: true
+            ),
+            (
+                root: "class Root { struct Link { struct Inner<GENERIC: Source> {} } }\n", extended: "Alias.Inner",
+                aliases: "#if ALT\nextension Parent { struct Link { struct Inner<T: Source> {} } }\n#endif\n"
+                    + "typealias Alias = Parent.Link\nEXTENSION",
+                isInherited: true
+            ),
+            (
+                root: "class Root { struct Link { struct Inner<GENERIC: Source> {} } }\n", extended: "Alias.Inner",
+                aliases: "extension Parent { struct Link { struct Inner<T: Source> {} } }\n"
+                    + "#if MOCK\nstruct Alias { struct Inner<T: Source> {} }\n#else\n"
+                    + "typealias Alias = Parent.Link\n#endif\nEXTENSION",
+                isInherited: false
+            ),
+            (
+                root: "class Root { struct Inner { struct Leaf<GENERIC: Source> {} } }\n", extended: "Alias",
+                aliases: "#if MOCK\nextension Parent { struct Inner { struct Leaf<T: Source> {} } }\n"
+                    + "struct Alias<T: Source> {}\n#else\ntypealias Alias<U: Source> = Parent.Inner.Leaf<U>\n"
+                    + "#endif\nEXTENSION",
+                isInherited: true
+            ),
+            (
+                root: "class Root { struct Inner { struct Leaf<GENERIC: Source> {} } }\n", extended: "Alias",
+                aliases: "extension Parent { struct Inner { struct Leaf<T: Source> {} } }\n"
+                    + "#if MOCK\nstruct Alias<T: Source> {}\n#else\n"
+                    + "typealias Alias<U: Source> = Parent.Inner.Leaf<U>\n#endif\nEXTENSION",
+                isInherited: false
+            ),
+        ] as [(root: String, extended: String, aliases: String, isInherited: Bool)]
+    )
+    func aliasTargetPathIsFollowedInTheBranchOfTheAlias(
+        generic: (name: String, channel: String),
+        variant: (root: String, extended: String, aliases: String, isInherited: Bool)
+    ) {
+        // `#else` 의 `typealias Alias = Parent.Link` 는 `#if MOCK` 안의 `extension Parent { struct Link }` 와 함께
+        // 컴파일되지 않는다. 그 가지에서 `Parent.Link` 는 `Parent` 가 물려받은 `Root.Link` 이고 `extension
+        // Alias.Inner` 는 `Root.Link.Inner<Paths>` 를 확장한다. 가지를 보지 않고 `Parent.Link` 하나로 정하면 MOCK
+        // 에서만 맞는 경로를 확정한다. `Parent.Link` 가 별칭과 무관한 `#if ALT` 안에 있으면 빌드에 따라 둘 다다.
+        // 언제나 있는 `Parent.Link` 는 `Root.Link` 를 가린다.
+        let shared = Self.types + Self.pathSources + "struct Unrelated<Paths: Source> {}\n"
+            + variant.root.replacingOccurrences(of: "GENERIC", with: generic.name) + "class Parent: Root {}\n"
+        let use = Self.pathsFromAnExtension(of: variant.extended, in: variant.aliases)
+        for files in [[shared + use], [shared, use], [use, shared]] {
+            #expect(Self.channels(files: files) == [variant.isInherited ? generic.channel : "/items"])
+        }
+    }
 }
