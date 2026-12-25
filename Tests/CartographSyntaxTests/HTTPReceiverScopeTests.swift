@@ -2059,4 +2059,54 @@ struct HTTPReceiverScopeTests {
             #expect(Self.channels(files: files) == ["/items"])
         }
     }
+
+    @Test(
+        "`#if` 가지 안의 지역 함수에서 만든 수신자는 그 `#if` 뒤의 이름으로 다른 가지의 지역 함수를 고르지 않는다",
+        arguments: [
+            (body: "#if DEBUG\n    FACTORY\n    #else\n    DISPATCH\n    #endif", channels: ["/items"]),
+            (body: "#if !DEBUG\n    DISPATCH\n    #else\n    FACTORY\n    #endif", channels: ["/items"]),
+            (
+                body: "#if DEBUG\n    FACTORY\n    #elseif os(macOS)\n    DISPATCH\n    #else\n"
+                    + "    let client = APIClient()\n    client.send(\"/other\")\n    #endif",
+                channels: ["/items", "/other"]
+            ),
+            (
+                body: "#if os(macOS)\n    #if DEBUG\n    FACTORY\n    #else\n    DISPATCH\n    #endif\n    #endif",
+                channels: ["/items"]
+            ),
+            (
+                body: "#if DEBUG\n    func `APIClient`() -> LocalBus { LocalBus() }\n    #else\n    DISPATCH\n"
+                    + "    #endif",
+                channels: ["/items"]
+            ),
+            (
+                body: "#if DEBUG\n    FACTORY\n    #else\n    var client: APIClient { APIClient() }\n"
+                    + "    client.send(\"/items\")\n    #endif",
+                channels: ["/items"]
+            ),
+            (
+                body: "#if DEBUG\n    FACTORY\n    DISPATCH\n    #else\n    let client = APIClient()\n"
+                    + "    client.send(\"/other\")\n    #endif",
+                channels: ["/other"]
+            ),
+            (body: "DISPATCH\n    #if DEBUG\n    FACTORY\n    #endif", channels: []),
+        ] as [(body: String, channels: [String])]
+    )
+    func localFunctionInsideABranchLooksPastItsOwnConditional(variant: (body: String, channels: [String])) {
+        // `#else` 가지의 `dispatch()` 안에서 부른 `APIClient()` 는 블록 어디서 선언한 지역 함수든 볼 수 있어 뒤에
+        // 선언한 것도 찾는다. `#if` 가 끝난 자리에 둔 이름은 그 `#if` 의 가지들이 선언한 것을 합친 것이라, 그것을 고르면
+        // 함께 컴파일되지 않는 `#if DEBUG` 가지의 `func APIClient() -> LocalBus` 로 읽어 실제 호출을 놓친다.
+        // 같은 가지의 지역 함수와 `#if` 밖에서 부른 호출은 그대로 그 지역 함수를 부를 수 있다.
+        let body = variant.body
+            .replacingOccurrences(of: "FACTORY", with: "func APIClient() -> LocalBus { LocalBus() }")
+            .replacingOccurrences(
+                of: "DISPATCH",
+                with: "func dispatch() {\n        let client = APIClient()\n        client.send(\"/items\")\n    }\n"
+                    + "    dispatch()"
+            )
+        let use = "func request() {\n    \(body)\n}\n"
+        for files in [[Self.types + use], [Self.types, use], [use, Self.types]] {
+            #expect(Self.channels(files: files) == variant.channels)
+        }
+    }
 }

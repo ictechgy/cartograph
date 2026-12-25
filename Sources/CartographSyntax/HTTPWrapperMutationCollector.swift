@@ -228,6 +228,8 @@ private enum HTTPNameScope {
         /// 선언을 감싼 `#if` 마다 그 선언이 든 가지. 블록 처음부터 보이는 지역 함수에만 적는다. 같은 `#if` 의 다른
         /// 가지에서는 이 선언이 컴파일되지 않는다.
         var branches: [SyntaxIdentifier: SyntaxIdentifier] = [:]
+        /// `#if` 가 끝난 뒤의 이름을 나타내려고 만든 선언이면 그 `#if`. 그 `#if` 안에서 쓴 자리의 이름은 아니다.
+        var conditional: SyntaxIdentifier?
 
         /// `branches` 가지들에 든 자리에서 이 선언이 함께 컴파일될 수 있는지. 빌드 조건은 풀지 않는다.
         func isCompiled(within branches: [SyntaxIdentifier: SyntaxIdentifier]) -> Bool {
@@ -313,7 +315,10 @@ private enum HTTPNameScope {
         let isDeclared = conditional.clauses.contains { clause in
             clause.elements?.as(CodeBlockItemListSyntax.self).map { !callableDeclarations(of: name, in: $0).isEmpty } == true
         }
-        return isDeclared ? [Declaration(values: values(after: conditional, statement), start: statement.endPosition)] : []
+        guard isDeclared else { return [] }
+        return [Declaration(
+            values: values(after: conditional, statement), start: statement.endPosition, conditional: conditional.id
+        )]
     }
 
     /// `#if` 뒤에서 이름은 빌드가 고른 가지의 끝에서 보이던 것이다. `#else` 가 없으면 아무 가지도 고르지 않는 빌드가 있다.
@@ -695,9 +700,12 @@ struct HTTPFunctionNameScope {
         // 선언은 한 번 모아 다시 쓰므로 쓴 자리마다 가른다.
         var enclosing: [SyntaxIdentifier: SyntaxIdentifier]?
         func isCompiled(_ declaration: HTTPNameScope.Declaration) -> Bool {
-            guard !declaration.branches.isEmpty else { return true }
+            guard !declaration.branches.isEmpty || declaration.conditional != nil else { return true }
             let branches = enclosing ?? HTTPNameScope.branches(around: reference.node)
             enclosing = branches
+            // `#if` 뒤의 이름은 그 `#if` 안의 자리에서는 아직 없다. 가지 안의 지역 함수가 뒤에 선언한 이름을 찾을 때
+            // 자기를 감싼 `#if` 의 것을 고르면 다른 가지의 선언을 다시 들인다.
+            if let conditional = declaration.conditional, branches[conditional] != nil { return false }
             return declaration.isCompiled(within: branches)
         }
         while let parent = current.parent, HTTPSyntax.typeName(of: parent) == nil {

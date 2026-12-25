@@ -2102,6 +2102,19 @@ struct HTTPStoredPropertyTests {
                     + "    #else\n    _ = Endpoint(.users)\n    #endif\n    _ = Endpoint(.users)\n    #endif",
                 hosts: ["api.example.com", nil]
             ),
+            (
+                parameters: "",
+                body: "#if DEBUG\n    func Endpoint(_ value: Live) -> String { value.rawValue }\n"
+                    + "    _ = Endpoint(.users)\n    #else\n    func make() { _ = Endpoint(.users) }\n"
+                    + "    make()\n    #endif",
+                hosts: [nil, "api.example.com"]
+            ),
+            (
+                parameters: "",
+                body: "func make() { _ = Endpoint(.users) }\n    make()\n    #if DEBUG\n"
+                    + "    func Endpoint(_ value: Live) -> String { value.rawValue }\n    #endif",
+                hosts: [nil]
+            ),
         ] as [(parameters: String, body: String, hosts: [String?])]
     )
     func constructorNameHiddenOnlyWhereTheLocalValueIsVisible(
@@ -2113,6 +2126,7 @@ struct HTTPStoredPropertyTests {
         // 지역 함수는 `#if` 가지 안에 선언했어도 블록 어디서나 보여, 호출보다 아래에 있어도 그 호출이 부르는 이름이다.
         // `#if` 안의 값은 선언한 뒤에야 보인다. `#if DEBUG` 가지의 지역 함수는 같은 `#if` 의 `#else` 가지와 함께
         // 컴파일되지 않아 거기서 부른 호출을 가리지 않는다. `#if` 밖의 호출은 그 가지를 고른 빌드가 있어 계속 가린다.
+        // `#else` 가지의 지역 함수 안에서 부른 호출도 같다. 그 `#if` 가 끝난 뒤의 이름을 뒤에 선언한 것으로 고르지 않는다.
         let use = "func load(\(variant.parameters)) {\n    \(variant.body)\n}\n"
         let types = Self.namesakes(label: "_")
         for files in [[types + use], [types, use], [use, types]] {
