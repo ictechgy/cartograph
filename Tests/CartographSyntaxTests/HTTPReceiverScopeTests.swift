@@ -2470,4 +2470,165 @@ struct HTTPReceiverScopeTests {
             #expect(Self.channels(files: files) == [variant.channels.otherFile])
         }
     }
+
+    @Test(
+        "같은 파일의 다른 가지가 같은 중첩 타입을 다른 접근 수준으로 선언해도 이 가지의 선언에 적힌 수준으로 본다",
+        arguments: [
+            (debug: "private ", current: "", channel: "/items"),
+            (debug: "private ", current: "fileprivate ", channel: "/items"),
+            (debug: "", current: "private ", channel: "Paths.users.rawValue"),
+            (debug: "fileprivate ", current: "private ", channel: "Paths.users.rawValue"),
+        ] as [(debug: String, current: String, channel: String)]
+    )
+    func accessLevelOfTheNestedTypeCompiledWithTheExtension(
+        variant: (debug: String, current: String, channel: String)
+    ) {
+        // `#else` 의 `Box.Inner` 는 그 가지의 `Base.Inner<T>` 다. 접근 수준을 파일과 이름으로 다시 찾으면 `#if DEBUG`
+        // 가지의 `private` 이 섞여 보이는 선언을 보이는지 모르는 것으로 읽고 `Parent.Inner<Paths>` 까지 올라간다.
+        // 거꾸로 이 가지의 선언이 `private` 이면 다른 가지의 수준과 무관하게 `Parent.Inner<Paths>` 다.
+        let shared = Self.types + Self.pathSources + "class Parent { struct Inner<Paths: Source> {} }\n"
+        let conditional = Self.pathsFromAnExtension(
+            of: "Box.Inner",
+            in: "#if DEBUG\nclass Box { struct Inner {} }\n"
+                + "class Base: Parent { \(variant.debug)struct Inner<T: Source> {} }\n#else\n"
+                + "class Base: Parent { \(variant.current)struct Inner<T: Source> {} }\nclass Box: Base {}\n"
+                + "EXTENSION#endif\n"
+        )
+        for files in [[shared + conditional], [shared, conditional], [conditional, shared]] {
+            #expect(Self.channels(files: files) == [variant.channel])
+        }
+    }
+
+    @Test(
+        "별칭으로 적은 익스텐션은 자기 가지에서 함께 컴파일되지 않는 같은 이름의 타입을 확장하지 않는다",
+        arguments: [("Paths", "Paths.users.rawValue"), ("T", "/items")],
+        [
+            (
+                aliases: "#if MOCK\nstruct Alias {}\n#else\ntypealias Alias<U: Source> = Box<U>\n"
+                    + "extension Alias { struct Inner {} }\n#endif\n",
+                isDeclaredDirectly: true
+            ),
+            (
+                aliases: "#if !MOCK\ntypealias Alias<U: Source> = Box<U>\nextension Alias { struct Inner {} }\n"
+                    + "#else\nstruct Alias {}\n#endif\n",
+                isDeclaredDirectly: true
+            ),
+            (
+                aliases: "#if MOCK\nstruct Alias {}\n#else\ntypealias Alias<U: Source> = Box<U>\n#endif\n",
+                isDeclaredDirectly: false
+            ),
+            (
+                aliases: "#if MOCK\nstruct Alias {}\n#else\ntypealias Alias<U: Source> = Box<U>\n"
+                    + "extension Alias { struct Other {} }\n#endif\n",
+                isDeclaredDirectly: false
+            ),
+            (
+                aliases: "#if MOCK\nstruct Alias {}\nextension Alias { struct Inner {} }\n#else\n"
+                    + "typealias Alias<U: Source> = Box<U>\n#endif\n",
+                isDeclaredDirectly: false
+            ),
+        ] as [(aliases: String, isDeclaredDirectly: Bool)]
+    )
+    func aliasExtensionInABranchWithoutTheNamesakeType(
+        generic: (name: String, channel: String), variant: (aliases: String, isDeclaredDirectly: Bool)
+    ) {
+        // `extension Box.Inner` 는 MOCK 과 그 밖의 빌드에서 모두 컴파일되지만 `extension Alias` 는 `struct Alias {}`
+        // 와 함께 컴파일되지 않는다. 그 `struct` 가 `extension Box.Inner` 와 함께 컴파일될 수 있다고 `extension Alias`
+        // 를 그 `struct` 의 익스텐션으로 읽으면, 별칭을 거쳐 `Box<Paths>` 에 직접 중첩한 `Inner` 를 놓치고
+        // `Base.Inner` 로 확정한다. `struct Alias {}` 와 같은 가지의 `extension Alias` 는 그 `struct` 를 확장한다.
+        let shared = Self.types + Self.pathSources + "class Base { struct Inner {} }\n"
+        let conditional = Self.pathsFromAnExtension(
+            of: "Box.Inner",
+            in: "#if DEBUG\nclass Box { struct Inner {} }\n#else\nclass Box<\(generic.name): Source>: Base {}\n"
+                + variant.aliases + "EXTENSION#endif\n"
+        )
+        for files in [[shared + conditional], [shared, conditional], [conditional, shared]] {
+            #expect(Self.channels(files: files) == [variant.isDeclaredDirectly ? generic.channel : "/items"])
+        }
+    }
+
+    @Test(
+        "익스텐션의 머리에서 볼 수 없는 별칭은 물려받은 같은 이름의 중첩 타입을 가리지 않는다",
+        arguments: [(parent: "Paths", standin: "T"), (parent: "T", standin: "Paths")],
+        [
+            (box: "class Box: Parent { private typealias Inner = Standin }\n", isAliased: false),
+            (box: "class Box: Parent {}\nextension Box { private typealias Inner = Standin }\n", isAliased: false),
+            (box: "class Box: Parent { fileprivate typealias Inner = Standin }\n", isAliased: true),
+            (box: "class Box: Parent {}\nextension Box { fileprivate typealias Inner = Standin }\n", isAliased: true),
+            (box: "class Box: Parent { typealias Inner = Standin }\n", isAliased: true),
+            (box: "class Box: Parent {}\n", isAliased: false),
+        ] as [(box: String, isAliased: Bool)]
+    )
+    func inaccessibleAliasDoesNotHideTheInheritedNestedType(
+        generic: (parent: String, standin: String), variant: (box: String, isAliased: Bool)
+    ) {
+        // 파일 최상위의 `extension Box.Inner` 는 `Box` 안의 `private typealias Inner` 를 보지 못해 `Parent.Inner` 를
+        // 확장한다. 같은 파일이라고 `fileprivate` 처럼 통과시키면 `Standin` 으로 확정한다. 같은 파일의 `fileprivate`
+        // 과 접근 수준을 적지 않은 별칭은 `Standin` 이다.
+        let shared = Self.types + Self.pathSources
+            + "class Parent { struct Inner<\(generic.parent): Source> {} }\n"
+            + "struct Standin<\(generic.standin): Source> {}\n"
+        let conditional = Self.pathsFromAnExtension(
+            of: "Box.Inner", in: "#if DEBUG\nclass Box { struct Inner {} }\n#else\n\(variant.box)EXTENSION#endif\n"
+        )
+        let extended = variant.isAliased ? generic.standin : generic.parent
+        for files in [[shared + conditional], [shared, conditional], [conditional, shared]] {
+            #expect(Self.channels(files: files) == [extended == "Paths" ? "Paths.users.rawValue" : "/items"])
+        }
+    }
+
+    @Test(
+        "직접 선언한 중첩 타입이 익스텐션에서 언제나 보이는 것이 아니면 물려받은 같은 이름도 본다",
+        arguments: [(parent: "Paths", direct: "T"), (parent: "T", direct: "Paths")],
+        [
+            (
+                box: "class Box: Parent {}\n#if MOCK\nextension Box { struct Inner<DIRECT: Source> {} }\n#endif\n",
+                extends: (direct: true, inherited: true)
+            ),
+            (
+                box: "#if MOCK\nclass Box: Parent { struct Inner<DIRECT: Source> {} }\n#else\n"
+                    + "class Box: Parent {}\n#endif\n",
+                extends: (direct: true, inherited: true)
+            ),
+            (
+                box: "class Box: Parent { private struct Inner<DIRECT: Source> {} }\n",
+                extends: (direct: false, inherited: true)
+            ),
+            (
+                box: "class Box: Parent {}\nextension Box { private struct Inner<DIRECT: Source> {} }\n",
+                extends: (direct: false, inherited: true)
+            ),
+            (
+                box: "class Box: Parent { fileprivate struct Inner<DIRECT: Source> {} }\n",
+                extends: (direct: true, inherited: false)
+            ),
+            (
+                box: "class Box: Parent { struct Inner<DIRECT: Source> {} }\n",
+                extends: (direct: true, inherited: false)
+            ),
+            (
+                box: "class Box: Parent {}\nextension Box { struct Inner<DIRECT: Source> {} }\n",
+                extends: (direct: true, inherited: false)
+            ),
+            (box: "class Box: Parent {}\n", extends: (direct: false, inherited: true)),
+        ] as [(box: String, extends: (direct: Bool, inherited: Bool))]
+    )
+    func directNestedTypeThatIsNotAlwaysVisible(
+        generic: (parent: String, direct: String), variant: (box: String, extends: (direct: Bool, inherited: Bool))
+    ) {
+        // `#if MOCK` 안의 `extension Box { struct Inner<T> {} }` 는 MOCK 빌드에만 있어 다른 빌드의 `Box.Inner` 는
+        // 물려받은 `Parent.Inner<Paths>` 다. `private struct Inner<T>` 는 파일 최상위의 `extension Box.Inner` 에서
+        // 보이지 않아 어느 빌드에서나 `Parent.Inner<Paths>` 다. 직접 선언이 있다는 것만 보고 그 선언의 매개변수만
+        // 읽으면 `Paths` 를 모듈의 타입으로 확정한다. 언제나 있고 보이는 직접 선언은 `Parent.Inner` 를 가린다.
+        let shared = Self.types + Self.pathSources
+            + "class Parent { struct Inner<\(generic.parent): Source> {} }\n"
+        let use = Self.pathsFromAnExtension(
+            of: "Box.Inner", in: variant.box.replacingOccurrences(of: "DIRECT", with: generic.direct) + "EXTENSION"
+        )
+        let isGeneric = (variant.extends.direct && generic.direct == "Paths")
+            || (variant.extends.inherited && generic.parent == "Paths")
+        for files in [[shared + use], [shared, use], [use, shared]] {
+            #expect(Self.channels(files: files) == [isGeneric ? "Paths.users.rawValue" : "/items"])
+        }
+    }
 }

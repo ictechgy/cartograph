@@ -47,6 +47,9 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         let kind: PrimaryTypeKind
         /// 주 선언이 있는 파일. 모르면 빈 문자열이다.
         let path: String
+        /// 이 선언에 적힌 접근 수준. 같은 파일의 다른 `#if` 가지가 같은 사슬을 다른 수준으로 선언할 수 있어
+        /// 파일과 사슬만으로 `typeAccess` 에서 다시 찾지 않는다.
+        let access: HTTPCallableTraits.Access
         /// 주 선언이 `#if` 안에 있어 빌드에 따라 없을 수 있는지.
         let isConditional: Bool
         /// 주 선언이 적은 제네릭 매개변수 이름. 익스텐션에는 적히지 않아 그 타입의 익스텐션에서 이것으로 찾는다.
@@ -130,6 +133,9 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     /// 정해진다. `private class Network: Actual {}` 의 `extension Network.Provider` 는 다른 파일에서도
     /// `Actual.Provider` 의 익스텐션이다.
     var extensionPaths: [String: Set<String>] = [:]
+    /// 익스텐션에 적힌 타입 사슬 → 그 익스텐션마다의 자리. `#if MOCK struct Alias {} #else typealias Alias = Box …
+    /// extension Alias {} #endif` 의 익스텐션은 그 `struct` 와 함께 컴파일되지 않는다. 파일만으로는 가릴 수 없다.
+    var extensionSites: [String: Set<HTTPExtensionSite>] = [:]
     /// `declarations(source:path:)` 로 표면을 만든 파일 경로. 스캔은 여기 있는 파일의 선언을 다시 합치지 않는다.
     /// 경로 없이 만든 표면은 위치로 파일을 가를 수 없어 기록하지 않는다.
     var sourcePaths: Set<String> = []
@@ -165,6 +171,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         typeSites.merge(other.typeSites) { $0.start <= $1.start ? $0 : $1 }
         typeAccess.merge(other.typeAccess) { $0.union($1) }
         extensionPaths.merge(other.extensionPaths) { $0.union($1) }
+        extensionSites.merge(other.extensionSites) { $0.union($1) }
         typeStarts.merge(other.typeStarts) { $0.union($1) }
         memberTypes.merge(other.memberTypes) { $0.union($1) }
         memberKinds.merge(other.memberKinds) { $0.union($1) }
@@ -418,7 +425,8 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     }
 
     fileprivate typealias PrimarySite = (
-        path: String, isConditional: Bool, genericParameters: Set<String>, branches: [Int: Int]
+        path: String, access: HTTPCallableTraits.Access, isConditional: Bool, genericParameters: Set<String>,
+        branches: [Int: Int]
     )
 
     private mutating func addPrimaryType(
@@ -426,8 +434,8 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         inheritance: [InheritedType]? = nil, memberwise: HTTPMemberwiseInitializer? = nil
     ) {
         primaryDeclarations[chain.joined(separator: "."), default: []].insert(PrimaryDeclaration(
-            kind: kind, path: site.path, isConditional: site.isConditional, genericParameters: site.genericParameters,
-            branches: site.branches,
+            kind: kind, path: site.path, access: site.access, isConditional: site.isConditional,
+            genericParameters: site.genericParameters, branches: site.branches,
             declaresInitializer: members.members.contains { $0.decl.is(InitializerDeclSyntax.self) },
             inheritance: inheritance, memberwise: memberwise
         ))
@@ -463,13 +471,25 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         primaryDeclarations(of: type).filter { site.isCompiled(with: $0.branches, at: $0.path) }
     }
 
-    /// 그 사슬의 주 선언 가운데 `site` 의 익스텐션과 함께 컴파일될 수 있는 것마다, 그 선언이 있는 파일과 익스텐션이
-    /// 컴파일되는 빌드에 언제나 있는 선언인지.
-    func compiledPrimaries(
-        of chain: String, with site: HTTPExtensionSite
-    ) -> [(path: String, isGuaranteed: Bool)] {
-        primaryDeclarations[chain, default: []].filter { site.isCompiled(with: $0.branches, at: $0.path) }
-            .map { ($0.path, site.guarantees($0.branches, at: $0.path)) }
+    /// 그 사슬의 주 선언 가운데 `site` 의 익스텐션과 함께 컴파일될 수 있는 것들.
+    func compiledPrimaries(of chain: String, with site: HTTPExtensionSite) -> [HTTPCompiledPrimary] {
+        compiled(primaryDeclarations[chain, default: []], with: site)
+    }
+
+    /// 그 타입의 주 선언 가운데 `site` 의 익스텐션과 함께 컴파일될 수 있는 것들.
+    func compiledPrimaries(of type: HTTPDeclaredType, with site: HTTPExtensionSite) -> [HTTPCompiledPrimary] {
+        compiled(primaryDeclarations(of: type), with: site)
+    }
+
+    private func compiled(
+        _ declarations: Set<PrimaryDeclaration>, with site: HTTPExtensionSite
+    ) -> [HTTPCompiledPrimary] {
+        declarations.filter { site.isCompiled(with: $0.branches, at: $0.path) }.map {
+            HTTPCompiledPrimary(
+                path: $0.path, access: $0.access, genericParameters: $0.genericParameters,
+                isGuaranteed: site.guarantees($0.branches, at: $0.path)
+            )
+        }
     }
 
     /// 그 타입의 주 선언이 있지만 모두 `site` 의 익스텐션과 함께 컴파일되지 않는 가지의 것인지.
@@ -478,16 +498,6 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     /// `Box` 는 그 `struct` 가 아니다. 그 선언의 제네릭 매개변수만 빼고 `Box` 를 제네릭 없는 타입으로 읽으면 안 된다.
     func isDeclaredOnlyInOtherBranches(_ type: HTTPDeclaredType, than site: HTTPExtensionSite) -> Bool {
         !primaryDeclarations(of: type).isEmpty && primaryDeclarations(of: type, compiledWith: site).isEmpty
-    }
-
-    /// 그 타입의 주 선언이 적은 제네릭 매개변수 이름. 감싸는 타입의 것은 들지 않는다.
-    func genericParameters(of type: HTTPDeclaredType, compiledWith site: HTTPExtensionSite) -> Set<String> {
-        primaryDeclarations(of: type, compiledWith: site).reduce(into: []) { $0.formUnion($1.genericParameters) }
-    }
-
-    /// 그 타입의 주 선언이 있는 파일들. 중첩 타입을 감싸는 이름은 그 파일에 적힌 대로 푼다.
-    func primaryPaths(of type: HTTPDeclaredType, compiledWith site: HTTPExtensionSite) -> Set<String> {
-        Set(primaryDeclarations(of: type, compiledWith: site).map(\.path))
     }
 
     /// 같은 타입이 여러 번 선언됐는지. 그렇다면 여기 모인 멤버가 한 타입에 함께 있다고 볼 수 없다. 파일마다 따로
@@ -926,7 +936,11 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
 
     /// 방금 쌓은 주 선언의 자리. 제네릭 매개변수는 그 선언이 적은 것이다.
     private func primarySite(of node: some SyntaxProtocol) -> HTTPDeclarationSurface.PrimarySite {
-        (recorder.path, conditionalDepth > 0, genericTypeNames.last ?? [], HTTPSyntax.conditionalBranches(around: node))
+        let modifiers = node.asProtocol(WithModifiersSyntax.self)?.modifiers ?? []
+        return (
+            recorder.path, .readable(modifiers, of: node), conditionalDepth > 0, genericTypeNames.last ?? [],
+            HTTPSyntax.conditionalBranches(around: node)
+        )
     }
 
     private func push(
@@ -947,6 +961,9 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
         surface.addSupertypes(inheritance, to: chain, isExtension: isExtension, path: recorder.path)
         if isExtension {
             surface.extensionPaths[chain.joined(separator: "."), default: []].insert(recorder.path)
+            surface.extensionSites[chain.joined(separator: "."), default: []].insert(
+                HTTPExtensionSite(path: recorder.path, branches: HTTPSyntax.conditionalBranches(around: node))
+            )
         } else {
             let modifiers = node.asProtocol(WithModifiersSyntax.self)?.modifiers ?? []
             surface.typeAccess[chain.joined(separator: "."), default: []].insert(

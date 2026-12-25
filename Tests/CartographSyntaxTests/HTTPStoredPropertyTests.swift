@@ -2482,6 +2482,83 @@ struct HTTPStoredPropertyTests {
         }
     }
 
+    @Test(
+        "중첩 타입의 익스텐션은 그 머리에서 언제나 보이는 선언과 별칭만 그 이름이 가리키는 것으로 읽는다",
+        arguments: [
+            (
+                shared: "class Parent { struct Inner<Other: Namespace> {} }\n",
+                use: "#if DEBUG\nclass Box { struct Inner {} }\n"
+                    + "class Base: Parent { private struct Inner<T: Namespace> {} }\n#else\n"
+                    + "class Base: Parent { struct Inner<T: Namespace> {} }\nclass Box: Base {}\nEXTENSION#endif\n",
+                host: "api.example.com"
+            ),
+            (
+                shared: "class Parent { struct Inner<Other: Namespace> {} }\n",
+                use: "#if DEBUG\nclass Box { struct Inner {} }\n"
+                    + "class Base: Parent { struct Inner<T: Namespace> {} }\n#else\n"
+                    + "class Base: Parent { private struct Inner<T: Namespace> {} }\nclass Box: Base {}\n"
+                    + "EXTENSION#endif\n",
+                host: nil
+            ),
+            (
+                shared: "class Base { struct Inner {} }\n",
+                use: "#if DEBUG\nclass Box { struct Inner {} }\n#else\nclass Box<Other: Namespace>: Base {}\n"
+                    + "#if MOCK\nstruct Alias {}\n#else\ntypealias Alias<U: Namespace> = Box<U>\n"
+                    + "extension Alias { struct Inner {} }\n#endif\nEXTENSION#endif\n",
+                host: nil
+            ),
+            (
+                shared: "class Base { struct Inner {} }\n",
+                use: "#if DEBUG\nclass Box { struct Inner {} }\n#else\nclass Box<Other: Namespace>: Base {}\n"
+                    + "#if MOCK\nstruct Alias {}\n#else\ntypealias Alias<U: Namespace> = Box<U>\n#endif\n"
+                    + "EXTENSION#endif\n",
+                host: "api.example.com"
+            ),
+            (
+                shared: "class Parent { struct Inner<Other: Namespace> {} }\nstruct Standin<T: Namespace> {}\n",
+                use: "#if DEBUG\nclass Box { struct Inner {} }\n#else\n"
+                    + "class Box: Parent { private typealias Inner = Standin }\nEXTENSION#endif\n",
+                host: nil
+            ),
+            (
+                shared: "class Parent { struct Inner<Other: Namespace> {} }\nstruct Standin<T: Namespace> {}\n",
+                use: "#if DEBUG\nclass Box { struct Inner {} }\n#else\n"
+                    + "class Box: Parent { fileprivate typealias Inner = Standin }\nEXTENSION#endif\n",
+                host: "api.example.com"
+            ),
+            (
+                shared: "class Parent { struct Inner<Other: Namespace> {} }\n",
+                use: "class Box: Parent {}\n#if MOCK\nextension Box { struct Inner<T: Namespace> {} }\n#endif\n"
+                    + "EXTENSION",
+                host: nil
+            ),
+            (
+                shared: "class Parent { struct Inner<Other: Namespace> {} }\n",
+                use: "class Box: Parent { private struct Inner<T: Namespace> {} }\nEXTENSION", host: nil
+            ),
+            (
+                shared: "class Parent { struct Inner<Other: Namespace> {} }\n",
+                use: "class Box: Parent { struct Inner<T: Namespace> {} }\nEXTENSION", host: "api.example.com"
+            ),
+        ] as [(shared: String, use: String, host: String?)]
+    )
+    func extensionOfANestedTypeThatIsNotAlwaysVisible(variant: (shared: String, use: String, host: String?)) {
+        // 접근 수준은 이 가지의 선언에 적힌 것으로 본다. 다른 가지의 `private struct Inner` 는 이 가지의
+        // `Base.Inner<T>` 를 가리지 않는다. `struct Alias {}` 와 함께 컴파일되지 않는 `extension Alias` 는 별칭을 거쳐
+        // `Box<Other>` 에 `Inner` 를 직접 중첩한다. `private typealias Inner` 와 `private struct Inner` 는 파일
+        // 최상위의 익스텐션에서 보이지 않고, `#if MOCK` 안의 직접 선언은 다른 빌드에 없어 `Parent.Inner<Other>` 가
+        // 남는다. 어느 쪽이든 `Other.Endpoint` 를 모듈의 타입으로 읽으면 `init(path: Old)` 의 URL 을 확정한다.
+        let shared = Self.associatedNamesake + variant.shared
+        let use = variant.use.replacingOccurrences(
+            of: "EXTENSION",
+            with: "extension Box.Inner {\n    static func build() -> String {\n"
+                + "        Other.Endpoint(path: .users).route\n    }\n}\n"
+        )
+        for files in [[shared + use], [shared, use], [use, shared]] {
+            #expect(Self.authorities(Self.scan(files: files, pathArg: .init(label: "path"))) == [variant.host])
+        }
+    }
+
     @Test("다른 파일의 `#if` 가지에 든 주 선언의 제네릭 매개변수는 빌드 조건을 견주지 않고 본다")
     func genericParameterOfAConditionalPrimaryDeclarationInAnotherFile() {
         // 다른 파일의 `#if DEBUG` 와 이 파일의 `#if !DEBUG` 가 함께 컴파일되는지는 조건을 풀어야 안다. 풀지 않으므로
