@@ -163,6 +163,8 @@ final class HTTPSupertypeLookup {
     private var reentered = Int.max
     /// 상위 타입을 실제로 계산한 횟수. 타입마다 한 번을 넘지 않아야 한다.
     fileprivate(set) var computations = 0
+    /// 익스텐션이 확장한 타입의 제네릭 매개변수를 찾느라 주 선언을 본 횟수. 타입마다 한 번을 넘지 않아야 한다.
+    fileprivate(set) var genericParameterVisits = 0
 
     /// 단계 하나를 푼다. 끝난 것은 다시 풀지 않고, 풀고 있는 것을 다시 만나면 `cyclic` 을 답으로 준다.
     ///
@@ -563,44 +565,71 @@ extension HTTPDeclarationSurface {
     /// `extension Endpoint` 가 적은 `Other.Endpoint` 는 모듈의 `Other` 가 아니다. 익스텐션이 확장하는 주 선언과 그것을
     /// 감싸는 타입의 선언만 본다. 다른 파일이 같은 표기로 선언한 `private struct Endpoint<Other>` 는 이 익스텐션의
     /// 타입이 아니다. 별칭을 거쳐 무엇을 확장하는지 풀지 못하면 소스의 어느 타입이든 적은 이름을 모두 든다.
+    ///
+    /// - Parameter lookup: 이 물음 하나가 쓰는 상태. 다른 이름이나 다른 익스텐션의 물음과 함께 쓰지 않는다.
     func extendedTypeMayDeclareGenericParameter(
-        _ name: String, extensionOf chain: String, at site: HTTPExtensionSite
+        _ name: String, extensionOf chain: String, at site: HTTPExtensionSite,
+        in lookup: HTTPSupertypeLookup = HTTPSupertypeLookup()
     ) -> Bool {
-        guard case let .declared(type) = declaredType(writtenAs: chain, at: site.path) else {
+        guard case let .declared(type) = declaredType(writtenAs: chain, at: site.path, in: lookup) else {
             return placeholderTypeNames.contains(name)
         }
-        return mayDeclareGenericParameter(name, in: type, compiledWith: site, enclosedBy: [])
+        var search = GenericParameterSearch(name: name, site: site, lookup: lookup)
+        return mayDeclareGenericParameter(in: type, &search)
+    }
+
+    /// 익스텐션 하나에서 이름 하나를 찾는 물음이 쓰는 상태.
+    private struct GenericParameterSearch {
+        let name: String
+        let site: HTTPExtensionSite
+        let lookup: HTTPSupertypeLookup
+        /// 답을 낸 타입. 여러 파일이 같은 중첩 선언을 조건부로 두면 감싸는 타입을 파일마다 다시 만난다. 다시 풀면
+        /// 한 단계마다 파일 수만큼 곱해진다.
+        var known: [HTTPDeclaredType: Bool] = [:]
+        /// 풀고 있는 타입. 다시 만나면 되돌아오는 사슬이다.
+        var active: Set<HTTPDeclaredType> = []
     }
 
     /// 그 타입이나 그것을 감싸는 타입의 주 선언이 그 이름의 제네릭 매개변수를 적었을 수 있는지.
     ///
+    /// 타입마다 한 번만 푼다. 풀고 있는 타입으로 되돌아오면 증명하지 못한 것이라 소스의 어느 타입이든 적은 이름을
+    /// 모두 든다. 답은 닿는 타입들의 답을 모두 합친 것이라 먼저 낸 답을 다시 써도 같다.
+    private func mayDeclareGenericParameter(in type: HTTPDeclaredType, _ search: inout GenericParameterSearch) -> Bool {
+        if let known = search.known[type] { return known }
+        guard search.active.insert(type).inserted else { return placeholderTypeNames.contains(search.name) }
+        search.lookup.genericParameterVisits += 1
+        let isDeclared = declaresGenericParameter(type, &search)
+        search.active.remove(type)
+        search.known[type] = isDeclared
+        return isDeclared
+    }
+
     /// 감싸는 타입은 중첩 타입의 주 선언이 있는 파일에 적힌 이름으로 다시 푼다. `typealias Alias<U> = Box<U>` 의
     /// `extension Alias { struct Inner {} }` 가 선언한 `Alias.Inner` 를 감싸는 것은 `Box<Other>` 다. 적힌 사슬
-    /// `Alias` 에는 주 선언이 없어 그대로 찾으면 `Other` 를 놓친다. 감싸는 이름을 풀지 못하거나 별칭이 되돌아오면
-    /// 증명하지 못한 것이라 소스의 어느 타입이든 적은 이름을 모두 든다.
-    ///
-    /// - Parameter inner: 여기까지 오며 지나온 타입들. 되돌아오는 사슬을 끊는다.
-    private func mayDeclareGenericParameter(
-        _ name: String, in type: HTTPDeclaredType, compiledWith site: HTTPExtensionSite,
-        enclosedBy inner: Set<HTTPDeclaredType>
-    ) -> Bool {
-        guard !inner.contains(type), inner.count < 16 else { return placeholderTypeNames.contains(name) }
-        if genericParameters(of: type, compiledWith: site).contains(name) { return true }
+    /// `Alias` 에는 주 선언이 없어 그대로 찾으면 `Other` 를 놓친다. 감싸는 이름을 풀지 못하면 증명하지 못한 것이라
+    /// 소스의 어느 타입이든 적은 이름을 모두 든다.
+    private func declaresGenericParameter(_ type: HTTPDeclaredType, _ search: inout GenericParameterSearch) -> Bool {
+        let site = search.site
+        if genericParameters(of: type, compiledWith: site).contains(search.name) { return true }
         guard let separator = type.chain.lastIndex(of: ".") else { return false }
         let enclosing = String(type.chain[..<separator])
-        let seen = inner.union([type])
         let paths = primaryPaths(of: type, compiledWith: site)
         // 주 선언을 보지 못한 사슬은 감싸는 이름이 어느 파일에 적혔는지 몰라 적힌 사슬 그대로 본다.
         guard !paths.isEmpty else {
-            let outer = self.type(enclosing, seenFrom: type.path)
-            return mayDeclareGenericParameter(name, in: outer, compiledWith: site, enclosedBy: seen)
+            return mayDeclareGenericParameter(in: self.type(enclosing, seenFrom: type.path), &search)
         }
-        return paths.contains { path in
-            guard case let .declared(outer) = declaredType(writtenAs: enclosing, at: path) else {
-                return placeholderTypeNames.contains(name)
+        // 파일마다 푼 것이 같은 타입이면 한 번만 본다.
+        var outers: Set<HTTPDeclaredType> = []
+        var isProven = true
+        for path in paths {
+            if case let .declared(outer) = declaredType(writtenAs: enclosing, at: path, in: search.lookup) {
+                outers.insert(outer)
+            } else {
+                isProven = false
             }
-            return mayDeclareGenericParameter(name, in: outer, compiledWith: site, enclosedBy: seen)
         }
+        if !isProven, placeholderTypeNames.contains(search.name) { return true }
+        return outers.sorted().contains { mayDeclareGenericParameter(in: $0, &search) }
     }
 
     /// 주 선언이 있고 모두 어느 파일에서나 보이며 같은 이름의 별칭이 없는 사슬인지.

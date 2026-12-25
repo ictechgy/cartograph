@@ -97,6 +97,43 @@ struct HTTPRouteScanCostTests {
         #expect(surface.spellings(of: proxy).map(\.chain) == ["\(owner).Backend.Network", "Proxy.Network"])
     }
 
+    @Test(
+        "여러 파일이 조건부로 같은 중첩 타입을 선언해도 익스텐션의 제네릭 매개변수는 타입마다 한 번만 찾는다",
+        arguments: [(files: 2, depth: 12), (files: 3, depth: 12), (files: 5, depth: 8)], [false, true]
+    )
+    func genericParameterLookupVisitsEachEnclosingTypeOnce(layout: (files: Int, depth: Int), isGeneric: Bool) {
+        // 파일마다 서로 배타적인 `#if` 로 같은 `L0 { L1 { … } }` 를 선언한다. 감싸는 이름은 중첩 타입의 주 선언이 있는
+        // 파일마다 다시 풀지만 답은 같은 타입이다. 푼 것을 파일마다 다시 따라가면 한 단계마다 파일 수만큼 곱해져,
+        // 세 파일의 열두 단계에서 이름 하나에 265,720 번을 찾았다.
+        let conditions = [
+            "!DEBUG && !DEMO && !FAST && !LITE", "DEBUG", "!DEBUG && DEMO", "!DEBUG && !DEMO && FAST",
+            "!DEBUG && !DEMO && !FAST && LITE",
+        ]
+        let levels = (0..<layout.depth).map { "L\($0)" }
+        let nested = "enum L0\(isGeneric ? "<Paths>" : "") { " + levels.dropFirst().map { "enum \($0) { " }.joined()
+            + String(repeating: "} ", count: layout.depth)
+        let chain = levels.joined(separator: ".")
+        let use = """
+            enum Paths: String { case users = "/items" }
+            extension \(chain) {
+                static func run() -> String { "\\(Paths.self)" }
+            }
+
+            """
+        var surface = HTTPRouteCallScanner.declarations(source: use, path: "/p/Use.swift")
+        for (index, condition) in conditions.prefix(layout.files).enumerated() {
+            let source = "#if \(condition)\n\(nested)\n#endif\n"
+            surface.merge(HTTPRouteCallScanner.declarations(source: source, path: "/p/Shared\(index).swift"))
+        }
+        let lookup = HTTPSupertypeLookup()
+        let site = HTTPExtensionSite(path: "/p/Use.swift", branches: [:])
+        let isDeclared = surface.extendedTypeMayDeclareGenericParameter(
+            "Paths", extensionOf: chain, at: site, in: lookup
+        )
+        #expect(isDeclared == isGeneric)
+        #expect(lookup.genericParameterVisits == layout.depth)
+    }
+
     @Test("래퍼와 이름이 다른 호출은 시그니처 후보를 찾지 않는다")
     func queriesSignaturesOnlyForNamedCalls() {
         let wrappers = [("Endpoint", "send"), ("Client", "request"), ("App", "fetch")].map { owner, name in
