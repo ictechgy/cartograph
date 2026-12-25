@@ -2428,6 +2428,38 @@ struct HTTPStoredPropertyTests {
                     + "extension Box { typealias Inner = Standin }\nEXTENSION#endif\n",
                 host: "api.example.com"
             ),
+            (
+                shared: "class Near { struct Inner<T: Namespace> {} }\n"
+                    + "class Far { struct Inner<Other: Namespace> {} }\nclass Mid: Far {}\n",
+                conditional: "#if DEBUG\nclass Box { struct Inner {} }\n#else\n#if MOCK\nclass Box: Near {}\n"
+                    + "#else\nclass Box: Mid {}\n#endif\nEXTENSION#endif\n",
+                host: nil
+            ),
+            (
+                shared: "class Near { struct Inner<T: Namespace> {} }\n"
+                    + "class Far { struct Inner<Other: Namespace> {} }\nclass Mid: Far {}\n",
+                conditional: "#if DEBUG\nclass Box { struct Inner {} }\n#else\nclass Box: Near {}\nEXTENSION#endif\n",
+                host: "api.example.com"
+            ),
+            (
+                shared: "class Parent { struct Inner<Other: Namespace> {} }\n"
+                    + "class Base: Parent { private struct Inner<T: Namespace> {} }\n",
+                conditional: "#if DEBUG\nclass Box { struct Inner {} }\n#else\nclass Box: Base {}\nEXTENSION#endif\n",
+                host: nil
+            ),
+            (
+                shared: "class Parent { struct Inner<Other: Namespace> {} }\n"
+                    + "class Base: Parent { struct Inner<T: Namespace> {} }\n",
+                conditional: "#if DEBUG\nclass Box { struct Inner {} }\n#else\nclass Box: Base {}\nEXTENSION#endif\n",
+                host: "api.example.com"
+            ),
+            (
+                shared: "class Base { struct Inner {} }\n",
+                conditional: "#if DEBUG\nclass Box { struct Inner {} }\nstruct Alias {}\n#else\n"
+                    + "class Box<Other: Namespace>: Base {}\ntypealias Alias<U: Namespace> = Box<U>\n"
+                    + "extension Alias { struct Inner {} }\nEXTENSION#endif\n",
+                host: nil
+            ),
         ] as [(shared: String, conditional: String, host: String?)]
     )
     func extensionOfANestedTypeDeclaredOnlyInAnotherBranch(
@@ -2435,6 +2467,9 @@ struct HTTPStoredPropertyTests {
     ) {
         // `extension Alias { struct Inner {} }` 는 `Box<Other>` 에 `Inner` 를 직접 중첩해 `Base.Inner` 보다 먼저다.
         // `#if MOCK` 안의 `typealias Inner = Standin` 은 언제나 있지 않아 물려받은 `Parent.Inner<Other>` 도 남는다.
+        // MOCK 에서만 물려받는 `Near.Inner` 는 다른 빌드의 `Mid` 를 거친 `Far.Inner<Other>` 를 가리지 않고, 볼 수 없는
+        // `private struct Inner` 는 `Parent.Inner<Other>` 를 가리지 않는다. 반대쪽 가지의 `struct Alias {}` 는
+        // `#else` 의 `extension Alias` 가 확장하는 타입이 아니다.
         // 어느 쪽이든 `Other.Endpoint` 를 모듈의 타입으로 읽으면 `init(path: Old)` 의 URL 을 확정한다.
         let shared = Self.associatedNamesake + variant.shared
         let conditional = variant.conditional.replacingOccurrences(
