@@ -294,7 +294,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with `struct Endpoint<Other: Namespace>`, `Other.Endpoint` written in `extension Endpoint` is not the
   module's `Other.Endpoint`. This covers the type enclosing a nested type declared through an alias
   (`extension Alias { struct Inner {} }` with `typealias Alias<U> = Box<U>`), and leaves out a primary
-  declaration in another branch of the `#if` that holds the extension.
+  declaration in another branch of the `#if` that holds the extension. When every primary declaration is in
+  another branch (`#if DEBUG struct Box<Paths> {} #else typealias Box = Base … #endif`), the extension's own
+  branch decides the type through its alias or inherited nested type; otherwise the name stays unresolved.
   A `.init(path: .users)` without a type is read from the type its context writes,
   the result type of the function that returns it or the annotation of the binding it initializes, and no
   longer as the enclosing type's own initializer; as an argument or inside a closure it stays `dynamic`, and so
