@@ -2258,6 +2258,138 @@ struct HTTPStoredPropertyTests {
         #expect(Self.authorities(Self.scan(files: [own, other], pathArg: .init(label: "path"))) == ["api.example.com"])
     }
 
+    /// `Other.Endpoint` 는 `init(path: Old)` 를, `Namespace` 의 연관 타입 `Endpoint` 는 `init(path: Live)` 를 받는다.
+    private static let associatedNamesake = """
+        enum Old: String { case users = "https://api.example.com/items" }
+        enum Live: String { case users = "https://accounts.example.org/users" }
+        protocol Maker { init(path: Live); var route: String { get } }
+        protocol Namespace { associatedtype Endpoint: Maker }
+        enum Other {
+            struct Endpoint {
+                let route: String
+                init(path: Old) { route = path.rawValue }
+            }
+        }
+
+        """
+
+    @Test(
+        "별칭의 익스텐션이 선언한 중첩 타입에서도 감싸는 주 선언의 제네릭 매개변수는 모듈의 같은 이름을 가린다",
+        arguments: [("Other", nil), ("`Other`", nil), ("T", "api.example.com")] as [(String, String?)],
+        [
+            (
+                nested: "typealias Alias<U: Namespace> = Box<U>\nextension Alias { struct Inner {} }",
+                extended: "Box.Inner", call: "Other.Endpoint(path: .users)"
+            ),
+            (
+                nested: "typealias Alias = Box\nextension Alias { struct Inner {} }",
+                extended: "Alias.Inner", call: "Other.Endpoint(path: .users)"
+            ),
+            (
+                nested: "private typealias Alias<U: Namespace> = Box<U>\nextension Alias { struct Inner {} }",
+                extended: "Box.Inner", call: "Other.Endpoint.init(path: .users)"
+            ),
+            (
+                nested: "extension Box { struct Inner {} }",
+                extended: "Box.Inner", call: "Other.Endpoint(path: .users)"
+            ),
+            (
+                nested: "typealias Alias<U: Namespace> = Box<U>\nextension Alias { struct Inner {} }\n"
+                    + "typealias Mid<U: Namespace> = Box<U>.Inner\nextension Mid { struct Leaf {} }",
+                extended: "Box.Inner.Leaf", call: "Other.Endpoint(path: .users)"
+            ),
+        ] as [(nested: String, extended: String, call: String)]
+    )
+    func genericParameterOfTheTypeEnclosingANestedTypeOfAnAlias(
+        generic: (name: String, host: String?), variant: (nested: String, extended: String, call: String)
+    ) {
+        // `extension Alias { struct Inner {} }` 가 선언한 타입의 사슬은 `Alias.Inner` 지만 그것을 감싸는 것은 별칭이
+        // 가리키는 `Box<Other>` 다. 적힌 사슬 `Alias` 에서 주 선언을 찾으면 `Other` 를 놓쳐 `extension Box.Inner` 의
+        // `Other.Endpoint` 를 모듈의 타입으로 읽고 `init(path: Old)` 의 URL 을 확정한다.
+        let types = Self.associatedNamesake + "struct Box<\(generic.name): Namespace> {}\n\(variant.nested)\n"
+        let use = """
+            extension \(variant.extended) {
+                static func build() -> Other.Endpoint {
+                    \(variant.call)
+                }
+            }
+
+            """
+        for files in [[types + use], [types, use], [use, types]] {
+            #expect(Self.authorities(Self.scan(files: files, pathArg: .init(label: "path"))) == [generic.host])
+        }
+    }
+
+    @Test(
+        "같은 `#if` 의 다른 가지에 든 주 선언의 제네릭 매개변수는 익스텐션이 적은 이름을 가리지 않는다",
+        arguments: [
+            (source: "#if DEBUG\nGENERIC#else\nPLAIN" + "EXTENSION#endif\n", hosts: ["api.example.com"]),
+            (source: "#if !DEBUG\nPLAIN" + "EXTENSION#else\nGENERIC#endif\n", hosts: ["api.example.com"]),
+            (
+                source: "#if os(macOS)\n#if DEBUG\nGENERIC#else\nPLAIN" + "EXTENSION#endif\n#endif\n",
+                hosts: ["api.example.com"]
+            ),
+            (
+                source: "#if DEBUG\nGENERIC#else\nPLAIN#if os(macOS)\nEXTENSION#endif\n#endif\n",
+                hosts: ["api.example.com"]
+            ),
+            (
+                source: "#if DEBUG\nGENERIC" + "EXTENSION#else\nPLAIN" + "EXTENSION#endif\n",
+                hosts: [nil, "api.example.com"]
+            ),
+            (source: "#if os(macOS)\nGENERIC" + "EXTENSION#else\nPLAIN#endif\n", hosts: [nil]),
+            (source: "#if DEBUG\nGENERIC#else\nPLAIN#endif\nEXTENSION", hosts: [nil]),
+            (source: "#if DEBUG\nGENERIC#else\nPLAIN#endif\n#if !DEBUG\nEXTENSION#endif\n", hosts: [nil]),
+        ] as [(source: String, hosts: [String?])]
+    )
+    func genericParameterOfAPrimaryDeclarationInAnotherBranch(variant: (source: String, hosts: [String?])) {
+        // `#if DEBUG struct Endpoint<Other: Namespace> … #else struct Endpoint … extension Endpoint { … } #endif` 의
+        // 익스텐션은 `#else` 의 `Endpoint` 와만 함께 컴파일된다. 두 주 선언의 제네릭 매개변수를 합치면 `Other.Endpoint`
+        // 를 반대쪽 가지의 `Other` 로 읽어 확정할 수 있는 URL 을 잃는다. 같은 `#if` 의 가지인지만 본다. `#if` 밖이나
+        // 다른 `#if` 의 익스텐션은 어느 빌드의 것인지 견주지 않아 계속 정하지 않는다.
+        let source = Self.associatedNamesake + variant.source
+            .replacingOccurrences(of: "GENERIC", with: "struct Endpoint<Other: Namespace> {\nMEMBER")
+            .replacingOccurrences(of: "PLAIN", with: "struct Endpoint {\nMEMBER")
+            .replacingOccurrences(of: "MEMBER", with: "    init(_ unused: Int) {}\n}\n")
+            .replacingOccurrences(
+                of: "EXTENSION",
+                with: "extension Endpoint {\n    static func build() -> String {\n"
+                    + "        Other.Endpoint(path: .users).route\n    }\n}\n"
+            )
+        for files in [[source], [source, "let unrelated = 0\n"], ["let unrelated = 0\n", source]] {
+            #expect(Self.authorities(Self.scan(files: files, pathArg: .init(label: "path"))) == variant.hosts)
+        }
+    }
+
+    @Test("다른 파일의 `#if` 가지에 든 주 선언의 제네릭 매개변수는 빌드 조건을 견주지 않고 본다")
+    func genericParameterOfAConditionalPrimaryDeclarationInAnotherFile() {
+        // 다른 파일의 `#if DEBUG` 와 이 파일의 `#if !DEBUG` 가 함께 컴파일되는지는 조건을 풀어야 안다. 풀지 않으므로
+        // 그 파일의 `struct Endpoint<Other: Namespace>` 가 이 익스텐션의 타입일 수 있다.
+        let types = Self.associatedNamesake + """
+            #if DEBUG
+            struct Endpoint<Other: Namespace> {
+                init(_ unused: Int) {}
+            }
+            #else
+            struct Endpoint {
+                init(_ unused: Int) {}
+            }
+            #endif
+
+            """
+        let use = """
+            #if !DEBUG
+            extension Endpoint {
+                static func build() -> String { Other.Endpoint(path: .users).route }
+            }
+            #endif
+
+            """
+        for files in [[types, use], [use, types]] {
+            #expect(Self.authorities(Self.scan(files: files, pathArg: .init(label: "path"))) == [nil])
+        }
+    }
+
     @Test(
         "백틱으로 적은 제네릭 매개변수도 같은 이름의 타입을 가린다",
         arguments: [

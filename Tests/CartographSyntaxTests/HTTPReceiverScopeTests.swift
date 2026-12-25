@@ -2109,4 +2109,30 @@ struct HTTPReceiverScopeTests {
             #expect(Self.channels(files: files) == variant.channels)
         }
     }
+
+    @Test(
+        "같은 `#if` 의 다른 가지에 든 주 선언의 제네릭 매개변수는 익스텐션에서 쓴 타입 이름을 가리지 않는다",
+        arguments: [
+            (source: "#if DEBUG\nstruct Box<Paths> {}\n#else\nstruct Box {}\nEXTENSION#endif\n", channels: ["/items"]),
+            (source: "#if !DEBUG\nstruct Box {}\nEXTENSION#else\nstruct Box<Paths> {}\n#endif\n", channels: ["/items"]),
+            (
+                source: "#if os(macOS)\n#if DEBUG\nstruct Box<Paths> {}\n#else\nstruct Box {}\nEXTENSION#endif\n"
+                    + "#endif\n",
+                channels: ["/items"]
+            ),
+            (source: "#if DEBUG\nstruct Box<T> {}\n#else\nstruct Box {}\nEXTENSION#endif\n", channels: ["/items"]),
+        ] as [(source: String, channels: [String])]
+    )
+    func genericParameterOfAPrimaryDeclarationInAnotherBranch(variant: (source: String, channels: [String])) {
+        // `#else` 가지의 `extension Box` 는 `#if DEBUG` 가지의 `struct Box<Paths>` 와 함께 컴파일되지 않는다. 그
+        // `Paths` 를 익스텐션의 제네릭 매개변수로 읽으면 모듈의 `Paths.users.rawValue` 가 가리키는 경로를 잃는다.
+        let source = "enum Paths: String { case users = \"/items\" }\n" + variant.source.replacingOccurrences(
+            of: "EXTENSION",
+            with: "extension Box {\n    func run() {\n        let client = APIClient()\n"
+                + "        client.send(Paths.users.rawValue)\n    }\n}\n"
+        )
+        for files in [[Self.types + source], [Self.types, source], [source, Self.types]] {
+            #expect(Self.channels(files: files) == variant.channels)
+        }
+    }
 }

@@ -84,8 +84,9 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     /// 무관한 호출마다 하면 스캔이 호출 수와 타입 수의 곱으로 는다. 테스트가 이름이 다른 호출에서 0 인지 센다.
     private(set) var signatureQueries = 0
     private(set) var functionNames = HTTPFunctionNameScope()
-    /// `익스텐션이 적은 타입\0이름` → 그 이름이 확장한 타입의 제네릭 매개변수일 수 있는지.
-    private var extendedGenericParameters: [String: Bool] = [:]
+    /// 익스텐션 → 이름 → 그 이름이 확장한 타입의 제네릭 매개변수일 수 있는지. 같은 타입의 익스텐션도 감싼 `#if`
+    /// 가지에 따라 답이 달라 익스텐션마다 적는다.
+    private var extendedGenericParameters: [SyntaxIdentifier: [String: Bool]] = [:]
 
     let wrappers: [HTTPWrapperDeclaration]
     let surface: HTTPDeclarationSurface
@@ -857,12 +858,10 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     private func extendedTypeMayDeclareGenericParameter(_ name: String, in declaration: ExtensionDeclSyntax) -> Bool {
         let extended = HTTPSyntax.extendedTypeName(declaration.extendedType)
         guard extended.isIdentified else { return false }
-        let key = extended.text + "\0" + name
-        if let known = extendedGenericParameters[key] { return known }
-        let isDeclared = surface.extendedTypeMayDeclareGenericParameter(
-            name, extensionOf: extended.text, at: surfacePath
-        )
-        extendedGenericParameters[key] = isDeclared
+        if let known = extendedGenericParameters[declaration.id]?[name] { return known }
+        let site = HTTPExtensionSite(path: surfacePath, branches: HTTPSyntax.conditionalBranches(around: declaration))
+        let isDeclared = surface.extendedTypeMayDeclareGenericParameter(name, extensionOf: extended.text, at: site)
+        extendedGenericParameters[declaration.id, default: [:]][name] = isDeclared
         return isDeclared
     }
 

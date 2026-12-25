@@ -51,6 +51,8 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         let isConditional: Bool
         /// 주 선언이 적은 제네릭 매개변수 이름. 익스텐션에는 적히지 않아 그 타입의 익스텐션에서 이것으로 찾는다.
         let genericParameters: Set<String>
+        /// 주 선언을 감싼 `#if` 마다 그 선언이 든 가지. `HTTPSyntax.conditionalBranches` 가 적는 시작 위치다.
+        let branches: [Int: Int]
         /// 본문에 언제나 컴파일되는 initializer가 있는지. `#if` 안의 것은 빌드에 따라 없다.
         let declaresInitializer: Bool
         /// class 주 선언에 적힌 전체 상속 타입 사슬. 첫 타입이 superclass인지 확인한다. class 가 아니면 nil 이다.
@@ -415,7 +417,9 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         addPrimaryType(chain, kind: .actor, members: node.memberBlock, at: site)
     }
 
-    fileprivate typealias PrimarySite = (path: String, isConditional: Bool, genericParameters: Set<String>)
+    fileprivate typealias PrimarySite = (
+        path: String, isConditional: Bool, genericParameters: Set<String>, branches: [Int: Int]
+    )
 
     private mutating func addPrimaryType(
         _ chain: [String], kind: PrimaryTypeKind, members: MemberBlockSyntax, at site: PrimarySite,
@@ -423,6 +427,7 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
     ) {
         primaryDeclarations[chain.joined(separator: "."), default: []].insert(PrimaryDeclaration(
             kind: kind, path: site.path, isConditional: site.isConditional, genericParameters: site.genericParameters,
+            branches: site.branches,
             declaresInitializer: members.members.contains { $0.decl.is(InitializerDeclSyntax.self) },
             inheritance: inheritance, memberwise: memberwise
         ))
@@ -447,9 +452,29 @@ public struct HTTPDeclarationSurface: Hashable, Sendable {
         primaryDeclarations(of: type).contains(where: \.isConditional)
     }
 
+    /// 그 타입의 주 선언 가운데 `site` 의 익스텐션과 함께 컴파일될 수 있는 것.
+    ///
+    /// 같은 파일에서 같은 `#if` 의 다른 가지에 든 주 선언만 뺀다. `#if DEBUG struct Box<Paths> {} #else struct Box {}
+    /// extension Box { … } #endif` 의 익스텐션은 `Box<Paths>` 와 함께 컴파일되지 않는다. 다른 파일의 빌드 조건은
+    /// 견주지 않는다.
+    private func primaryDeclarations(
+        of type: HTTPDeclaredType, compiledWith site: HTTPExtensionSite
+    ) -> Set<PrimaryDeclaration> {
+        primaryDeclarations(of: type).filter { declaration in
+            declaration.path != site.path || declaration.branches.allSatisfy { conditional, branch in
+                site.branches[conditional].map { $0 == branch } ?? true
+            }
+        }
+    }
+
     /// 그 타입의 주 선언이 적은 제네릭 매개변수 이름. 감싸는 타입의 것은 들지 않는다.
-    func genericParameters(of type: HTTPDeclaredType) -> Set<String> {
-        primaryDeclarations(of: type).reduce(into: []) { $0.formUnion($1.genericParameters) }
+    func genericParameters(of type: HTTPDeclaredType, compiledWith site: HTTPExtensionSite) -> Set<String> {
+        primaryDeclarations(of: type, compiledWith: site).reduce(into: []) { $0.formUnion($1.genericParameters) }
+    }
+
+    /// 그 타입의 주 선언이 있는 파일들. 중첩 타입을 감싸는 이름은 그 파일에 적힌 대로 푼다.
+    func primaryPaths(of type: HTTPDeclaredType, compiledWith site: HTTPExtensionSite) -> Set<String> {
+        Set(primaryDeclarations(of: type, compiledWith: site).map(\.path))
     }
 
     /// 같은 타입이 여러 번 선언됐는지. 그렇다면 여기 모인 멤버가 한 타입에 함께 있다고 볼 수 없다. 파일마다 따로
@@ -887,8 +912,8 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
     private var chain: [String] { typeNames.flatMap { $0.split(separator: ".").map(String.init) } }
 
     /// 방금 쌓은 주 선언의 자리. 제네릭 매개변수는 그 선언이 적은 것이다.
-    private var primarySite: HTTPDeclarationSurface.PrimarySite {
-        (recorder.path, conditionalDepth > 0, genericTypeNames.last ?? [])
+    private func primarySite(of node: some SyntaxProtocol) -> HTTPDeclarationSurface.PrimarySite {
+        (recorder.path, conditionalDepth > 0, genericTypeNames.last ?? [], HTTPSyntax.conditionalBranches(around: node))
     }
 
     private func push(
@@ -932,7 +957,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             node.name.text, node, inheritance: node.inheritanceClause,
             genericParameters: node.genericParameterClause
         )
-        surface.addPrimaryClass(chain, node, at: primarySite)
+        surface.addPrimaryClass(chain, node, at: primarySite(of: node))
         return result
     }
     override func visitPost(_: ClassDeclSyntax) { pop() }
@@ -941,7 +966,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             node.name.text, node, inheritance: node.inheritanceClause,
             genericParameters: node.genericParameterClause
         )
-        surface.addPrimaryStruct(chain, node, at: primarySite)
+        surface.addPrimaryStruct(chain, node, at: primarySite(of: node))
         return result
     }
     override func visitPost(_: StructDeclSyntax) { pop() }
@@ -951,7 +976,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             genericParameters: node.genericParameterClause,
             isStringBacked: HTTPRouterSurfaceRecorder.isStringBacked(node.inheritanceClause)
         )
-        surface.addPrimaryEnum(chain, node, at: primarySite)
+        surface.addPrimaryEnum(chain, node, at: primarySite(of: node))
         return result
     }
     override func visitPost(_: EnumDeclSyntax) { pop() }
@@ -960,7 +985,7 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
             node.name.text, node, inheritance: node.inheritanceClause,
             genericParameters: node.genericParameterClause
         )
-        surface.addPrimaryActor(chain, node, at: primarySite)
+        surface.addPrimaryActor(chain, node, at: primarySite(of: node))
         return result
     }
     override func visitPost(_: ActorDeclSyntax) { pop() }
@@ -1438,6 +1463,20 @@ enum HTTPSyntax {
     static func isScope(_ node: Syntax) -> Bool {
         node.is(FunctionDeclSyntax.self) || node.is(InitializerDeclSyntax.self) || node.is(ClosureExprSyntax.self)
             || node.is(SubscriptDeclSyntax.self) || node.is(AccessorBlockSyntax.self) || node.is(AccessorDeclSyntax.self)
+    }
+
+    /// 노드를 감싼 `#if` 마다 그 노드가 든 가지. 둘 다 파일 안의 시작 위치로 적어, 같은 소스를 다시 읽은 트리의
+    /// 것과도 견줄 수 있다.
+    static func conditionalBranches(around node: some SyntaxProtocol) -> [Int: Int] {
+        var branches: [Int: Int] = [:]
+        var current = node.parent
+        while let syntax = current {
+            if syntax.is(IfConfigClauseSyntax.self), let conditional = syntax.parent?.parent {
+                branches[conditional.position.utf8Offset] = syntax.position.utf8Offset
+            }
+            current = syntax.parent
+        }
+        return branches
     }
 
     /// 노드를 감싸는 가장 안쪽 스코프의 키.

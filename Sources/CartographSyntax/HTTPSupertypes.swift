@@ -34,6 +34,12 @@ struct HTTPTypeAliasSite: Hashable, Sendable {
     let isConditional: Bool
 }
 
+/// 익스텐션 하나의 자리. 그 파일과, 거기서 그것을 감싼 `#if` 마다 든 가지(`HTTPSyntax.conditionalBranches`)다.
+struct HTTPExtensionSite {
+    let path: String
+    let branches: [Int: Int]
+}
+
 /// 주 선언 하나. 사슬과, 그 사슬을 파일마다 따로 선언했으면 그 가운데 어느 파일의 선언인지다.
 ///
 /// `A.swift` 와 `main.swift` 가 저마다 `private class Network` 를 선언하면 `Network.Provider.Env` 는 파일마다 다른
@@ -551,18 +557,49 @@ extension HTTPDeclarationSurface {
         }
     }
 
-    /// `path` 파일의 `extension <chain>` 안에서 그 이름이 확장한 타입의 제네릭 매개변수일 수 있는지.
+    /// `site` 의 `extension <chain>` 안에서 그 이름이 확장한 타입의 제네릭 매개변수일 수 있는지.
     ///
     /// 제네릭 매개변수는 주 선언에만 적혀 익스텐션의 구문에는 없다. `struct Endpoint<Other: Namespace>` 의
     /// `extension Endpoint` 가 적은 `Other.Endpoint` 는 모듈의 `Other` 가 아니다. 익스텐션이 확장하는 주 선언과 그것을
     /// 감싸는 타입의 선언만 본다. 다른 파일이 같은 표기로 선언한 `private struct Endpoint<Other>` 는 이 익스텐션의
     /// 타입이 아니다. 별칭을 거쳐 무엇을 확장하는지 풀지 못하면 소스의 어느 타입이든 적은 이름을 모두 든다.
-    func extendedTypeMayDeclareGenericParameter(_ name: String, extensionOf chain: String, at path: String) -> Bool {
-        guard case let .declared(type) = declaredType(writtenAs: chain, at: path) else {
+    func extendedTypeMayDeclareGenericParameter(
+        _ name: String, extensionOf chain: String, at site: HTTPExtensionSite
+    ) -> Bool {
+        guard case let .declared(type) = declaredType(writtenAs: chain, at: site.path) else {
             return placeholderTypeNames.contains(name)
         }
-        return prefixes(of: type.chain).contains {
-            genericParameters(of: self.type($0, seenFrom: type.path)).contains(name)
+        return mayDeclareGenericParameter(name, in: type, compiledWith: site, enclosedBy: [])
+    }
+
+    /// 그 타입이나 그것을 감싸는 타입의 주 선언이 그 이름의 제네릭 매개변수를 적었을 수 있는지.
+    ///
+    /// 감싸는 타입은 중첩 타입의 주 선언이 있는 파일에 적힌 이름으로 다시 푼다. `typealias Alias<U> = Box<U>` 의
+    /// `extension Alias { struct Inner {} }` 가 선언한 `Alias.Inner` 를 감싸는 것은 `Box<Other>` 다. 적힌 사슬
+    /// `Alias` 에는 주 선언이 없어 그대로 찾으면 `Other` 를 놓친다. 감싸는 이름을 풀지 못하거나 별칭이 되돌아오면
+    /// 증명하지 못한 것이라 소스의 어느 타입이든 적은 이름을 모두 든다.
+    ///
+    /// - Parameter inner: 여기까지 오며 지나온 타입들. 되돌아오는 사슬을 끊는다.
+    private func mayDeclareGenericParameter(
+        _ name: String, in type: HTTPDeclaredType, compiledWith site: HTTPExtensionSite,
+        enclosedBy inner: Set<HTTPDeclaredType>
+    ) -> Bool {
+        guard !inner.contains(type), inner.count < 16 else { return placeholderTypeNames.contains(name) }
+        if genericParameters(of: type, compiledWith: site).contains(name) { return true }
+        guard let separator = type.chain.lastIndex(of: ".") else { return false }
+        let enclosing = String(type.chain[..<separator])
+        let seen = inner.union([type])
+        let paths = primaryPaths(of: type, compiledWith: site)
+        // 주 선언을 보지 못한 사슬은 감싸는 이름이 어느 파일에 적혔는지 몰라 적힌 사슬 그대로 본다.
+        guard !paths.isEmpty else {
+            let outer = self.type(enclosing, seenFrom: type.path)
+            return mayDeclareGenericParameter(name, in: outer, compiledWith: site, enclosedBy: seen)
+        }
+        return paths.contains { path in
+            guard case let .declared(outer) = declaredType(writtenAs: enclosing, at: path) else {
+                return placeholderTypeNames.contains(name)
+            }
+            return mayDeclareGenericParameter(name, in: outer, compiledWith: site, enclosedBy: seen)
         }
     }
 
