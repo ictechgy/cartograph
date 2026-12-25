@@ -268,7 +268,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   kept and an omitted `pathSuffix` argument makes it `dynamic`. That holds for a `pathArg` given by `index` too.
 - `routes` no longer reads an unqualified call as a wrapper call when a parameter, a local variable or a local
   function hides the declared function's name. A local function declared in one `#if` branch does not hide
-  a call in another branch of the same `#if` (`#if DEBUG func send(…) … #else send("/items") #endif`). Inside
+  a call in another branch of the same `#if` (`#if DEBUG func send(…) … #else send("/items") #endif`), also
+  when that call sits in a local function of the other branch. Inside
   the declaring type a local name that holds the function
   itself (`let send = self.send`) does not hide it until another function may have been assigned to it.
 - `routes` leaves an enum case passed without its type (`path: .items`) `dynamic` when the struct declares its
@@ -291,7 +292,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   call hides nothing, while a local function hides the name anywhere in its block, also when it is declared
   inside `#if` below the call. In an extension the generic parameters of the extended type count as well:
   with `struct Endpoint<Other: Namespace>`, `Other.Endpoint` written in `extension Endpoint` is not the
-  module's `Other.Endpoint`. A `.init(path: .users)` without a type is read from the type its context writes,
+  module's `Other.Endpoint`. This covers the type enclosing a nested type declared through an alias
+  (`extension Alias { struct Inner {} }` with `typealias Alias<U> = Box<U>`), and leaves out a primary
+  declaration in another branch of the `#if` that holds the extension.
+  A `.init(path: .users)` without a type is read from the type its context writes,
   the result type of the function that returns it or the annotation of the binding it initializes, and no
   longer as the enclosing type's own initializer; as an argument or inside a closure it stays `dynamic`, and so
   it does under `Other.Endpoint?`, `Other.Endpoint!` or `Other?.Endpoint`, where the initializer may be one of
