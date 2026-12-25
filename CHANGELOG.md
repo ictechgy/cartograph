@@ -300,7 +300,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   There a nested type declared directly (also through an alias of the enclosing type) comes before an inherited
   one, an alias under a further `#if` keeps the alias-free type in play, and inheritance clauses of other
   branches are left out. A nearer nested type hides the same name only above its own type, and only when the
-  extension can see it (`private struct Inner` does not hide an inherited `Inner`).
+  extension can see it and it is always compiled with the extension. This holds for a type or alias written
+  directly under the extended name too: `class Box: Parent { private struct Inner<T> {} }` or a
+  `private typealias Inner` leaves `extension Box.Inner` on the inherited `Inner`, and
+  `#if MOCK extension Box { struct Inner<T> {} } #endif` keeps both in play. Access is read from the
+  declaration in the extension's own `#if` branch, and an `extension Alias` extends a same-named `struct Alias`
+  only when that type is compiled in the branch of that extension.
   A `.init(path: .users)` without a type is read from the type its context writes,
   the result type of the function that returns it or the annotation of the binding it initializes, and no
   longer as the enclosing type's own initializer; as an argument or inside a closure it stays `dynamic`, and so
