@@ -38,6 +38,135 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Upgrade note:** `fix --apply` without `--verify-build` writes only to regular files inside the project
+  root, as the verified path already did. A file outside the root is skipped as `outsideProject`, and a
+  symbolic link or a file reached through a linked directory as `notRegularFile` (two new
+  `skipped[].reason` values, also in the dry run); a link used to be replaced by a regular file. A
+  rewritten file keeps its permission bits, and the check just before the write also compares the file's
+  identity, not only its bytes.
+- **Upgrade note:** `routes` proves a receiver's type only from declarations visible at the call. A
+  parameter or local annotated in one function typed every receiver of that name in the file, so
+  `session.request(…)` or a wrapper method on an unrelated value was emitted as an HTTP call. Such calls
+  are no longer facts; a receiver that cannot be proven is counted under `route-call-coverage:`. A name
+  is read as a local first, then as a property of the enclosing types (also one declared in another
+  file or inherited), and only an unqualified name that is neither is read as a file-scope value. The
+  innermost type that declares or inherits the name decides, even when its type is not written, and a
+  written annotation (`let client: APIClient = MyClient()`) comes before the initializer. When a
+  supertype is outside the sources, is named through a `typealias`, or its name cannot be resolved
+  from where it is written and fits several project types, the name may be inherited from a type the
+  sources do not show: the receiver stays unproven,
+  also when another supertype or a same-named class declares that property. A property the call cannot
+  read does not hide the name: a superclass's `private` property, or a `fileprivate` one in another
+  file, is skipped and the unqualified name goes on to the next scope. A level written on the member
+  (`private extension Base { internal var client … }`) comes before the extension's default. `self.client` is looked up in the
+  current type and its supertypes only: never in an outer type, never as a file-scope value. A protocol
+  requirement is not a file-scope value. An uppercase call that the sources declare as a function
+  (`Factory.APIClient()` with `static func APIClient()`) is not read as a constructor, in a property, a
+  file-scope value or a local (`let client = Factory.APIClient()`). The qualifier is resolved from where
+  the call stands, so `Other.Env.APIClient(_:)` does not turn `Env.APIClient()` into a function call;
+  the function must accept the call's labels and argument count and be visible there, and one inherited
+  from a superclass (`final class Factory: Provider {}`) counts. A nested type the call cannot see
+  (`struct Screen { private struct Env {} }` in another file) is not the qualifier, the outer `Env` is;
+  each further name is also looked up among the types nested in a supertype, so `Factory.Env` finds
+  `Provider.Env`. A path written in the inheritance clause (`Factory: Network.Provider`) is resolved
+  from where it is written, the first name by scope and the rest in that type and its supertypes: it
+  selects `Network.Provider` over a same-named `Alpha.Provider`, and `Actual.Provider` when `class
+  Network: Actual {}`, not a `Zeta.Network.Provider` that only ends the same. A single name is resolved
+  the same way: `final class Endpoint: Env {}` inside `extension Actual.Provider` inherits from the
+  `Env` nested in `Actual.Provider`, together with what another file's extension of that `Env` adds,
+  and `Factory: Provider` inside `enum Network` is `Network.Provider`, not a same-named
+  `Alpha.Provider`. A path that goes through a
+  `typealias` is not resolved; then, and where a name cannot be resolved there and fits several types,
+  every same-named
+  type stays a candidate for the initializers that store the path, a type nested in one of them is not
+  picked and the receiver stays unproven. The path is looked up from the file its clause is in: a
+  `private` or `fileprivate` `Outer.Network` declared in another file is skipped and the top-level
+  `Network.Provider` is the supertype, and where that file is not known every same-named type stays a
+  candidate. A name only an extension writes (`extension Network.Provider {}` with `class Network:
+  Actual {}`) does not stand in for the inherited `Actual.Provider`; the extension's initializers and
+  functions are read as that type's, and so are a type declared inside it (`extension Network.Provider {
+  enum Env {} }` is `Actual.Provider.Env` as well) and a protocol it adopts (`extension Network.Provider:
+  Service {}` gives `Actual.Provider` the functions of `Service`). Which type an extension extends is
+  decided in the extension's own file, so one written through a `private` or `fileprivate` name
+  (`private class Network: Actual {}`) counts in every file; only its members' access is judged from
+  the calling file. What such an extension declares is the type's own, not inherited: its property
+  comes before a same-named one from a protocol or a superclass, and its `private` members and nested
+  types are seen from the type's other extensions in the same file, whichever path those are written
+  with. Two files that each declare a `private` or `fileprivate` type of one name declare two types,
+  and each follows the inheritance clause and the members of its own file. One spelling can then
+  extend a different type in each file (`extension Network.Provider` beside `private class Network:
+  Actual {}` in one file and beside `private class Network: Other {}` in another): the properties,
+  functions, initializers, nested types and conformances such an extension writes belong to the type
+  its own file extends and are no longer read as the other type's, while a type's `internal` members
+  stay visible from every file. A type that another file nests in its own private type under the same
+  spelling (`private class Network { class Provider {} }`) no longer hides what the extension extends.
+  A type nested in such an extension stays the declaration of the file that wrote it once a path has
+  found it: `Actual.Provider.Env`, written in a file that declares its own `private class Network {}`,
+  still reads the functions, properties, initializers and supertypes of the `Env` the other file's
+  `extension Network.Provider` declared, whether the path is a qualifier, the head of an extension or
+  a superclass (`final class Endpoint: Actual.Provider.Env {}`); the file that writes the path only
+  decides whether it may see the declaration.
+  An extension another file writes under the same spelling belongs to that type when its own file
+  resolves it there: with `private class Network: Actual {}` in both files, the second file's
+  `extension Network.Provider.Env` gives its functions, properties, initializers, nested types and
+  conformances to the `Env` the first file declared, and an extension that resolves to a different
+  type stays excluded.
+  An extension written through a `typealias` (`typealias Backend = Base`, `extension Backend`) extends
+  the type the alias names, looked up from where the alias is declared, and what it writes is that
+  type's. Where the alias cannot be followed (declared inside `#if`, an alias of an alias, a target that
+  is not a plain name), the extension may extend any type its name ends with or the alias may name: a
+  call to one of its functions stays unproven instead of becoming a constructor, and an initializer it
+  writes may be the one a call reached.
+  An alias that names generic arguments (`typealias Backend = Endpoint<Int>`) gives its extension only
+  to those arguments: an initializer written there is no longer taken as the overload Swift prefers to
+  the type's own, so `Endpoint<String>("…")` still follows `init(_:retries:)` into the property it
+  stores. A protocol extension written through an alias (`typealias Serving = Service`,
+  `extension Serving`) is a protocol extension wherever that decides the order: a nested type still
+  comes before a factory it gives, and the type's own initializer before an initializer it gives.
+  Generic arguments are compared where they are written: two extensions count as holding under the
+  same condition only when they go through the same alias declaration, or write the same constraint
+  (`extension Endpoint<Marker>`, `where T == Marker`) in the same file. With `private struct Marker {}`
+  in two files, an initializer in one file's extension no longer displaces the overload the other
+  file's `Endpoint<Marker>("…")` calls.
+  A nested type declared only inside `#if` does not come before a factory a protocol gives: the build
+  may not have it, so `Provider.APIClient(host:)` is not read as constructing it. Only the type's own
+  declaration counts for that: an `#if DEBUG extension Provider.APIClient {}` before or after it, or a
+  conditional type of the same name in another file, no longer makes an unconditional
+  `class APIClient` look conditional, which had dropped the calls through it. A nested type declared
+  inside `#if` is also not taken as the one a name means when an enclosing scope has a type of that
+  name (`struct Client { #if false struct Endpoint … #endif }` beside a file-level `Endpoint`): the
+  build decides which one `Endpoint(.users)` constructs, so the name stays unresolved.
+  A `private` or `fileprivate` protocol or `typealias` in another file no longer stands in for this
+  file's type of the same name: `class APIClient: Base` beside `private class Base` inherits that
+  class's initializers although another file declares `private protocol Base {}` or `private typealias
+  Base = Int`.
+  Where only a protocol gives the
+  function (`extension Service { static func APIClient() }`) and the type nests a type of that name the
+  call can construct, the call is that constructor. Whether the call can construct it also counts what
+  the compiler supplies: a struct's memberwise initializer (its stored properties in order, `lazy`
+  ones included, those with a default omittable), the no-argument initializer, and the initializers a
+  class inherits when its body declares none; an `init` written in an extension removes none of these.
+  Properties declared together share the annotation that follows them, so both of `var x, y: String?`
+  start as `nil` and can be omitted; a `private` or `fileprivate` property that starts as `nil` leaves
+  the initializer without it callable from other code, as one with a written default does; and a
+  standard attribute that leaves the storage alone (`@usableFromInline`, `@available`, `@MainActor`)
+  is not taken for a property wrapper. The superclass is found the way a qualifier is, so
+  `class APIClient: Network.Base` beside `class Network: Actual {}` inherits the initializers of
+  `Actual.Base`. A type another file declares under the same spelling
+  (`Network.Provider.APIClient` nested in a different `Provider`) is another type and no longer
+  makes these initializers unknown: the kind, the stored properties and the inheritance clause are
+  read from the declaration the call resolves to. Where that cannot
+  be decided (a property wrapper or `#if` among the stored properties, a superclass outside the
+  sources) the call stays unproven. A leading `Self` (`Self.Env.APIClient()`) is the
+  enclosing type. Each type's supertypes are worked out once per lookup, so resolving such paths no
+  longer doubles with every level of nesting, also when an unrelated extension ends in the same name
+  (`extension Proxy.Network {}`).
+- **Upgrade note:** `routes` no longer attaches a USR when the function or initializer indexed at the
+  declaration's position has other argument labels (`load(id:)` in the index, `load(slug:)` or `load()` in
+  the source). That index is older than the source, and the new request was attributed to the old method,
+  also by picking one of several modules' copies. The fact keeps its qualified name and
+  `missing-route-usrs:` counts it as "matched a declaration indexed with other argument labels (rebuild the
+  project)". `bridges` is unchanged.
 - **Upgrade note:** `routes` emits more wrapper calls as `dynamic`. A call that passes a path segment the
   declaration does not mention (`suffix:`, `subpath:`, `pathComponents:`), or that changes such a property
   after construction (`endpoint.suffixes = […]`, also inside `if let endpoint`), was emitted with only its
@@ -60,6 +189,70 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- `dead` keeps a `@dynamicCallable` default implementation that a type gets through a conformance written
+  in an extension. With `extension Sum: Lending {}` and `dynamicallyCall` in an extension of `Lending`,
+  `sum(2, 3)` leaves no call in the index and nothing led from `Sum` to `Lending`, so the protocol and
+  whatever the method calls were reported as unused although removing them breaks the build. A live type
+  whose values can be called now leads through such an extension, also one of a superclass
+  (`extension Base: Lending {}` for `@dynamicCallable final class Sum: Base`), to the protocol that hands
+  the method down, and `--explain` shows that path. Only that conformance is followed: another protocol
+  named in the same extension (`extension Sum: Lending, Marker {}`) and a conformer that is not
+  `@dynamicCallable` keep nothing alive, so an unused protocol is still reported.
+- `routes` follows a wrapper's path argument into the property that stores it. With a path declared by
+  position (`pathArg: {"index": 0}`) or stored under another name, `var e = Endpoint(.items); e.kind =
+  .users` kept the static `GET /items`. The initializer body now says which property holds the path and
+  which the suffix: changing the first drops prefix and host, changing the second keeps the prefix. A
+  value handed on (`self.init(value: raw)`, `super.init(…)`) is followed into the initializer it reaches,
+  an argument left to its default is traced like one that is passed, and an overload Swift is known not
+  to pick is ignored, also when another file declares a different type under the same spelling (each
+  initializer belongs to the declaration its own file resolves to). Where the initializer it reaches
+  does not show the property, the label it was
+  passed under and the parameter's name are kept. A local the value is copied into (`let copy: Kind;
+  copy = value; self.kind = copy`) is followed under its own name and is not itself a property; the
+  parameter's name is kept beside what such a copy proves. A local is one only inside the scope that
+  declares it: a name bound by `if let`, `for … in` or `case let` ends with that body (`guard let` stays
+  for the statements after it), and a block's `let tmp` ends with the block, together with the value it
+  held. `case let` reads the switch's subject also when `#if` wraps the case. The result of a call or
+  subscript that takes the value as an argument (`Kind(rawValue: value.rawValue)`, `Optional(value)`,
+  `routes[kind]`) may hold it, so rebinding the parameter's own name to such a call does not lose it; a
+  property assigned from such a result is a candidate beside the parameter's name and the delegation
+  label, not a proof, so `self.log = String(describing: kind)` does not hide a change to `kind`. That
+  also holds when the result is handed on (`self.init(log: Self.labels[kind]!)`, `super.init(log:
+  String(describing: kind))`): the property the reached initializer stores it in is a candidate, and a
+  property the body assigns the parameter to directly stays proven. Where only one branch of `??` or a
+  ternary goes through a call (`self.init(log: Self.labels[kind] ?? kind.rawValue)`, `self.kind =
+  routes[kind] ?? kind`), both ways are kept, so the direct branch no longer hides the other. A call or
+  subscript on the value that also takes it as an argument (`kind.labels[kind]`, `kind.label(for: kind)`)
+  counts both ways too. A delegating initializer written in an extension follows the initializers of
+  the type its own file extends, not those of another type a different file extends under the same
+  spelling. Initializers that call each other in a circle, or
+  more than eight deep, make a change to any property count, and so does a delegating initializer in
+  an extension whose type cannot be resolved (written through a `typealias` that cannot be followed), or
+  an initializer of such an extension that the call, or a `self.init` or `super.init` on the way, may
+  have reached. So does a call that fits no initializer in the sources when a supertype cannot be read
+  (`final class Endpoint: Backend {}` with `typealias Backend = Base` inherits `init(_:)` from an
+  extension of `Base`); an initializer the call cannot reach (`private convenience init(_ input: Int)`
+  called from outside) or a memberwise struct of the same name in another file does not count as
+  fitting. A `self.init` or `super.init` that finds no initializer to go to while a supertype cannot
+  be read (`super.init(label:)` in that `Endpoint`, or in a subclass of a class outside the sources)
+  does the same instead of guessing from the label; a struct's `self.init` to its memberwise
+  initializer still goes by the label. While a supertype cannot be read, an initializer in the
+  sources settles the call only when it is shown to be the one called: a member of the type the call
+  names (not of a same-named `Other.Endpoint`), reachable from the call, outside `#if`, without
+  `@available` or `async` or a generic constraint, and with every argument a literal of the
+  parameter's type (`Endpoint("/items")` for `init(_ route: String)`; an `Int` overload, an
+  `#if false` one or a variable argument does not show it). A `self.init` or `super.init` there needs
+  a target under the same conditions whose parameter is written with the same type as the one passed
+  on. Otherwise an inherited initializer may be the one that runs, and a change to any property makes
+  the fact `dynamic`. `partition(by:)`, `popFirst()`,
+  `replace(_:with:)`, `trimPrefix(_:)` and the `withUnsafeMutableBufferPointer` family count as in-place
+  changes of a suffix array like `reverse()` did.
+- Every `git` child runs through one runner with `/dev/null` as standard input. `--since` and the
+  `git ls-files` source selection inherited the caller's input, so a repository setting such as
+  `include.path=/dev/stdin` made the lookup wait on an open pipe or consume input meant for something
+  else. Source selection now also sets an empty `GIT_ALLOW_PROTOCOL`, as `--since` does. `--since`
+  output is limited to 256 MiB: beyond it the pipes are closed, git is stopped
+  (`SIGTERM`, then `SIGKILL`) and the command fails instead of using a partial list.
 - `routes` picks the wrapper declaration that fits the call when overloads are declared separately. The first
   one that matched `pathArg` was used, so a `suffix:` call was read with the declaration without a suffix, and
   the result depended on the order in the file. The declaration with the most `pathSuffix` arguments present
@@ -74,11 +267,65 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with the inherited signature, and when a supertype that cannot be read could supply the signature, the call is
   kept and an omitted `pathSuffix` argument makes it `dynamic`. That holds for a `pathArg` given by `index` too.
 - `routes` no longer reads an unqualified call as a wrapper call when a parameter, a local variable or a local
-  function hides the declared function's name. Inside the declaring type a local name that holds the function
+  function hides the declared function's name. A local function declared in one `#if` branch does not hide
+  a call in another branch of the same `#if` (`#if DEBUG func send(…) … #else send("/items") #endif`), also
+  when that call sits in a local function of the other branch. Inside
+  the declaring type a local name that holds the function
   itself (`let send = self.send`) does not hide it until another function may have been assigned to it.
 - `routes` leaves an enum case passed without its type (`path: .items`) `dynamic` when the struct declares its
   initializers only inside `#if`. A build without them uses the memberwise initializer, whose parameter may have
-  another type.
+  another type. So does a class whose superclass gets a fitting initializer from an extension written under
+  another path: with `class Network: Actual {}`, `extension Network.Base { convenience init(_ value: Live) }` is
+  inherited by `final class Endpoint: Network.Base`, and `Endpoint(.users)` is no longer read with the type of
+  `Endpoint`'s own `init(_ value: Old, retries: Int = 0)`; an extension written through a `typealias` of the
+  superclass (`typealias Backend = Base`, `extension Backend`) counts the same. An initializer the call cannot
+  reach does not decide the type either: called from outside the type, `private convenience init(_ value: Old)`
+  leaves `Endpoint(.users)` to an inherited initializer or to one a protocol extension adds
+  (`extension Service { init(_ value: Live) }`), so the path stays `dynamic`. An initializer of another file's
+  `private` or `fileprivate` type of the same name is not one the call can reach, whatever access the
+  initializer itself has, and neither is one of a same-named type nested elsewhere (`Other.Endpoint`): the
+  name the call writes is resolved where the call is, only that type's initializers decide, and the path stays
+  `dynamic` when the name cannot be resolved to one type. That includes a name hidden where the call is by a
+  local `typealias Endpoint = Other.Endpoint`, a local `struct Endpoint`, or a local value, parameter or
+  function called `Endpoint`, or a generic parameter of that name, with or without backticks; a declaration in
+  a block that has ended (`do { let Endpoint = … }`, `if let`, `for`, `case let`) or a value declared after the
+  call hides nothing, while a local function hides the name anywhere in its block, also when it is declared
+  inside `#if` below the call. In an extension the generic parameters of the extended type count as well:
+  with `struct Endpoint<Other: Namespace>`, `Other.Endpoint` written in `extension Endpoint` is not the
+  module's `Other.Endpoint`. This covers the type enclosing a nested type declared through an alias
+  (`extension Alias { struct Inner {} }` with `typealias Alias<U> = Box<U>`), and leaves out a primary
+  declaration in another branch of the `#if` that holds the extension. When every primary declaration is in
+  another branch (`#if DEBUG struct Box<Paths> {} #else typealias Box = Base … #endif`), the extension's own
+  branch decides the type through its alias or inherited nested type; otherwise the name stays unresolved.
+  There a nested type declared directly (also through an alias of the enclosing type) comes before an inherited
+  one, an alias under a further `#if` keeps the alias-free type in play, and inheritance clauses of other
+  branches are left out. A nearer nested type hides the same name only above its own type, and only when the
+  extension can see it and it is always compiled with the extension. This holds for a type or alias written
+  directly under the extended name too: `class Box: Parent { private struct Inner<T> {} }` or a
+  `private typealias Inner` leaves `extension Box.Inner` on the inherited `Inner`, and
+  `#if MOCK extension Box { struct Inner<T> {} } #endif` keeps both in play. Access is read from the
+  declaration in the extension's own `#if` branch, and an `extension Alias` extends a same-named `struct Alias`
+  only when that type is always compiled with that extension (`#if MOCK struct Alias {} #else typealias Alias<U>
+  = Box<U> #endif` leaves an `extension Alias` after the `#endif` unresolved). The path an extension writes is
+  followed name by name: under an intermediate type that is hidden or conditional (`extension Box.Inner.Leaf`
+  with `private struct Inner`) the rest is looked up again in the inherited type, and a nested type that an
+  unresolved alias extension may declare directly is considered even when no other branch declares that name.
+  When the first name is such a conditional type next to an alias (`extension Alias` or `extension Alias.Inner`
+  after that `#endif`), the alias target and the rest of the path under it are read too. The same holds when
+  that name is a protocol in the other branch, and a target written as a path (`typealias Alias = Parent.Link`)
+  is followed name by name in the branch of the alias, so a `Parent.Link` declared only in another branch does
+  not hide the inherited `Root.Link`; this also applies when the extension sits in the alias's own branch.
+  A `.init(path: .users)` without a type is read from the type its context writes,
+  the result type of the function that returns it or the annotation of the binding it initializes, and no
+  longer as the enclosing type's own initializer; as an argument or inside a closure it stays `dynamic`, and so
+  it does under `Other.Endpoint?`, `Other.Endpoint!` or `Other?.Endpoint`, where the initializer may be one of
+  `Optional` itself. The name that context writes is looked up as a type, so a local function or value of the
+  same name in the body (`func Other() {}`) does not hide it. Where the call can reach it, the type's own
+  initializer comes before a protocol extension's, unless every such initializer is inside `#if`, carries an
+  attribute such as `@available`, is `async` or has a generic constraint (`where T == Int`,
+  `extension Endpoint<Int>`): the call may not be able to use those, so the path stays `dynamic`. The same
+  holds when no protocol extension's initializer is seen but a supertype cannot be read
+  (`struct Endpoint: Serving` with `typealias Serving = Service`).
 - `routes` resolves a `pathSuffix` argument the call omits instead of always emitting `dynamic`: an overload
   without that parameter and a `nil` or `[]` default add nothing, and a non-empty literal default is appended.
   It stays `dynamic` when the signature is unknown, matching overloads disagree, or the default is `""` or not

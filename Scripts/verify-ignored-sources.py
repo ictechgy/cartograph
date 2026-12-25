@@ -60,6 +60,20 @@ EXPECTED_STATES = {
     "PublicAdder.dynamicallyCall(withArguments:)": ("retained", "ignoredSourceReference"),
     # 무시 파일과 무관하다. 속성은 상위 클래스에만 있어 상속 관계로만 규약을 알아볼 수 있다.
     "Named.dynamicallyCall(withKeywordArguments:)": ("retained", "dynamicCallableRequirement"),
+    # 준수를 익스텐션에 적었다. 프로토콜 익스텐션의 규약 메서드는 살아난 타입의 준수 익스텐션을 거쳐야 닿는다.
+    "Lending.dynamicallyCall(withArguments:)": ("retained", "dynamicCallableRequirement"),
+    "Lending": ("reachable", None),
+    "lentTotal": ("reachable", None),
+    "IdleLending": ("unreachable", None),
+    # 증인을 주는 준수와 한 익스텐션에 적은 준수, 값을 부를 수 없는 준수자는 그 경로와 무관하다.
+    "LentMarker": ("unreachable", None),
+    "PlainLender": ("reachable", None),
+    # 속성은 하위 클래스에, 준수는 상위 클래스의 익스텐션에 있다. 하위 클래스의 값을 부를 때만 살아난다.
+    "InheritedLending.dynamicallyCall(withArguments:)": ("retained", "dynamicCallableRequirement"),
+    "InheritedLending": ("reachable", None),
+    "inheritedTotal": ("reachable", None),
+    "UncalledLending": ("unreachable", None),
+    "uncalledTotal": ("unreachable", None),
     "neverCalled": ("unreachable", None),
     "usedOnlyByUncompiledCopy": ("unreachable", None),
     "usedOnlyByExcludedGenerated": ("unreachable", None),

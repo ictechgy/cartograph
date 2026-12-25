@@ -40,6 +40,10 @@ public enum MechanicalFixSkipReason: String, Sendable, Codable, Equatable {
     case unreadable
     /// 분석한 뒤에 파일이 바뀌었다. 자리가 맞아도 "안 쓴다"는 근거가 예전 내용의 것이다.
     case sourceChanged
+    /// 파일이 프로젝트 루트 밖에 있다 — 밖을 가리키는 링크로 색인된 소스가 그렇다.
+    case outsideProject
+    /// 경로가 심볼릭 링크를 거치거나 일반 파일이 아니다. 쓰면 링크가 일반 파일로 바뀐다.
+    case notRegularFile
 }
 
 /// 요청 하나의 처리 결과.

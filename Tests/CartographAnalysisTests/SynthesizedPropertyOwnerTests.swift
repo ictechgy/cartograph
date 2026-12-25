@@ -270,6 +270,218 @@ struct SynthesizedPropertyOwnerTests {
         #expect(report.retentions["ThroughExtension.call"] == .dynamicCallableRequirement)
     }
 
+    /// `protocol Lending {}` 의 익스텐션이 규약 메서드를 주고, `@dynamicCallable struct Sum` 이 그것을 준수한다.
+    ///
+    /// 프로토콜을 이름으로 가리키는 코드는 없다. 값을 부르는 `sum(2, 3)` 은 인덱스에 `Sum` 의 참조만 남긴다.
+    private enum Conformance { case inExtension, onType, throughRefinement }
+
+    private func lending(_ conformance: Conformance, usesSum: Bool) -> IndexSnapshot {
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Lending", kind: .protocolType)
+        builder.symbol("LendingExt", name: "Lending", kind: .extensionDeclaration)
+        builder.reference(from: "LendingExt", to: "Lending", kind: .extends)
+        builder.symbol("Lending.call", name: Self.positional, kind: .method, parent: "LendingExt")
+        // 규약 메서드가 부르는 선언. 메서드가 살아야만 닿는다.
+        builder.symbol("total", kind: .function)
+        builder.reference(from: "Lending.call", to: "total", kind: .call)
+        // 준수하는 타입이 없는 프로토콜과 익스텐션에만 적은 다른 준수는 이 경로와 무관하다.
+        builder.symbol("Marker", kind: .protocolType)
+        builder.symbol("MarkerExt", name: "Sum", kind: .extensionDeclaration)
+        builder.reference(from: "MarkerExt", to: "Sum", kind: .extends)
+        builder.reference(from: "MarkerExt", to: "Marker", kind: .conformance)
+        builder.symbol("Sum", kind: .structType, attributes: [.dynamicCallable])
+        switch conformance {
+        case .onType:
+            builder.reference(from: "Sum", to: "Lending", kind: .conformance)
+        case .inExtension, .throughRefinement:
+            builder.symbol("SumExt", name: "Sum", kind: .extensionDeclaration)
+            builder.reference(from: "SumExt", to: "Sum", kind: .extends)
+            if conformance == .throughRefinement {
+                builder.symbol("Refined", kind: .protocolType)
+                builder.reference(from: "Refined", to: "Lending", kind: .conformance)
+            }
+            builder.reference(from: "SumExt", to: conformance == .throughRefinement ? "Refined" : "Lending", kind: .conformance)
+        }
+        if usesSum { builder.reference(from: "App", to: "Sum", kind: .reference) }
+        return builder.build()
+    }
+
+    @Test("익스텐션에 적은 준수로 얻은 규약 메서드도 타입이 살면 프로토콜과 함께 지킨다")
+    func conformanceInAnExtensionKeepsTheDefaultDynamicCall() {
+        let snapshot = lending(.inExtension, usesSum: true)
+        let graph = GraphBuilder(options: .init(level: .symbol)).build(from: snapshot)
+        let report = ReachabilityAnalyzer(policy: RetentionPolicy()).analyze(graph: graph, snapshot: snapshot)
+        // 증인을 주지 않는 `Marker` 준수는 지금처럼 보고한다.
+        #expect(report.unused.compactMap(\.usr) == ["Marker"])
+        #expect(report.retentions["Lending.call"] == .dynamicCallableRequirement)
+        // 프로토콜은 타입을 확장한 실제 준수 익스텐션을 거쳐 닿는다.
+        #expect(report.explain("Lending", in: graph) == .reachable(path: ["App", "Sum", "SumExt", "Lending"]))
+        #expect(report.explain("total", in: graph) == .reachable(path: ["App", "Sum", "SumExt", "Lending", "Lending.call", "total"]))
+
+        let refined = lending(.throughRefinement, usesSum: true)
+        let refinedGraph = GraphBuilder(options: .init(level: .symbol)).build(from: refined)
+        let refinedReport = ReachabilityAnalyzer(policy: RetentionPolicy()).analyze(graph: refinedGraph, snapshot: refined)
+        #expect(refinedReport.unused.compactMap(\.usr) == ["Marker"])
+        #expect(refinedReport.retentions["Lending.call"] == .dynamicCallableRequirement)
+        #expect(refinedReport.explain("Lending", in: refinedGraph)
+            == .reachable(path: ["App", "Sum", "SumExt", "Refined", "Lending"]))
+    }
+
+    @Test("타입에 직접 적은 준수는 지금처럼 프로토콜과 규약 메서드를 지킨다")
+    func conformanceOnTheTypeKeepsTheDefaultDynamicCall() {
+        let snapshot = lending(.onType, usesSum: true)
+        let graph = GraphBuilder(options: .init(level: .symbol)).build(from: snapshot)
+        let report = ReachabilityAnalyzer(policy: RetentionPolicy()).analyze(graph: graph, snapshot: snapshot)
+        #expect(report.unused.compactMap(\.usr) == ["Marker"])
+        #expect(report.retentions["Lending.call"] == .dynamicCallableRequirement)
+        #expect(report.explain("Lending", in: graph) == .reachable(path: ["App", "Sum", "Lending"]))
+    }
+
+    @Test("아무도 쓰지 않는 타입의 준수는 프로토콜도 규약 메서드도 살리지 않는다",
+        arguments: [Conformance.inExtension, .onType, .throughRefinement])
+    private func unusedConformersKeepNothing(conformance: Conformance) {
+        let report = analyze(lending(conformance, usesSum: false))
+        let refined = conformance == .throughRefinement ? ["Refined"] : []
+        #expect(Set(report.unused.compactMap(\.usr)) == Set(["Lending", "Marker", "Sum", "total"] + refined))
+        #expect(report.retentions["Lending.call"] == nil)
+        #expect(report.inheritedRetentions["Lending"] == nil)
+    }
+
+    /// `Lending` 의 익스텐션이 규약 메서드를 주고 그 메서드가 `total` 을 부른다.
+    private func lendingProtocol(attributes: Set<SymbolAttribute> = []) -> SnapshotBuilder {
+        var builder = SnapshotBuilder()
+        builder.symbol("App", kind: .structType, attributes: [.entryPoint])
+        builder.symbol("Lending", kind: .protocolType, attributes: attributes)
+        builder.symbol("LendingExt", name: "Lending", kind: .extensionDeclaration)
+        builder.reference(from: "LendingExt", to: "Lending", kind: .extends)
+        builder.symbol("Lending.call", name: Self.positional, kind: .method, parent: "LendingExt")
+        builder.symbol("total", kind: .function)
+        builder.reference(from: "Lending.call", to: "total", kind: .call)
+        return builder
+    }
+
+    /// 타입을 확장하며 프로토콜들을 준수하는 익스텐션 하나.
+    private func conform(_ type: String, to protocols: [String], in name: String, _ builder: inout SnapshotBuilder) {
+        builder.symbol(name, name: type, kind: .extensionDeclaration)
+        builder.reference(from: name, to: type, kind: .extends)
+        for conformed in protocols { builder.reference(from: name, to: conformed, kind: .conformance) }
+    }
+
+    @Test("증인을 주는 준수와 한 익스텐션에 적은 무관한 준수는 살리지 않는다", arguments: [false, true], [false, true])
+    func unrelatedConformanceInTheSameExtensionStaysUnused(sharesExtension: Bool, referencesLending: Bool) {
+        // `extension Sum: Lending, Marker {}` 와, 둘로 나눈 `extension Sum: Lending {}`·`extension Sum: Marker {}`.
+        var builder = lendingProtocol()
+        builder.symbol("Marker", kind: .protocolType)
+        builder.symbol("Sum", kind: .structType, attributes: [.dynamicCallable])
+        conform("Sum", to: sharesExtension ? ["Lending", "Marker"] : ["Lending"], in: "SumExt", &builder)
+        if !sharesExtension { conform("Sum", to: ["Marker"], in: "MarkerExt", &builder) }
+        builder.reference(from: "App", to: "Sum", kind: .reference)
+        // `print(Lending.self)` 처럼 프로토콜을 직접 가리키는 코드가 있어도 `Marker` 의 답은 같다.
+        if referencesLending { builder.reference(from: "App", to: "Lending", kind: .reference) }
+        let snapshot = builder.build()
+        let graph = GraphBuilder(options: .init(level: .symbol)).build(from: snapshot)
+        let report = ReachabilityAnalyzer(policy: RetentionPolicy()).analyze(graph: graph, snapshot: snapshot)
+
+        #expect(report.unused.compactMap(\.usr) == ["Marker"])
+        #expect(report.explain("Marker", in: graph) == .unreachable)
+        #expect(report.retentions["Lending.call"] == .dynamicCallableRequirement)
+        #expect(report.explain("total", in: graph) != .unreachable)
+        // 준수를 적은 익스텐션은 프로토콜을 누가 가리키든 타입과 함께 산다.
+        #expect(report.explain("SumExt", in: graph) == .reachable(path: ["App", "Sum", "SumExt"]))
+        if !referencesLending {
+            #expect(report.explain("Lending", in: graph) == .reachable(path: ["App", "Sum", "SumExt", "Lending"]))
+        }
+    }
+
+    @Test("준수 하나만 따라간 익스텐션에 다른 근거로 닿으면 나머지 준수도 따라간다")
+    func extensionReachedOnItsOwnIsExpanded() {
+        var builder = lendingProtocol()
+        builder.symbol("Marker", kind: .protocolType)
+        builder.symbol("Sum", kind: .structType, attributes: [.dynamicCallable])
+        conform("Sum", to: ["Lending", "Marker"], in: "SumExt", &builder)
+        builder.reference(from: "App", to: "Sum", kind: .reference)
+        // 규약 메서드가 살아난 뒤에야 닿는 참조다. 익스텐션은 그 전에 `Lending` 준수만 따라간 상태다.
+        builder.reference(from: "total", to: "SumExt", kind: .reference)
+        let snapshot = builder.build()
+        let graph = GraphBuilder(options: .init(level: .symbol)).build(from: snapshot)
+        let report = ReachabilityAnalyzer(policy: RetentionPolicy()).analyze(graph: graph, snapshot: snapshot)
+
+        #expect(report.unused.isEmpty)
+        // 먼저 적은 경로를 지킨다. 뒤에 닿은 쪽으로 덮어쓰면 `Lending` 의 경로가 익스텐션을 거쳐 제자리로 돈다.
+        #expect(report.explain("Marker", in: graph) == .reachable(path: ["App", "Sum", "SumExt", "Marker"]))
+        #expect(report.explain("Lending", in: graph) == .reachable(path: ["App", "Sum", "SumExt", "Lending"]))
+    }
+
+    @Test("값을 부를 수 없는 준수자만 살아 있으면 프로토콜도 규약 메서드도 살리지 않는다")
+    func plainConformersDoNotKeepTheDefaultDynamicCall() {
+        // `@dynamicCallable struct Idle` 과 평범한 `struct Active` 가 저마다 익스텐션에서 `Lending` 을 준수한다.
+        func report(uses types: [String], lending attributes: Set<SymbolAttribute> = []) -> UnusedCodeReport {
+            var builder = lendingProtocol(attributes: attributes)
+            builder.symbol("Idle", kind: .structType, attributes: [.dynamicCallable])
+            builder.symbol("Active", kind: .structType)
+            conform("Idle", to: ["Lending"], in: "IdleExt", &builder)
+            conform("Active", to: ["Lending"], in: "ActiveExt", &builder)
+            for type in types { builder.reference(from: "App", to: type, kind: .reference) }
+            return analyze(builder.build())
+        }
+        // 컴파일러가 `dynamicallyCall` 을 찾는 것은 `Idle` 의 값을 부를 때뿐이다. 아무도 `Idle` 을 만들지 않는다.
+        let plain = report(uses: ["Active"])
+        #expect(Set(plain.unused.compactMap(\.usr)) == ["Idle", "Lending", "total"])
+        #expect(plain.retentions["Lending.call"] == nil)
+
+        let callable = report(uses: ["Idle"])
+        #expect(callable.unused.compactMap(\.usr) == ["Active"])
+        #expect(callable.retentions["Lending.call"] == .dynamicCallableRequirement)
+
+        // 프로토콜에 속성을 적었으면 준수자 모두가 부를 수 있는 타입이다.
+        let inherited = report(uses: ["Active"], lending: [.dynamicCallable])
+        #expect(inherited.unused.compactMap(\.usr) == ["Idle"])
+        #expect(inherited.retentions["Lending.call"] == .dynamicCallableRequirement)
+    }
+
+    @Test("상위 클래스가 익스텐션에서 준수한 프로토콜의 규약 메서드도 값을 부를 수 있는 하위 클래스가 살면 지킨다")
+    func callableSubclassKeepsTheDefaultDynamicCallOfItsSuperclass() {
+        // `class Base {}`, `extension Base: Lending {}`, `@dynamicCallable final class Sum: Base {}`.
+        // `ancestors` 는 `Sum` 에서 `Base` 까지의 상위 클래스들이다.
+        func analyzed(uses types: [String], ancestors: [String] = ["Base"]) -> (UnusedCodeReport, CodeGraph) {
+            var builder = lendingProtocol()
+            builder.symbol("Sum", kind: .classType, attributes: [.dynamicCallable])
+            for (subclass, superclass) in zip(["Sum"] + ancestors, ancestors) {
+                builder.symbol(superclass, kind: .classType)
+                builder.reference(from: subclass, to: superclass, kind: .inheritance)
+            }
+            conform("Base", to: ["Lending"], in: "BaseExt", &builder)
+            for type in types { builder.reference(from: "App", to: type, kind: .reference) }
+            let snapshot = builder.build()
+            let graph = GraphBuilder(options: .init(level: .symbol)).build(from: snapshot)
+            return (ReachabilityAnalyzer(policy: RetentionPolicy()).analyze(graph: graph, snapshot: snapshot), graph)
+        }
+        let (report, graph) = analyzed(uses: ["Sum"])
+        #expect(report.unused.isEmpty)
+        #expect(report.retentions["Lending.call"] == .dynamicCallableRequirement)
+        // 값을 부르는 `Sum` 에서 준수를 적은 상위 클래스의 익스텐션을 거친다.
+        #expect(report.explain("Lending", in: graph) == .reachable(path: ["App", "Sum", "Base", "BaseExt", "Lending"]))
+        #expect(report.explain("total", in: graph)
+            == .reachable(path: ["App", "Sum", "Base", "BaseExt", "Lending", "Lending.call", "total"]))
+
+        // 상위 클래스가 `Sum` 보다 늦게 살아나도 같은 경로다.
+        let (distant, distantGraph) = analyzed(uses: ["Sum"], ancestors: ["Middle", "Upper", "Base"])
+        #expect(distant.unused.isEmpty)
+        #expect(distant.explain("Lending", in: distantGraph)
+            == .reachable(path: ["App", "Sum", "Middle", "Upper", "Base", "BaseExt", "Lending"]))
+
+        // `Base()` 만 만들면 컴파일러가 `dynamicallyCall` 을 찾을 값이 없다.
+        let (plain, _) = analyzed(uses: ["Base"])
+        #expect(Set(plain.unused.compactMap(\.usr)) == ["Sum", "Lending", "total"])
+        #expect(plain.retentions["Lending.call"] == nil)
+
+        // 둘 다 쓰면 `Base` 가 먼저 살아 있어도 `Sum` 이 살아날 때 따라간다.
+        let (both, bothGraph) = analyzed(uses: ["Base", "Sum"])
+        #expect(both.unused.isEmpty)
+        #expect(both.explain("Lending", in: bothGraph) == .reachable(path: ["App", "Base", "BaseExt", "Lending"]))
+    }
+
     @Test("@dynamicCallable 타입이 물려받은 규약 메서드는 속성 없는 조상에 있어도 지킨다")
     func dynamicCallableKeepsMethodsInheritedFromPlainAncestors() {
         var builder = SnapshotBuilder()

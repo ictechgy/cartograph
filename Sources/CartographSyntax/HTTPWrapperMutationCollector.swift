@@ -14,8 +14,9 @@ final class HTTPWrapperMutationCollector: SyntaxVisitor {
 
     /// 문자열과 배열을 제자리에서 바꾸는 표준 메서드.
     private static let mutatingMethods: Set<String> = [
-        "append", "insert", "popLast", "remove", "removeAll", "removeFirst", "removeLast", "removeSubrange",
-        "replaceSubrange", "reverse", "shuffle", "sort", "swapAt",
+        "append", "insert", "partition", "popFirst", "popLast", "remove", "removeAll", "removeFirst", "removeLast",
+        "removeSubrange", "replace", "replaceSubrange", "reverse", "shuffle", "sort", "swapAt", "trimPrefix",
+        "withContiguousMutableStorageIfAvailable", "withUnsafeMutableBufferPointer",
     ]
     private static let comparisonOperators: Set<String> = ["==", "!=", "<=", ">=", "===", "!==", "~="]
 
@@ -222,6 +223,31 @@ private enum HTTPNameScope {
         var type: [String]?
         /// 초기식의 `Endpoint()` 에서 타입을 적은 이름. 같은 이름의 지역 함수나 변수일 수도 있다.
         var constructor: DeclReferenceExprSyntax?
+        /// 타입을 읽은 초기식의 호출. `.init` 을 적었으면 nil 이다.
+        var call: HTTPConstructorCall?
+        /// 선언을 감싼 `#if` 마다 그 선언이 든 가지. 블록 처음부터 보이는 지역 함수에만 적는다. 같은 `#if` 의 다른
+        /// 가지에서는 이 선언이 컴파일되지 않는다.
+        var branches: [SyntaxIdentifier: SyntaxIdentifier] = [:]
+        /// `#if` 가 끝난 뒤의 이름을 나타내려고 만든 선언이면 그 `#if`. 그 `#if` 안에서 쓴 자리의 이름은 아니다.
+        var conditional: SyntaxIdentifier?
+
+        /// `branches` 가지들에 든 자리에서 이 선언이 함께 컴파일될 수 있는지. 빌드 조건은 풀지 않는다.
+        func isCompiled(within branches: [SyntaxIdentifier: SyntaxIdentifier]) -> Bool {
+            self.branches.allSatisfy { conditional, branch in branches[conditional].map { $0 == branch } ?? true }
+        }
+    }
+
+    /// 노드를 감싼 `#if` 마다 그 노드가 든 가지.
+    static func branches(around node: Syntax) -> [SyntaxIdentifier: SyntaxIdentifier] {
+        var branches: [SyntaxIdentifier: SyntaxIdentifier] = [:]
+        var current = node.parent
+        while let syntax = current {
+            if syntax.is(IfConfigClauseSyntax.self), let conditional = syntax.parent?.parent {
+                branches[conditional.id] = syntax.id
+            }
+            current = syntax.parent
+        }
+        return branches
     }
 
     /// 지역 변수에 다른 값을 넣는 자리.
@@ -257,11 +283,31 @@ private enum HTTPNameScope {
 
     /// 블록에서 함수로 부를 수 있는 이름까지 본 것. 지역 함수는 블록 어디서나 보인다.
     static func callableDeclarations(of name: String, in list: CodeBlockItemListSyntax) -> [Declaration] {
-        let hasFunction = list.contains {
-            $0.item.as(FunctionDeclSyntax.self).map { SyntaxIdentifiers.unescaped($0.name.text) } == name
-        }
-        return (hasFunction ? [Declaration(values: [.other], start: list.position)] : [])
+        var functions = functionBranches(of: name, in: list)
+        // 조건 없이 선언한 함수가 있으면 어느 가지에서나 그것이 보인다.
+        if functions.contains(where: \.isEmpty) { functions = [[:]] }
+        return functions.map { Declaration(values: [.other], start: list.position, branches: $0) }
             + list.flatMap { declarations(of: name, in: $0) + conditionalDeclarations(of: name, in: $0) }
+    }
+
+    /// 블록이 선언한 그 이름의 지역 함수마다, 그것을 감싼 `#if` 가지들. `#if` 가지 안의 함수도 그 가지를 고른
+    /// 빌드에서는 블록 어디서나 보이므로, 호출보다 아래의 `#if os(macOS) func Endpoint(…)` 도 앞의 호출이 부르는
+    /// 이름이다. 같은 `#if` 의 `#else` 가지에서는 보이지 않으므로 어느 가지에 들었는지 함께 적는다.
+    private static func functionBranches(
+        of name: String, in list: CodeBlockItemListSyntax, within branches: [SyntaxIdentifier: SyntaxIdentifier] = [:]
+    ) -> [[SyntaxIdentifier: SyntaxIdentifier]] {
+        list.flatMap { statement -> [[SyntaxIdentifier: SyntaxIdentifier]] in
+            if let function = statement.item.as(FunctionDeclSyntax.self) {
+                return SyntaxIdentifiers.unescaped(function.name.text) == name ? [branches] : []
+            }
+            guard let conditional = statement.item.as(IfConfigDeclSyntax.self) else { return [] }
+            return conditional.clauses.flatMap { clause -> [[SyntaxIdentifier: SyntaxIdentifier]] in
+                guard let items = clause.elements?.as(CodeBlockItemListSyntax.self) else { return [] }
+                var inner = branches
+                inner[conditional.id] = clause.id
+                return functionBranches(of: name, in: items, within: inner)
+            }
+        }
     }
 
     private static func conditionalDeclarations(of name: String, in statement: CodeBlockItemSyntax) -> [Declaration] {
@@ -269,7 +315,10 @@ private enum HTTPNameScope {
         let isDeclared = conditional.clauses.contains { clause in
             clause.elements?.as(CodeBlockItemListSyntax.self).map { !callableDeclarations(of: name, in: $0).isEmpty } == true
         }
-        return isDeclared ? [Declaration(values: values(after: conditional, statement), start: statement.endPosition)] : []
+        guard isDeclared else { return [] }
+        return [Declaration(
+            values: values(after: conditional, statement), start: statement.endPosition, conditional: conditional.id
+        )]
     }
 
     /// `#if` 뒤에서 이름은 빌드가 고른 가지의 끝에서 보이던 것이다. `#else` 가 없으면 아무 가지도 고르지 않는 빌드가 있다.
@@ -286,12 +335,12 @@ private enum HTTPNameScope {
     private static func declarations(of name: String, in statement: CodeBlockItemSyntax) -> [Declaration] {
         if let variable = statement.item.as(VariableDeclSyntax.self) {
             return variable.bindings.filter { binds(name, in: $0.pattern) }.map {
-                let (type, constructor) = type(of: $0)
+                let (type, constructor, call) = type(of: $0)
                 let isUninitialized = $0.initializer == nil && $0.accessorBlock == nil && variable.attributes.isEmpty
                 // `didSet` 같은 자기 접근자에서는 이미 보인다.
                 return Declaration(
                     values: isUninitialized ? [] : values(of: $0.initializer?.value, as: name),
-                    start: $0.accessorBlock?.position ?? $0.endPosition, type: type, constructor: constructor
+                    start: $0.accessorBlock?.position ?? $0.endPosition, type: type, constructor: constructor, call: call
                 )
             }
         }
@@ -299,13 +348,17 @@ private enum HTTPNameScope {
         return declarations(of: name, in: conditions).reversed().map { Declaration(values: $0.values, start: statement.endPosition) }
     }
 
-    private static func type(of binding: PatternBindingSyntax) -> (name: [String]?, constructor: DeclReferenceExprSyntax?) {
-        if let annotation = binding.typeAnnotation { return (HTTPSyntax.typeComponents(annotation.type), nil) }
+    private static func type(
+        of binding: PatternBindingSyntax
+    ) -> (name: [String]?, constructor: DeclReferenceExprSyntax?, call: HTTPConstructorCall?) {
+        // `let (a, b) = …` 는 이름 하나의 타입을 말하지 않는다.
+        guard binding.pattern.is(IdentifierPatternSyntax.self) else { return (nil, nil, nil) }
+        if let annotation = binding.typeAnnotation { return (HTTPSyntax.typeComponents(annotation.type), nil, nil) }
         guard let call = binding.initializer.map({ HTTPSyntax.unwrapped($0.value) })?.as(FunctionCallExprSyntax.self),
-              let name = HTTPSyntax.dottedName(call.calledExpression) else { return (nil, nil) }
+              let name = HTTPSyntax.dottedName(call.calledExpression) else { return (nil, nil, nil) }
         var root = call.calledExpression
         while let base = root.as(MemberAccessExprSyntax.self)?.base { root = base }
-        return (name.last == "init" ? name.dropLast() : name, root.as(DeclReferenceExprSyntax.self))
+        return (name.last == "init" ? name.dropLast() : name, root.as(DeclReferenceExprSyntax.self), HTTPSyntax.constructorCall(call))
     }
 
     /// 매개변수·캡처·조건 바인딩·반복 변수·`case let` 으로 이름을 새로 들이는 구문이 묶은 것.
@@ -491,6 +544,75 @@ private enum HTTPNameScope {
     }
 }
 
+/// 초기식에서 타입 이름을 읽은 호출. `Factory.APIClient()` 가 타입을 만드는지 함수를 부르는지는 표면을 아는 쪽이 가린다.
+struct HTTPConstructorCall: Hashable, Sendable {
+    /// 부른 이름(`Factory.APIClient`). 마지막이 타입으로 읽은 이름이다.
+    let callee: [String]
+    let labels: [String?]
+    let trailingClosures: Int
+}
+
+/// 타입의 주 선언 하나를 볼 수 있는 범위.
+struct HTTPTypeAccess: Hashable, Sendable {
+    let access: HTTPCallableTraits.Access
+    /// 선언이 있는 파일. 모르면 빈 문자열이다.
+    let path: String
+}
+
+/// 멤버나 파일 최상위의 선언 하나가 말하는 값의 타입.
+struct HTTPDeclaredReceiver: Hashable, Sendable {
+    /// 타입 이름. 선언이 말하지 않으면 nil 이다.
+    var type: String?
+    /// 타입을 초기식의 호출에서 읽었으면 그 호출. 표기나 `.init` 에서 읽었으면 nil 이다.
+    var call: HTTPConstructorCall?
+    /// 선언의 접근 수준. `private(set)` 처럼 쓰기만 좁힌 것은 읽는 쪽의 수준이다.
+    var access: HTTPCallableTraits.Access = .internalAccess
+    /// 선언이 있는 파일. 모르면 빈 문자열이다.
+    var path = ""
+}
+
+extension HTTPDeclaredReceiver {
+    /// 멤버나 파일 최상위의 선언 하나를 읽는다.
+    ///
+    /// 적어 둔 타입이 먼저다(`let client: APIClient = MyClient()` 는 `APIClient` 다). 표기가 없으면 초기식이 대문자로
+    /// 시작하는 이름을 부른 호출일 때 그 이름이고, 그 호출을 함께 남긴다. 같은 이름의 함수가 소스에 있는지는 표면을
+    /// 아는 쪽이 가린다. 그 밖의 초기식(`makeBus()`, `.shared`)은 타입을 말하지 않는다.
+    ///
+    /// - Parameter path: 선언이 있는 파일. 모르면 빈 문자열이다.
+    init(_ binding: PatternBindingSyntax, path: String = "") {
+        let modifiers = binding.parent?.parent?.as(VariableDeclSyntax.self)?.modifiers ?? []
+        self.init(type: nil, access: .readable(modifiers, of: binding), path: path)
+        if let annotation = binding.typeAnnotation {
+            type = HTTPSyntax.typeBaseName(annotation.type)
+        } else if let call = binding.initializer.map({ HTTPSyntax.unwrapped($0.value) })?.as(FunctionCallExprSyntax.self),
+                  var name = HTTPSyntax.dottedName(call.calledExpression) {
+            if name.last == "init" { name.removeLast() }
+            if let last = name.last, last.first?.isUppercase == true {
+                type = last
+                self.call = HTTPSyntax.constructorCall(call)
+            }
+        }
+    }
+}
+
+/// 타입 문맥에서 프로퍼티 이름이 가리키는 것.
+enum HTTPMemberReceiver: Equatable {
+    /// 감싸는 어느 타입도 그 이름을 선언하지 않았다.
+    case undeclared
+    /// 이름을 선언한 가장 안쪽 타입이 말하는 타입. 선언이 타입을 말하지 않거나 선언마다 다르면 nil 이다.
+    case declared(String?)
+}
+
+/// 값 이름을 쓴 자리에서 그 이름이 무엇으로 보이는지.
+enum HTTPLocalType: Equatable {
+    /// 지역 선언이 없다. 감싸는 타입의 멤버이거나 모듈 값이다.
+    case notLocal
+    /// 같은 이름의 `self` 멤버를 풀어 묶었다(`guard let client = self.client`).
+    case member
+    /// 가장 가까운 지역 선언의 타입. 구문으로 증명하지 못했으면 nil 이다. 타입을 초기식의 호출에서 읽었으면 그 호출도 준다.
+    case local([String]?, constructedBy: HTTPConstructorCall? = nil)
+}
+
 /// 한정 없이 부른 함수 이름을 매개변수·지역 변수·지역 함수가 가리는지 본다. 가린 호출은 멤버나 모듈 함수의 것이 아니다.
 struct HTTPFunctionNameScope {
     private struct Key: Hashable {
@@ -574,10 +696,22 @@ struct HTTPFunctionNameScope {
         var blocks: [(id: SyntaxIdentifier, horizon: AbsolutePosition)] = []
         var isHoisted = false
         var later: Lookup?
+        // 이름을 쓴 자리와 같은 `#if` 의 다른 가지에 선언한 지역 함수는 그 자리와 함께 컴파일되지 않는다. 블록의
+        // 선언은 한 번 모아 다시 쓰므로 쓴 자리마다 가른다.
+        var enclosing: [SyntaxIdentifier: SyntaxIdentifier]?
+        func isCompiled(_ declaration: HTTPNameScope.Declaration) -> Bool {
+            guard !declaration.branches.isEmpty || declaration.conditional != nil else { return true }
+            let branches = enclosing ?? HTTPNameScope.branches(around: reference.node)
+            enclosing = branches
+            // `#if` 뒤의 이름은 그 `#if` 안의 자리에서는 아직 없다. 가지 안의 지역 함수가 뒤에 선언한 이름을 찾을 때
+            // 자기를 감싼 `#if` 의 것을 고르면 다른 가지의 선언을 다시 들인다.
+            if let conditional = declaration.conditional, branches[conditional] != nil { return false }
+            return declaration.isCompiled(within: branches)
+        }
         while let parent = current.parent, HTTPSyntax.typeName(of: parent) == nil {
             let list = parent.as(CodeBlockItemListSyntax.self)
             if list != nil, !isHoisted { blocks.append((parent.id, horizon)) }
-            let declared = list.map { declarations(of: name, in: $0) } ?? []
+            let declared = (list.map { declarations(of: name, in: $0) } ?? []).filter(isCompiled)
             let visible = list == nil
                 ? HTTPNameScope.declarations(of: name, in: parent, reachedFrom: current, at: reference.position)
                 : HTTPNameScope.visible(declared, at: reference.position)
@@ -597,6 +731,40 @@ struct HTTPFunctionNameScope {
             current = parent
         }
         return later
+    }
+
+    /// 이름을 쓴 자리에서 그 이름을 묶은 지역 선언(지역 변수·매개변수·조건 바인딩·지역 함수)이 보이는지.
+    ///
+    /// 끝난 블록의 선언과, 같은 블록에서 쓴 자리보다 뒤에 선언한 변수는 보이지 않는다.
+    mutating func declaresLocally(_ name: String, at node: some SyntaxProtocol) -> Bool {
+        nearestDeclaration(of: name, from: HTTPNameScope.Reference(node)) != nil
+    }
+
+    /// 값 이름을 쓴 자리에서 가장 가까운 지역 선언이 알리는 타입.
+    ///
+    /// 파일의 다른 함수가 같은 이름에 붙인 타입 표기는 보지 않는다. 가장 가까운 선언이 타입을 말하지 않으면
+    /// (`let client = makeClient()`, 클로저 인자 `{ client in … }`) 더 바깥이나 다른 선언으로 넘어가지 않고 모른다고 한다.
+    /// 같은 이름을 풀어 다시 묶은 것(`if let client`, `guard let client = client`)만 바깥 선언을 따라간다.
+    mutating func localType(of name: String, at node: some SyntaxProtocol) -> HTTPLocalType {
+        var reference = HTTPNameScope.Reference(node)
+        for _ in 0..<Self.referenceLimit {
+            guard let declaration = nearestDeclaration(of: name, from: reference)?.declaration else { return .notLocal }
+            if let type = declaration.type {
+                guard let constructor = declaration.constructor else { return .local(type) }
+                // 초기식의 `Endpoint()` 가 같은 이름의 지역 함수나 변수면 타입을 만든 것이 아니다.
+                let callee = SyntaxIdentifiers.unescaped(constructor.baseName.text)
+                let isType = type.last?.first?.isUppercase == true
+                    && nearestDeclaration(of: callee, from: HTTPNameScope.Reference(constructor)) == nil
+                return .local(isType ? type : nil, constructedBy: isType ? declaration.call : nil)
+            }
+            guard declaration.values.count == 1 else { return .local(nil) }
+            switch declaration.values[0] {
+            case let .outer(outer): reference = outer
+            case let .member(base): return HTTPSyntax.isSelfReference(base) ? .member : .local(nil)
+            case .other: return .local(nil)
+            }
+        }
+        return .local(nil)
     }
 
     /// 묶은 멤버의 수신자가 어느 타입인지. 지역 값이면 멤버를 읽은 자리에서 가장 가까운 선언이 알리는 타입만 믿는다.

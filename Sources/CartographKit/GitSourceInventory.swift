@@ -31,58 +31,67 @@ enum GitSourceSelection: Equatable {
 
     /// Git 선택을 시도하고, 끝내지 못했으면 그 이유를 돌려준다.
     static func select(
-        fileSystem: any FileSystem, projectPath: String, timeoutSeconds: Double = 5
+        fileSystem: any FileSystem, projectPath: String, timeoutSeconds: Double = 5,
+        maximumOutputBytes: Int = defaultMaximumOutputBytes
     ) -> GitSourceSelection {
         guard fileSystem is LocalFileSystem else { return .notApplicable }
         guard isInsideRepository(projectPath, fileSystem: fileSystem) else { return .notApplicable }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
-            "-C", projectPath, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "."]
-        var environment = ProcessInfo.processInfo.environment
-        // 외부 세션의 Git 저장소 재지정이 분석 루트를 바꾸지 못하게 한다.
-        for key in environment.keys where key.hasPrefix("GIT_") { environment.removeValue(forKey: key) }
+        // 격리 환경·표준 입력 차단·시한·강제 종료는 CLI 의 `--since` 와 같은 실행기가 맡는다.
+        // ls-files는 object/filter/hook를 실행하지 않는다. 출력과 시간 모두 경계를 둔다.
+        let git = GitProcess(
+            arguments: ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+                "-C", projectPath, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "."],
+            environment: environment(), timeoutSeconds: timeoutSeconds, maximumOutputBytes: maximumOutputBytes)
+        let result: GitProcess.Result
+        do {
+            result = try git.run()
+        } catch {
+            return .unavailable(reason: unavailableReason(for: error, timeoutSeconds: timeoutSeconds))
+        }
+        return selection(from: result, timeoutSeconds: timeoutSeconds, projectPath: projectPath,
+            fileSystem: fileSystem)
+    }
+
+    /// 한 프로젝트의 파일 목록이 넘지 않을 크기. 넘으면 잘린 목록 대신 전체 walk 로 폴백한다.
+    static let defaultMaximumOutputBytes = 16 * 1024 * 1024
+
+    /// 공용 격리 환경에 자물쇠와 자격 증명 프롬프트 차단을 더한다.
+    ///
+    /// 외부 세션의 Git 저장소 재지정(`GIT_DIR`)이 분석 루트를 바꾸지 못하게 `GIT_*` 를 지우는 일과 lazy fetch·
+    /// 원격 프로토콜 차단은 `GitProcess.isolatedEnvironment` 가 한다.
+    static func environment(
+        inheriting inherited: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: String] {
+        var environment = GitProcess.isolatedEnvironment(inheriting: inherited)
         environment["GIT_OPTIONAL_LOCKS"] = "0"
         environment["GIT_TERMINAL_PROMPT"] = "0"
-        environment["GIT_NO_LAZY_FETCH"] = "1"
-        process.environment = environment
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return .unavailable(reason: "git could not be started") }
-        // ls-files는 object/filter/hook를 실행하지 않는다. 출력과 시간 모두 경계를 둔다.
-        let timeout = DispatchWorkItem { if process.isRunning { process.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeoutSeconds, execute: timeout)
-        defer { timeout.cancel(); try? pipe.fileHandleForReading.close() }
-        let maximumBytes = 16 * 1024 * 1024
-        var data = Data()
-        var exceededOutputBudget = false
-        do {
-            while let chunk = try pipe.fileHandleForReading.read(upToCount: 64 * 1024), !chunk.isEmpty {
-                data.append(chunk)
-                if data.count > maximumBytes { exceededOutputBudget = true; process.terminate(); break }
-            }
-        } catch {
-            if process.isRunning { process.terminate() }
-            return .unavailable(reason: "git ls-files output could not be read")
+        return environment
+    }
+
+    /// 결과 없이 끝난 `git ls-files` 의 이유.
+    private static func unavailableReason(for error: any Error, timeoutSeconds: Double) -> String {
+        switch error as? GitProcess.Failure {
+        case .notStarted, nil: "git could not be started"
+        case .timedOut: "git ls-files was stopped after \(Int(timeoutSeconds)) seconds or by a signal"
+        case .unreadableOutput: "git ls-files output could not be read"
+        case let .outputExceeded(maximumBytes):
+            maximumBytes == defaultMaximumOutputBytes
+                ? "git ls-files output exceeded 16 MiB"
+                : "git ls-files output exceeded the \(maximumBytes)-byte limit"
         }
-        process.waitUntilExit()
-        return selection(from: data, process: process, exceededOutputBudget: exceededOutputBudget,
-            timeoutSeconds: timeoutSeconds, projectPath: projectPath, fileSystem: fileSystem)
     }
 
     /// 끝난 `git ls-files` 의 출력과 종료 상태를 선택 결과로 바꾼다.
     private static func selection(
-        from data: Data, process: Process, exceededOutputBudget: Bool, timeoutSeconds: Double,
-        projectPath: String, fileSystem: any FileSystem
+        from result: GitProcess.Result, timeoutSeconds: Double, projectPath: String, fileSystem: any FileSystem
     ) -> GitSourceSelection {
-        if exceededOutputBudget { return .unavailable(reason: "git ls-files output exceeded 16 MiB") }
-        if process.terminationReason == .uncaughtSignal {
+        if result.wasSignaled {
             return .unavailable(reason: "git ls-files was stopped after \(Int(timeoutSeconds)) seconds or by a signal")
         }
-        guard process.terminationStatus == 0 else {
-            return .unavailable(reason: "git ls-files exited with status \(process.terminationStatus)")
+        guard result.status == 0 else {
+            return .unavailable(reason: "git ls-files exited with status \(result.status)")
         }
+        let data = result.standardOutput
         guard data.isEmpty || data.last == 0, let text = String(data: data, encoding: .utf8) else {
             return .unavailable(reason: "git ls-files output was not NUL-terminated UTF-8")
         }

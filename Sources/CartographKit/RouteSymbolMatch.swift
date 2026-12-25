@@ -13,6 +13,9 @@ struct RouteSymbolMatch {
         case ambiguous
         /// 이 선언이 인덱스에 없다. 지역 함수, `#if` 로 빠진 선언, 빌드 뒤 바뀐 소스가 여기에 든다.
         case notIndexed
+        /// 이름 토큰의 자리에 인자 레이블이 다른 호출 가능 선언만 색인돼 있다(`load(slug:)` 자리에 `load(id:)`).
+        /// 빌드 뒤에 시그니처를 바꾼 소스다. 색인의 USR 은 옛 선언의 것이라 붙이지 않았다.
+        case relabelled
     }
 
     let symbol: BridgeFact.Symbol?

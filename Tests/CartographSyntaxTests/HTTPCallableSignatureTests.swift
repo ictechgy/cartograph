@@ -82,10 +82,10 @@ struct HTTPCallableSignatureTests {
             HTTPRouteCallScanner.declarations(source: source).supertypes(of: "Endpoint")
         }
         let known = supertypes("class Root {}\nprotocol P {}\nclass Base: Root {}\nclass Endpoint: Base, P & Sendable {}")
-        #expect(known.chains == ["Base", "P", "Root"])
+        #expect(known.chains.map(\.chain) == ["Base", "P", "Root"])
         #expect(known.isComplete)
         let extended = supertypes("struct Endpoint: Codable, Hashable {}\nprotocol P {}\nextension Endpoint: P {}")
-        #expect(extended.chains == ["P"])
+        #expect(extended.chains.map(\.chain) == ["P"])
         #expect(extended.isComplete)
         for source in [
             "class Endpoint: KitClient {}", "class Base: KitClient {}\nclass Endpoint: Base {}",
@@ -97,7 +97,7 @@ struct HTTPCallableSignatureTests {
             #expect(!supertypes(source).isComplete, "\(source)")
         }
         // 서로를 가리키는 잘못된 소스에서도 끝난다.
-        #expect(supertypes("class Base: Endpoint {}\nclass Endpoint: Base {}").chains == ["Base"])
+        #expect(supertypes("class Base: Endpoint {}\nclass Endpoint: Base {}").chains.map(\.chain) == ["Base"])
     }
 
     @Test("함수 오버로드도 타입과 기본값을 함께 기록한다")

@@ -27,6 +27,10 @@ struct HTTPCallableTraits: Hashable, Sendable {
     /// 선언을 감싸는 `#if` 가지들의 위치.
     let conditions: Set<Int>
 
+    /// 제네릭 매개변수나 인자에 조건이 걸렸는지. `init(_:) where T == Int` 와 `extension Endpoint<Int>` 에 적은 것은
+    /// 그 인자일 때만 부를 수 있다.
+    var isConstrained: Bool { generics.contains { !$0.isEmpty } }
+
     /// 부를 수 있는 곳도 우선순위도 바꾸지 않는다고 아는 속성.
     private static let harmlessAttributes: Set<String> = [
         "IBAction", "MainActor", "Sendable", "discardableResult", "frozen", "inlinable", "inline", "nonobjc", "objc",
@@ -77,7 +81,10 @@ struct HTTPCallableTraits: Hashable, Sendable {
         return access >= other.access && (access >= .internalAccess || isInSameFile)
             && (conditions.isEmpty || (path == other.path && conditions.isSubset(of: other.conditions)))
             && isStatic == other.isStatic && isAsync == other.isAsync && (!isMutating || other.isMutating)
-            && result == other.result && generics == other.generics && restrictions.isSubset(of: other.restrictions)
+            && result == other.result && restrictions.isSubset(of: other.restrictions)
+            // 제네릭 조건의 표기는 적은 파일에서 푼다. 두 파일이 저마다 `private struct Marker` 를 두면
+            // `extension Endpoint<Marker>` 는 표기가 같아도 다른 조건이다.
+            && generics == other.generics && (!isConstrained || isInSameFile)
     }
 
     private static func access(_ modifiers: Set<String>) -> Access? {
@@ -129,5 +136,40 @@ struct HTTPCallableTraits: Hashable, Sendable {
     /// 주석과 공백을 뺀 표기.
     static func text(_ node: some SyntaxProtocol) -> String {
         node.tokens(viewMode: .sourceAccurate).map(\.text).joined(separator: " ")
+    }
+}
+
+extension HTTPCallableTraits.Access {
+    /// 선언을 읽을 수 있는 접근 수준.
+    ///
+    /// 선언에 적은 수준이 먼저다. `private extension Base { internal var client … }` 의 `client` 는 `internal` 이다.
+    /// 적지 않았으면 감싸는 익스텐션에 적은 수준이 기본값이고, 파일 범위의 `private` 은 `fileprivate` 과 같다.
+    /// `private(set)` 은 쓰기만 좁히므로 건너뛴다.
+    static func readable(_ modifiers: DeclModifierListSyntax, of declaration: some SyntaxProtocol) -> Self {
+        if let own = level(modifiers) { return own }
+        var current = declaration.parent
+        while let syntax = current {
+            if let enclosing = syntax.as(ExtensionDeclSyntax.self) {
+                return level(enclosing.modifiers).map { max($0, .filePrivate) } ?? .internalAccess
+            }
+            if syntax.asProtocol(DeclGroupSyntax.self) != nil { break }
+            current = syntax.parent
+        }
+        return .internalAccess
+    }
+
+    private static func level(_ modifiers: DeclModifierListSyntax) -> Self? {
+        for modifier in modifiers where modifier.detail == nil {
+            switch modifier.name.tokenKind {
+            case .keyword(.private): return .privateAccess
+            case .keyword(.fileprivate): return .filePrivate
+            case .keyword(.internal): return .internalAccess
+            case .keyword(.package): return .package
+            case .keyword(.public): return .publicAccess
+            case .keyword(.open): return .open
+            default: continue
+            }
+        }
+        return nil
     }
 }

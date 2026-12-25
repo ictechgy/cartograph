@@ -1028,12 +1028,6 @@ final class BindingCollector: SyntaxVisitor {
         }.first
     }
 
-    /// `let x = Type(…)` 처럼 생성자 호출로 묶인 이름의 타입 이름. 모르면 nil.
-    func instanceTypeName(named name: String, in context: Context) -> String? {
-        guard case let .instance(typeName)?? = binding(named: name, in: context, membersOnly: false) else { return nil }
-        return typeName
-    }
-
     /// `x`, `self.x`, `Self.x`, `Type.x`, `.x`, `x?`, `x!` 에서 `x`.
     ///
     /// 채널 변수와 호출된 타입을 찾는 용도다. 문자열 상수는 수신자를 보는 `resolveString` 을 쓴다.

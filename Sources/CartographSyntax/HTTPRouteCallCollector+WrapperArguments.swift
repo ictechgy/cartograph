@@ -293,22 +293,64 @@ extension HTTPRouteCallCollector {
     private func readMutations(
         _ declaration: HTTPWrapperDeclaration, node: FunctionCallExprSyntax, into gaps: inout HTTPWrapperPathGaps
     ) {
+        let mutations = HTTPWrapperMutationCollector.mutations(after: node)
+        guard !mutations.isEmpty else { return }
         let suffixLabels = Set((siblings(of: declaration) + [declaration]).flatMap(\.suffixArguments).compactMap(\.binding.label))
-        for mutation in HTTPWrapperMutationCollector.mutations(after: node) {
+        let stored = storedProperties(of: declaration, node: node)
+        for mutation in mutations {
             guard let property = mutation.members.first else { continue }
             let kind = surface.memberKind(named: property, of: declaration)
-            let isPath = property == declaration.pathArg.label
+            let isPath = property == declaration.pathArg.label || stored.path.mayHold(property)
+            let isSuffix = suffixLabels.contains(property) || stored.suffix.mayHold(property)
             let words = mutation.members.map(HTTPPathSegmentNames.init)
-            if isPath || suffixLabels.contains(property) || (kind != .other && words.contains(where: \.isSegment)) {
+            if isPath || isSuffix || (kind != .other && words.contains(where: \.isSegment)) {
                 gaps.mutatedProperties.append(property)
                 gaps.mutationSite = gaps.mutationSite ?? mutation.node
                 // 경로 속성이 바뀌면 앞서 읽은 부분도 버린다. 뒤에 붙는 속성만 접두사를 남긴다.
-                let isTrailing = suffixLabels.contains(property) || words.contains(where: \.isTrailing)
+                let isTrailing = isSuffix || words.contains(where: \.isTrailing)
                 if isPath || !isTrailing { gaps.keepsPrefix = false }
             } else if kind.isStringFamily {
                 gaps.unmodelled.append(property)
             }
         }
+    }
+
+    /// 이 호출이 경로 인자와 suffix 인자를 담는 속성들.
+    ///
+    /// 레이블 없이 위치로 적은 선언(`pathArg: {index: 0}`)은 속성 이름을 말하지 않고, 레이블이 있어도 본문이 다른
+    /// 이름의 속성에 담을 수 있다. 호출에 맞는 시그니처마다 인자의 매개변수 위치를 찾아 본문의 `self.kind = kind` 와
+    /// 다른 이니셜라이저로 넘긴 값을 따른다. 호출이 생략한 인자도 기본값이 그 매개변수의 속성에 담기므로 같이 찾는다.
+    /// Swift 가 고르지 않는다고 증명된 오버로드의 본문은 따르지 않는다. 시그니처를 못 찾았으면(멤버와이즈 등) 비어
+    /// 있고, 호출한 쪽은 레이블로만 견준다.
+    private func storedProperties(
+        of declaration: HTTPWrapperDeclaration, node: FunctionCallExprSyntax
+    ) -> (path: HTTPStoredProperties, suffix: HTTPStoredProperties) {
+        let labels = HTTPSyntax.labels(node.arguments)
+        let trailingClosures = HTTPSyntax.trailingClosureCount(node)
+        let candidates = surface.candidates(of: declaration)
+        let signatures = candidates.viable(labels, trailingClosures: trailingClosures).withoutBeaten
+        // 무엇을 확장하는지 풀지 못한 익스텐션의 이니셜라이저가 이 호출을 받을 수 있으면 어느 본문이 인자를 담는지
+        // 모른다. 본 것만으로 정하면 바꾼 속성을 놓쳐 이전 경로를 확정한다. 호출과 맞는 시그니처가 없는데 보지 못한
+        // 상위 타입이 있을 때도 같다. 그 이니셜라이저는 거기서 물려받은 것이다.
+        // 맞는 것이 있어도 이 호출이 부른다고 증명되지 않으면 없는 것과 같다. 바깥에서 부른 `Endpoint("…")` 는
+        // `private convenience init(_ input: Int)` 도, `#if false` 안의 것도, `Other.Endpoint` 의 것도 부르지 않는다.
+        let isComplete = !candidates.mayBeUnresolved(labels, trailingClosures: trailingClosures)
+            && !(candidates.mayInheritUnseen && !(trailingClosures == 0 && surface.provesInitializer(
+                among: signatures, constructing: constructedTypeNames(node),
+                arguments: Self.literalArguments(node), from: chain, path: surfacePath
+            )))
+        func properties(of binding: HTTPWrapperDeclaration.ArgumentBinding) -> HTTPStoredProperties {
+            let argument = HTTPWrapperBinding.argumentIndex(for: binding, labels: labels)
+            return signatures.reduce(into: HTTPStoredProperties(isComplete: isComplete)) { result, viable in
+                let omitted = viable.parameterIndex(for: binding).flatMap { viable.mapping.contains($0) ? nil : $0 }
+                guard let parameter = argument.map({ viable.mapping[$0] }) ?? omitted else { return }
+                result.formUnion(surface.storedProperties(of: viable, at: parameter))
+            }
+        }
+        let suffix = declaration.suffixArguments.reduce(into: HTTPStoredProperties()) {
+            $0.formUnion(properties(of: $1.binding))
+        }
+        return (properties(of: declaration.pathArg), suffix)
     }
 
     /// 같은 래퍼를 가리키는 다른 선언들. 오버로드마다 선언을 나누면 한 선언의 suffix 가 다른 선언의 빈틈을 말해 준다.

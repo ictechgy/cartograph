@@ -203,18 +203,69 @@ struct RouteSymbolMatchTests {
         #expect(result.limitations.first?.hasPrefix("route-usrs-multi-module: 3 ") == true)
     }
 
-    @Test("레이블이 다른 후보만 있으면 기본 이름으로 물러나되 같은 선언의 모듈 중복만 푼다")
-    func baseNameFallbackAcceptsModuleDuplicates() throws {
-        let duplicated = try document { builder in
+    private static let relabelled = "missing-route-usrs: 1 route-call fact(s) lack indexed identities; "
+        + "1 matched a declaration indexed with other argument labels (rebuild the project)"
+
+    /// 2행 10열에 `name` 메서드 하나를 둔 `Api`.
+    private static func api(_ signature: String) -> String {
+        """
+        struct Api {
+            func \(signature) { _ = URLRequest(url: URL(string: "https://api.example.com/v1/items")!) }
+        }
+        """
+    }
+
+    @Test("이름 자리가 같아도 색인된 인자 레이블이 다르면 빌드 뒤 바뀐 선언으로 보고 옛 USR 을 붙이지 않는다")
+    func changedLabelsAtTheSamePositionAreNotBound() throws {
+        let old: (inout SnapshotBuilder) -> Void = { $0.symbol("s:old", name: "load(id:)", kind: .method, line: 2, column: 10) }
+        let unchanged = try document(source: Self.api("load(id: Int)"), old)
+        #expect(try symbol(unchanged)?.usr == "s:old")
+        #expect(unchanged.limitations.isEmpty)
+        for signature in ["load(slug: String)", "load()", "load(_ id: Int)", "load(id: Int, page: Int)"] {
+            let result = try document(source: Self.api(signature), old)
+            #expect(try symbol(result)?.usr == nil, "\(signature)")
+            #expect(try symbol(result)?.qualifiedName == "Api.load", "\(signature)")
+            #expect(result.limitations == [Self.relabelled], "\(signature)")
+        }
+    }
+
+    @Test("여러 타깃이 컴파일한 옛 선언의 사본만 있어도 레이블이 다르면 대표 USR 을 고르지 않는다")
+    func staleCopiesInSeveralModulesAreNotBound() throws {
+        let copies: (inout SnapshotBuilder) -> Void = { builder in
             builder.symbol("s:b", name: "load(id:)", kind: .method, module: "Beta", line: 2, column: 10)
             builder.symbol("s:a", name: "load(id:)", kind: .method, module: "Alpha", line: 2, column: 10)
         }
-        #expect(try symbol(duplicated)?.usr == "s:a")
+        for signature in ["load()", "load(slug: String)"] {
+            let stale = try document(source: Self.api(signature), copies)
+            #expect(try symbol(stale)?.usr == nil, "\(signature)")
+            #expect(stale.limitations == [Self.relabelled], "\(signature)")
+        }
+        // 레이블이 그대로면 지금처럼 사전순 첫 값을 붙이고 모듈을 알린다.
+        let current = try document(source: Self.api("load(id: Int)"), copies)
+        #expect(try symbol(current)?.usr == "s:a")
+        #expect(current.limitations.count == 1)
+        #expect(current.limitations.first?.hasPrefix("route-usrs-multi-module: 1 ") == true)
+        // 레이블이 서로 다른 두 심볼도 어느 쪽도 이 선언이 아니다.
         let overloads = try document { builder in
             builder.symbol("s:b", name: "load(id:)", kind: .method, module: "Beta", line: 2, column: 10)
             builder.symbol("s:a", name: "load(name:)", kind: .method, module: "Alpha", line: 2, column: 10)
         }
         #expect(try symbol(overloads)?.usr == nil)
+        #expect(overloads.limitations == [Self.relabelled])
+    }
+
+    @Test("표기만 다른 이름은 레이블이 어긋난 것이 아니다")
+    func spellingDifferencesStillBind() throws {
+        // 실패 가능 이니셜라이저의 `init?(…)`, 레이블 목록을 적지 않는 이름.
+        let failable = try document(source: """
+            struct Api {
+                init!(id: Int) { _ = URLRequest(url: URL(string: "https://api.example.com/v1/items")!) }
+            }
+            """) { $0.symbol("s:init", name: "init!(id:)", kind: .initializer, line: 2, column: 5) }
+        #expect(try symbol(failable)?.usr == "s:init")
+        let bare = try document { $0.symbol("s:bare", name: "load", kind: .method, line: 2, column: 10) }
+        #expect(try symbol(bare)?.usr == "s:bare")
+        #expect(failable.limitations.isEmpty && bare.limitations.isEmpty)
     }
 
     @Test("인덱스에 이름이 맞는 선언이 없는 것과 프로젝트 선언이 하나도 없는 것을 가른다")

@@ -1,5 +1,7 @@
 @testable import cartograph
 import CartographCore
+import CartographKit
+import CartographTestSupport
 import Foundation
 import Testing
 
@@ -157,6 +159,27 @@ struct ChangedFilesTests {
 
         let changed = try ChangedFiles.since("HEAD", workingDirectory: root.path)
         #expect(changed.map { ($0 as NSString).lastPathComponent } == ["New.swift"])
+    }
+
+    @Test("저장소 설정이 /dev/stdin 을 읽게 해도 열린 표준 입력에서 곧바로 변경 목록을 낸다")
+    func repositoryConfigReadingStandardInputDoesNotStallTheQuery() throws {
+        // `include.path` 는 모든 git 명령이, `core.excludesFile` 은 `ls-files --others --exclude-standard` 가 읽는다.
+        // 표준 입력을 물려주면 git 은 그것이 닫힐 때까지 멈추고, MCP 서버에서는 요청 바이트를 가져간다.
+        let root = try makeRepository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write("let value = 1", to: "Sources/Base.swift", in: root)
+        try run(["add", "-A"], in: root)
+        try run(["commit", "-qm", "base"], in: root)
+        try write("let n = 1", to: "Sources/New.swift", in: root)
+        let config = root.appendingPathComponent(".git/config")
+        try (String(contentsOf: config, encoding: .utf8)
+            + "[include]\n\tpath = /dev/stdin\n[core]\n\texcludesFile = /dev/stdin\n")
+            .write(to: config, atomically: true, encoding: .utf8)
+
+        let started = Date()
+        let changed = try OpenStandardInput.hold { try ChangedFiles.since("HEAD", workingDirectory: root.path) }
+        #expect(changed.map { ($0 as NSString).lastPathComponent } == ["New.swift"])
+        #expect(Date().timeIntervalSince(started) < 20)
     }
 
     @Test("물려받은 GIT_* 는 지우고 원격 접근 차단만 더한다")

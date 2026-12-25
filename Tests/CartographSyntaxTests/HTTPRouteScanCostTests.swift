@@ -30,6 +30,146 @@ struct HTTPRouteScanCostTests {
         #expect(collector.conformanceQueries == 1)
     }
 
+    @Test("상속 절의 경로를 푸는 상위 타입 계산은 중첩한 타입마다 한 번이다", arguments: [4, 11, 18])
+    func supertypeLookupsGrowWithNestingDepthOnly(depth: Int) {
+        // `L1 { L2 { … Endpoint } }` 의 모든 타입이 `Network.Provider` 를 물려받는다. 안쪽 타입의 `Network` 를 찾으려면
+        // 감싸는 타입마다 상위 타입을 알아야 한다. 끝난 결과를 다시 쓰지 않으면 한 단계마다 계산이 두 배가 된다.
+        let levels = (1..<depth).map { "L\($0)" }
+        let source = """
+            enum Network {
+                class Provider {
+                    var route: String
+                    init(_ input: String) { route = input }
+                }
+            }
+
+            """
+            + levels.map { "class \($0): Network.Provider {\n" }.joined()
+            + "final class Endpoint: Network.Provider {}\n"
+            + String(repeating: "}\n", count: levels.count)
+        let surface = HTTPRouteCallScanner.declarations(source: source, path: "/p/App.swift")
+        let lookup = HTTPSupertypeLookup()
+        let supertypes = surface.supertypes(of: (levels + ["Endpoint"]).joined(separator: "."), in: lookup)
+        #expect(supertypes.chains.map(\.chain) == ["Network.Provider"])
+        #expect(supertypes.isComplete)
+        #expect(!supertypes.hasAmbiguousName)
+        #expect(lookup.computations == depth)
+    }
+
+    @Test(
+        "끝 이름이 같은 다른 타입의 익스텐션이 있어도 상위 타입 계산은 중첩 깊이만큼이다",
+        arguments: [8, 14], [false, true]
+    )
+    func unrelatedExtensionDoesNotMultiplySupertypeLookups(depth: Int, inheritsNestedTypes: Bool) {
+        // `Network` 를 가리키는 사슬을 모으려면 `extension Proxy.Network` 가 무엇을 확장하는지 알아야 하고, 그러려면
+        // `Proxy: Network.Backend` 의 `Network` 를 다시 풀어야 한다. 실제 상속은 돌지 않는다.
+        //
+        // 중첩 타입을 `Network` 가 직접 선언했으면 다른 사슬을 모을 일이 없다. 물려받았으면 모으는 도중에 같은 물음을
+        // 다시 만난다. 그 한 번이 바깥 조회를 모두 버리게 하면 계산이 2 의 깊이 제곱이 된다.
+        let nested = """
+                class Provider {
+                    var route: String
+                    init(_ input: String) { route = input }
+                }
+                class Backend { class Network {} }
+
+            """
+        let network = inheritsNestedTypes
+            ? "class Shared {\n\(nested)}\nclass Network: Shared {}\n" : "enum Network {\n\(nested)}\n"
+        let levels = (1..<depth).map { "L\($0)" }
+        let source = network
+            + levels.map { "class \($0): Network.Provider {\n" }.joined()
+            + "final class Endpoint: Network.Provider {}\n"
+            + String(repeating: "}\n", count: levels.count)
+            + "class Proxy: Network.Backend {}\nextension Proxy.Network {}\n"
+        let surface = HTTPRouteCallScanner.declarations(source: source, path: "/p/App.swift")
+        let lookup = HTTPSupertypeLookup()
+        let supertypes = surface.supertypes(of: (levels + ["Endpoint"]).joined(separator: "."), in: lookup)
+        let owner = inheritsNestedTypes ? "Shared" : "Network"
+        #expect(supertypes.chains.map(\.chain) == ["\(owner).Provider"])
+        #expect(supertypes.isComplete)
+        #expect(!supertypes.hasAmbiguousName)
+        // 중첩한 타입마다 한 번이다. 물려받은 중첩 타입을 찾느라 `Network` 한 번과, 다시 만난 물음에 기댄 `Proxy` 를
+        // 한 번 더 계산할 수 있다.
+        #expect(lookup.computations <= depth + (inheritsNestedTypes ? 3 : 0))
+        #expect(surface.spellings(of: HTTPDeclaredType("Network")).map(\.chain) == ["Network"])
+        let proxy = HTTPDeclaredType("Proxy.Network")
+        #expect(surface.spellings(of: proxy).map(\.chain) == ["\(owner).Backend.Network", "Proxy.Network"])
+    }
+
+    @Test(
+        "여러 파일이 조건부로 같은 중첩 타입을 선언해도 익스텐션의 제네릭 매개변수는 타입마다 한 번만 찾는다",
+        arguments: [(files: 2, depth: 12), (files: 3, depth: 12), (files: 5, depth: 8)], [false, true]
+    )
+    func genericParameterLookupVisitsEachEnclosingTypeOnce(layout: (files: Int, depth: Int), isGeneric: Bool) {
+        // 파일마다 서로 배타적인 `#if` 로 같은 `L0 { L1 { … } }` 를 선언한다. 감싸는 이름은 중첩 타입의 주 선언이 있는
+        // 파일마다 다시 풀지만 답은 같은 타입이다. 푼 것을 파일마다 다시 따라가면 한 단계마다 파일 수만큼 곱해져,
+        // 세 파일의 열두 단계에서 이름 하나에 265,720 번을 찾았다.
+        let conditions = [
+            "!DEBUG && !DEMO && !FAST && !LITE", "DEBUG", "!DEBUG && DEMO", "!DEBUG && !DEMO && FAST",
+            "!DEBUG && !DEMO && !FAST && LITE",
+        ]
+        let levels = (0..<layout.depth).map { "L\($0)" }
+        let nested = "enum L0\(isGeneric ? "<Paths>" : "") { " + levels.dropFirst().map { "enum \($0) { " }.joined()
+            + String(repeating: "} ", count: layout.depth)
+        let chain = levels.joined(separator: ".")
+        let use = """
+            enum Paths: String { case users = "/items" }
+            extension \(chain) {
+                static func run() -> String { "\\(Paths.self)" }
+            }
+
+            """
+        var surface = HTTPRouteCallScanner.declarations(source: use, path: "/p/Use.swift")
+        for (index, condition) in conditions.prefix(layout.files).enumerated() {
+            let source = "#if \(condition)\n\(nested)\n#endif\n"
+            surface.merge(HTTPRouteCallScanner.declarations(source: source, path: "/p/Shared\(index).swift"))
+        }
+        let lookup = HTTPSupertypeLookup()
+        let site = HTTPExtensionSite(path: "/p/Use.swift", branches: [:])
+        let isDeclared = surface.extendedTypeMayDeclareGenericParameter(
+            "Paths", extensionOf: chain, at: site, in: lookup
+        )
+        #expect(isDeclared == isGeneric)
+        #expect(lookup.genericParameterVisits == layout.depth)
+    }
+
+    @Test(
+        "익스텐션의 머리에 적힌 경로를 첫 이름부터 다시 따라가도 닿는 타입마다 한 번만 찾는다",
+        arguments: [(files: 2, depth: 12), (files: 3, depth: 12), (files: 5, depth: 8)]
+    )
+    func writtenPathWalkVisitsEachTypeOnce(layout: (files: Int, depth: Int)) {
+        // 다른 타입이 `Paths` 를 제네릭 매개변수로 적었으면, 확장한 타입에서 찾지 못한 뒤 적힌 경로의 이름마다 후보를
+        // 다시 모은다. 파일마다 조건부로 선언한 같은 중첩 타입은 후보 하나라 주 선언을 보는 횟수가 늘지 않는다.
+        let conditions = [
+            "!DEBUG && !DEMO && !FAST && !LITE", "DEBUG", "!DEBUG && DEMO", "!DEBUG && !DEMO && FAST",
+            "!DEBUG && !DEMO && !FAST && LITE",
+        ]
+        let levels = (0..<layout.depth).map { "L\($0)" }
+        let nested = levels.map { "enum \($0) { " }.joined() + String(repeating: "} ", count: layout.depth)
+        let chain = levels.joined(separator: ".")
+        let use = """
+            enum Paths: String { case users = "/items" }
+            struct Unrelated<Paths> {}
+            extension \(chain) {
+                static func run() -> String { "\\(Paths.self)" }
+            }
+
+            """
+        var surface = HTTPRouteCallScanner.declarations(source: use, path: "/p/Use.swift")
+        for (index, condition) in conditions.prefix(layout.files).enumerated() {
+            let source = "#if \(condition)\n\(nested)\n#endif\n"
+            surface.merge(HTTPRouteCallScanner.declarations(source: source, path: "/p/Shared\(index).swift"))
+        }
+        let lookup = HTTPSupertypeLookup()
+        let site = HTTPExtensionSite(path: "/p/Use.swift", branches: [:])
+        let isDeclared = surface.extendedTypeMayDeclareGenericParameter(
+            "Paths", extensionOf: chain, at: site, in: lookup
+        )
+        #expect(!isDeclared)
+        #expect(lookup.genericParameterVisits == layout.depth)
+    }
+
     @Test("래퍼와 이름이 다른 호출은 시그니처 후보를 찾지 않는다")
     func queriesSignaturesOnlyForNamedCalls() {
         let wrappers = [("Endpoint", "send"), ("Client", "request"), ("App", "fetch")].map { owner, name in

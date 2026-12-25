@@ -655,6 +655,9 @@ struct BridgeSymbolResolver {
     /// USR 을 얻고, 그 USR 로 역추적하면 부르지 않은 메서드를 따라간다. 이름 위치를 모르는 선언만 `resolve` 의 이름
     /// 대조 규칙으로 유일한 것을 쓴다 — 라벨까지 같은 심볼, 여럿이면 줄이 가장 가까운 유일한 것.
     ///
+    /// 그 위치에 인자 레이블이 다른 호출 가능 심볼만 있으면(`load(slug:)` 자리에 `load(id:)`) 빌드 뒤에 시그니처를
+    /// 바꾼 소스다. 색인의 USR 은 옛 선언의 것이라 하나뿐이어도, 모듈마다 사본이 있어도 붙이지 않는다.
+    ///
     /// 같은 파일을 두 타깃(운영용과 개발용 등)이 함께 컴파일하면 선언마다 모듈 이름만 다른 USR 이 둘 생겨 언제나
     /// 동률이 되고, 그 저장소에서는 USR 이 하나도 붙지 않는다. 같은 위치에 있고 이름·종류도 같은 심볼이 모듈만 다르면
     /// 같은 소스 선언이므로 USR 사전순 첫 값을 붙이고 그 사실을 알린다.
@@ -675,7 +678,9 @@ struct BridgeSymbolResolver {
         let placed = Self.placed(declaration, among: candidates)
         guard let first = placed.min(by: { $0.usr < $1.usr }) else {
             // 위치를 아는데 거기에 맞는 심볼이 없으면 남은 후보는 이름만 같은 다른 선언들이다.
-            guard declaration.nameLocation == nil else { return attaching(nil, .notIndexed) }
+            guard declaration.nameLocation == nil else {
+                return attaching(nil, Self.isRelabelled(declaration, among: candidates) ? .relabelled : .notIndexed)
+            }
             if let found = Self.match(declaration, among: candidates) { return attaching(found.usr, .matched) }
             let isNamed = !Self.labelled(declaration, among: candidates).isEmpty
                 || !Self.sameBase(declaration, among: candidates).isEmpty
@@ -950,10 +955,29 @@ struct BridgeSymbolResolver {
 
     /// 구문의 이름 토큰과 같은 위치에 정의된 심볼들. 위치를 모르는 선언이면 비어 있다.
     private static func placed(_ declaration: EnclosingDeclaration, among symbols: [IndexedSymbol]) -> [IndexedSymbol] {
-        guard let name = declaration.nameLocation else { return [] }
-        let here = symbols.filter { $0.location.line == name.line && $0.location.column == name.column }
+        let here = located(declaration, among: symbols)
         let labelled = labelled(declaration, among: here)
-        return labelled.isEmpty ? sameBase(declaration, among: here) : labelled
+        // 레이블이 맞는 심볼이 없으면 기본 이름으로 물러난다. 레이블을 적지 않는 표기(`load`)의 심볼만 받는다.
+        return labelled.isEmpty ? sameBase(declaration, among: here).filter { !contradictsLabels(of: declaration, $0) } : labelled
+    }
+
+    /// 이름 토큰의 자리에 같은 기본 이름의 심볼이 있지만 모두 다른 인자 레이블로 색인됐는지.
+    private static func isRelabelled(_ declaration: EnclosingDeclaration, among symbols: [IndexedSymbol]) -> Bool {
+        sameBase(declaration, among: located(declaration, among: symbols)).contains { contradictsLabels(of: declaration, $0) }
+    }
+
+    private static func located(_ declaration: EnclosingDeclaration, among symbols: [IndexedSymbol]) -> [IndexedSymbol] {
+        guard let name = declaration.nameLocation else { return [] }
+        return symbols.filter { $0.location.line == name.line && $0.location.column == name.column }
+    }
+
+    /// 구문이 인자 레이블까지 아는 선언(`load(slug:)`)과 레이블 목록이 다른 심볼(`load(id:)`, `load()`)인지.
+    ///
+    /// 둘 다 레이블 목록을 적었을 때만 견준다. 타입·속성처럼 목록이 없는 이름과, `init?(…)` 처럼 표기만 다른
+    /// 이름은 어긋난 것이 아니다.
+    private static func contradictsLabels(of declaration: EnclosingDeclaration, _ symbol: IndexedSymbol) -> Bool {
+        declaration.indexName.hasSuffix(")") && symbol.name.hasSuffix(")")
+            && normalizingInitializer(symbol.name) != declaration.indexName
     }
 
     private static func labelled(_ declaration: EnclosingDeclaration, among symbols: [IndexedSymbol]) -> [IndexedSymbol] {

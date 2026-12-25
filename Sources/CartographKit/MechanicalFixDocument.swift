@@ -165,11 +165,23 @@ extension CartographService {
         var prepared: [PreparedMechanicalEdit] = []
         var preparedBytes = 0
         let fixer = MechanicalFixer()
+        let fileSystem = environment.fileSystem
+        // 인덱스는 선언 위치를 실제 경로로 적는다. 프로젝트 루트도 같은 표기로 견준다.
+        let projectRoot = (try? fileSystem.realPath(at: projectPath)) ?? projectPath
         for (path, fileEntries) in Dictionary(grouping: entries, by: \.path).sorted(by: { $0.key < $1.key }) {
+            // 드라이런에서도 본다. 적용할 때 건너뛸 편집을 계획에 싣지 않는다.
+            let target: MechanicalFixTarget
+            switch MechanicalFixTarget.resolve(path: path, project: projectRoot, fileSystem: fileSystem) {
+            case let .success(resolved):
+                target = resolved
+            case let .failure(rejection):
+                skipped += fileEntries.map { $0.skipped(reason: rejection.skipReason.rawValue) }
+                continue
+            }
             let source: String
             let original: Data
             do {
-                original = try environment.fileSystem.readData(at: path)
+                original = try fileSystem.readData(at: path)
                 guard let decoded = String(data: original, encoding: .utf8) else {
                     throw CocoaError(.fileReadInapplicableStringEncoding)
                 }
@@ -185,8 +197,8 @@ extension CartographService {
             }
             let application = fixer.apply(fileEntries.map(\.request), to: source, path: path)
             // 검증을 고른 실행은 `MechanicalFixTransaction` 이 쓰기마다 같은 대조를 하고, 어긋나면 전체를 되돌린다.
-            if apply, application.changed, verification == nil,
-               (try? environment.fileSystem.readData(at: path)) != original {
+            // 내용뿐 아니라 파일 상태도 본다 — 그 사이 링크나 다른 파일로 바뀐 자리에는 쓰지 않는다.
+            if apply, application.changed, verification == nil, !target.holds(original, in: fileSystem) {
                 skipped += fileEntries.map { $0.skipped(reason: MechanicalFixSkipReason.sourceChanged.rawValue) }
                 continue
             }
@@ -214,7 +226,7 @@ extension CartographService {
                     continue
                 }
                 do {
-                    try environment.fileSystem.write(text: application.source, to: path)
+                    try target.write(Data(application.source.utf8), to: fileSystem)
                 } catch {
                     throw CartographError.outputUnwritable(path: path, underlying: "\(error)")
                 }

@@ -200,10 +200,13 @@ struct HTTPCallableSignature: Hashable, Sendable {
     let traits: HTTPCallableTraits
     let shadowedTypeNames: Set<String>
     let isInExtension: Bool
+    /// 매개변수마다 본문이 그 값을 담은 속성. 이니셜라이저의 본문을 읽었을 때만 채운다.
+    let storage: [HTTPParameterStorage]
 
+    /// - Parameter body: 이니셜라이저의 본문. 매개변수가 어느 속성에 담기는지 읽는다.
     init(
         _ parameters: FunctionParameterListSyntax, traits: HTTPCallableTraits, shadowedTypeNames: Set<String>,
-        isInExtension: Bool
+        isInExtension: Bool, body: CodeBlockSyntax? = nil
     ) {
         labels = HTTPSyntax.labels(parameters)
         names = parameters.map { SyntaxIdentifiers.unescaped(($0.secondName ?? $0.firstName).text) }
@@ -217,6 +220,7 @@ struct HTTPCallableSignature: Hashable, Sendable {
         self.traits = traits
         self.shadowedTypeNames = shadowedTypeNames
         self.isInExtension = isInExtension
+        storage = HTTPParameterStorageCollector.read(names: names, body: body)
     }
 
     private static func shape(_ parameter: FunctionParameterSyntax) -> HTTPWrapperDeclaration.PathSuffix.ArgumentShape? {
