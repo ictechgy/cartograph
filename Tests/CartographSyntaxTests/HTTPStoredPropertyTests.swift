@@ -2717,6 +2717,27 @@ struct HTTPStoredPropertyTests {
                 extended: "Alias.Inner", host: "api.example.com"
             ),
             (
+                shared: "class Root { struct Link { struct Inner<Other: Namespace> {} } }\nclass Parent: Root {}\n",
+                use: "#if ALT\nextension Parent { struct Link { struct Inner<T: Namespace> {} } }\n#endif\n"
+                    + "#if MOCK\nstruct Alias { struct Inner<T: Namespace> {} }\n#else\n"
+                    + "typealias Alias = Parent.Link\nEXTENSION#endif\n",
+                extended: "Alias.Inner", host: nil
+            ),
+            (
+                shared: "class Root { struct Inner { struct Leaf<Other: Namespace> {} } }\nclass Parent: Root {}\n",
+                use: "#if ALT\nextension Parent { struct Inner { struct Leaf<T: Namespace> {} } }\n#endif\n"
+                    + "#if MOCK\nstruct Alias<T: Namespace> {}\n#else\n"
+                    + "typealias Alias<U: Namespace> = Parent.Inner.Leaf<U>\nEXTENSION#endif\n",
+                extended: "Alias", host: nil
+            ),
+            (
+                shared: "class Root { struct Link { struct Inner<Other: Namespace> {} } }\nclass Parent: Root {}\n",
+                use: "extension Parent { struct Link { struct Inner<T: Namespace> {} } }\n"
+                    + "#if MOCK\nstruct Alias { struct Inner<T: Namespace> {} }\n#else\n"
+                    + "typealias Alias = Parent.Link\nEXTENSION#endif\n",
+                extended: "Alias.Inner", host: "api.example.com"
+            ),
+            (
                 shared: "class Root { struct Link { struct Inner<V: Namespace> {} } }\nclass Parent: Root {}\n"
                     + "struct Unrelated<Other: Namespace> {}\n",
                 use: "#if MOCK\nextension Parent { struct Link { struct Inner<T: Namespace> {} } }\n"
@@ -2731,6 +2752,7 @@ struct HTTPStoredPropertyTests {
         // 아닌 빌드에서 `Parent<Other>` 를 확장한다. `#else` 의 `typealias Alias = Parent.Link` 는 `#if MOCK` 안의
         // `Parent.Link` 가 아니라 물려받은 `Root.Link` 를 가리켜 `extension Alias.Inner` 가 `Root.Link.Inner<Other>` 를
         // 확장한다. 어느 쪽이든 `Other.Endpoint` 를 모듈의 타입으로 읽으면 MOCK 에서만 맞는 URL 을 확정한다.
+        // 익스텐션이 별칭과 같은 `#else` 안에 있고 `Parent.Link` 가 무관한 `#if ALT` 안에 있어도 `Root.Link` 를 본다.
         let shared = Self.associatedNamesake + variant.shared
         let use = variant.use.replacingOccurrences(
             of: "EXTENSION",

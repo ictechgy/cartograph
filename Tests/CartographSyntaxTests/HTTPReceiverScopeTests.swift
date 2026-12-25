@@ -2916,6 +2916,27 @@ struct HTTPReceiverScopeTests {
             (
                 root: "class Root { struct Link { struct Inner<GENERIC: Source> {} } }\n", extended: "Alias.Inner",
                 aliases: "#if ALT\nextension Parent { struct Link { struct Inner<T: Source> {} } }\n#endif\n"
+                    + "#if MOCK\nstruct Alias { struct Inner<T: Source> {} }\n#else\n"
+                    + "typealias Alias = Parent.Link\nEXTENSION#endif\n",
+                isInherited: true
+            ),
+            (
+                root: "class Root { struct Inner { struct Leaf<GENERIC: Source> {} } }\n", extended: "Alias",
+                aliases: "#if ALT\nextension Parent { struct Inner { struct Leaf<T: Source> {} } }\n#endif\n"
+                    + "#if MOCK\nstruct Alias<T: Source> {}\n#else\n"
+                    + "typealias Alias<U: Source> = Parent.Inner.Leaf<U>\nEXTENSION#endif\n",
+                isInherited: true
+            ),
+            (
+                root: "class Root { struct Link { struct Inner<GENERIC: Source> {} } }\n", extended: "Alias.Inner",
+                aliases: "extension Parent { struct Link { struct Inner<T: Source> {} } }\n"
+                    + "#if MOCK\nstruct Alias { struct Inner<T: Source> {} }\n#else\n"
+                    + "typealias Alias = Parent.Link\nEXTENSION#endif\n",
+                isInherited: false
+            ),
+            (
+                root: "class Root { struct Link { struct Inner<GENERIC: Source> {} } }\n", extended: "Alias.Inner",
+                aliases: "#if ALT\nextension Parent { struct Link { struct Inner<T: Source> {} } }\n#endif\n"
                     + "typealias Alias = Parent.Link\nEXTENSION",
                 isInherited: true
             ),
@@ -2950,6 +2971,7 @@ struct HTTPReceiverScopeTests {
         // 컴파일되지 않는다. 그 가지에서 `Parent.Link` 는 `Parent` 가 물려받은 `Root.Link` 이고 `extension
         // Alias.Inner` 는 `Root.Link.Inner<Paths>` 를 확장한다. 가지를 보지 않고 `Parent.Link` 하나로 정하면 MOCK
         // 에서만 맞는 경로를 확정한다. `Parent.Link` 가 별칭과 무관한 `#if ALT` 안에 있으면 빌드에 따라 둘 다다.
+        // 익스텐션이 별칭과 같은 `#else` 안에 있어 `struct Alias` 가 모두 다른 가지의 것일 때도 같다.
         // 언제나 있는 `Parent.Link` 는 `Root.Link` 를 가린다.
         let shared = Self.types + Self.pathSources + "struct Unrelated<Paths: Source> {}\n"
             + variant.root.replacingOccurrences(of: "GENERIC", with: generic.name) + "class Parent: Root {}\n"

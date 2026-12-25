@@ -787,10 +787,15 @@ extension HTTPDeclarationSurface {
         following followed: Set<HTTPTypeAliasSite>
     ) -> Set<HTTPDeclaredType>? {
         guard case let .declared(first) = declaredType(writtenAs: name, at: site.path, in: lookup) else { return nil }
-        if isDeclaredOnlyInOtherBranches(first, than: site) { return compiledOwners(of: first, at: site, in: lookup) }
         var owners: Set<HTTPDeclaredType> = [first]
-        // 주 선언이 언제나 있는 이름에 별칭을 또 선언하면 컴파일되지 않는다.
-        if compiledPrimaries(of: first, with: site).contains(where: \.isGuaranteed) { return owners }
+        if isDeclaredOnlyInOtherBranches(first, than: site) {
+            // 이 가지에서 그 이름이 가리키는 타입이 먼저 든 후보다. 별칭이면 대상의 경로도 아래에서 다시 따라간다.
+            guard let compiled = compiledOwners(of: first, at: site, in: lookup) else { return nil }
+            owners = compiled
+        } else if compiledPrimaries(of: first, with: site).contains(where: \.isGuaranteed) {
+            // 주 선언이 언제나 있는 이름에 별칭을 또 선언하면 컴파일되지 않는다.
+            return owners
+        }
         for alias in aliases(writtenAs: name) where site.isCompiled(with: alias.branches, at: alias.path) {
             let isVisible = isVisible(
                 alias.access, declaredIn: "", path: alias.path, from: "", path: site.path, in: lookup
