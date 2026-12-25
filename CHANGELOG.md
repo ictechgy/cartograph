@@ -267,7 +267,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with the inherited signature, and when a supertype that cannot be read could supply the signature, the call is
   kept and an omitted `pathSuffix` argument makes it `dynamic`. That holds for a `pathArg` given by `index` too.
 - `routes` no longer reads an unqualified call as a wrapper call when a parameter, a local variable or a local
-  function hides the declared function's name. Inside the declaring type a local name that holds the function
+  function hides the declared function's name. A local function declared in one `#if` branch does not hide
+  a call in another branch of the same `#if` (`#if DEBUG func send(…) … #else send("/items") #endif`). Inside
+  the declaring type a local name that holds the function
   itself (`let send = self.send`) does not hide it until another function may have been assigned to it.
 - `routes` leaves an enum case passed without its type (`path: .items`) `dynamic` when the struct declares its
   initializers only inside `#if`. A build without them uses the memberwise initializer, whose parameter may have
@@ -287,7 +289,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   function called `Endpoint`, or a generic parameter of that name, with or without backticks; a declaration in
   a block that has ended (`do { let Endpoint = … }`, `if let`, `for`, `case let`) or a value declared after the
   call hides nothing, while a local function hides the name anywhere in its block, also when it is declared
-  inside `#if` below the call. A `.init(path: .users)` without a type is read from the type its context writes,
+  inside `#if` below the call. In an extension the generic parameters of the extended type count as well:
+  with `struct Endpoint<Other: Namespace>`, `Other.Endpoint` written in `extension Endpoint` is not the
+  module's `Other.Endpoint`. A `.init(path: .users)` without a type is read from the type its context writes,
   the result type of the function that returns it or the annotation of the binding it initializes, and no
   longer as the enclosing type's own initializer; as an argument or inside a closure it stays `dynamic`, and so
   it does under `Other.Endpoint?`, `Other.Endpoint!` or `Other?.Endpoint`, where the initializer may be one of
