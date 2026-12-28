@@ -447,6 +447,89 @@ struct SchemaFactScannerTests {
         #expect(!result.facts.contains { $0.fact.location.line == 10 })
     }
 
+    // MARK: 이름의 범위
+
+    @Test("매개변수와 다른 함수의 지역 이름을 이 함수의 상수로 읽지 않는다")
+    func parametersAreNotOtherFunctionsConstants() {
+        let result = scan("""
+            import SQLite3
+            let shared = "SELECT * FROM shared_t"
+            func usersCount(_ db: OpaquePointer?) {
+                let sql = "SELECT COUNT(*) FROM users"
+                sqlite3_exec(db, sql, nil, nil, nil)
+            }
+            func exec(_ db: OpaquePointer?, _ sql: String) { sqlite3_exec(db, sql, nil, nil, nil) }
+            func shadowed(_ db: OpaquePointer?, all: [String]) {
+                all.forEach { shared in sqlite3_exec(db, shared, nil, nil, nil) }
+            }
+            func visible(_ db: OpaquePointer?) { run { sqlite3_exec(db, shared, nil, nil, nil) } }
+            """)
+        let found = result.facts.map {
+            "\($0.declaration?.name ?? "-") \($0.fact.channel ?? "nil") \($0.fact.isDynamic)"
+        }
+        #expect(found.sorted() == [
+            "exec sql true", "shadowed shared true", "usersCount users false", "visible shared_t false",
+        ])
+        #expect(result.counts.unjoinedDynamic == 2)
+    }
+
+    @Test("SQL 상수는 감싸는 타입에서 바깥으로 찾고 다른 타입의 동명 멤버는 읽지 않는다")
+    func memberConstantsFollowEnclosingTypes() {
+        let source = """
+            import SQLite3
+            struct Users {
+                static let sql = "SELECT * FROM users"
+                static func load() { sqlite3_exec(db, sql, nil, nil, nil) }
+            }
+            struct Orders {
+                static let sql = "SELECT * FROM orders"
+                static func load() { sqlite3_exec(db, sql, nil, nil, nil) }
+            }
+            struct Other { func load() { sqlite3_exec(db, sql, nil, nil, nil) } }
+            """
+        #expect(channels(source).sorted() == ["orders", "sql", "users"])
+    }
+
+    @Test("var 로 선언한 SQL 은 확정하지 않고 동적 근거로 센다")
+    func mutableSqlIsDynamic() {
+        let result = scan("""
+            import SQLite3
+            func join(_ db: OpaquePointer?) {
+                var q = "SELECT * FROM t_f"
+                q += " JOIN t_g ON 1=1"
+                sqlite3_exec(db, q, nil, nil, nil)
+            }
+            """)
+        // 선언 자리의 리터럴은 그대로 t_f 의 사용 근거다. 보낸 SQL 은 읽지 못했다고 남긴다.
+        let found = result.facts.map { "\($0.fact.channel ?? "nil") \($0.fact.isDynamic)" }.sorted()
+        #expect(found == ["q true", "t_f false"])
+        #expect(result.counts.unjoinedDynamic == 1)
+    }
+
+    @Test("static 테이블 이름은 그 이름을 쓰는 프레임워크를 import 했을 때만 수신자의 테이블이다")
+    func typeTablesRequireTheirFramework() {
+        let body = """
+            enum Config { static let schema = "https"; static func load() {} }
+            func a() { Config.load() }
+            """
+        #expect(channels("import SQLite3\n" + body).isEmpty)
+        #expect(channels("import GRDB\n" + body).isEmpty)
+        // import 가 선언보다 뒤에 있어도 관문은 파일 전체를 본다.
+        #expect(channels(body + "\nimport Fluent") == ["https", "https"])
+    }
+
+    @Test("Table 상수의 이름을 가린 매개변수는 그 테이블이 아니다")
+    func shadowedTableBinding() {
+        let source = """
+            import SQLite
+            let users = Table("users")
+            func query() { _ = users.filter(true) }
+            func plain(users: [Int]) { _ = users.filter { $0 > 1 } }
+            """
+        let found = scan(source).facts.compactMap { $0.declaration?.name }
+        #expect(found == ["query"])
+    }
+
     @Test("GRDB tableExists의 첫 인자는 관계명이다")
     func tableExistsReadsRelation() {
         let source = """

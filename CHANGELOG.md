@@ -7,6 +7,36 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Some `routes`, `schema` and `bridges` facts that rested on a guess are now `dynamic`, `methodDynamic` or
+  counted in `limitations`, so a project may see fewer resolved facts and more reported gaps after upgrading.
+  The document format and limitation prefixes are unchanged.
+
+### Fixed
+
+- `routes` resolves a URL name to its nearest declaration. A parameter, closure argument or `if let` binding
+  that shadows a URL constant no longer produces a request to that constant's path.
+- `routes` no longer turns a URL that may have been changed before use (reassigned, passed `inout`, extended
+  with `appendPathComponent` and similar, or changed through `request.url`) into a fact with its first path.
+  Such requests are counted under `route-call-coverage:`. Query-only changes keep the path.
+- `routes` reports `methodDynamic` when an `httpMethod` assignment may not run before the request is sent, for
+  example inside an `if`, instead of reporting the assigned verb as certain.
+- `routes` skips `load(_:)` as a page load only on a web view, so requests sent through another type's `load`
+  are read. Calls on a proven `URLSession` whose URL cannot be read are counted under `route-call-coverage:`.
+- `schema` and the SQL reader no longer lose the statements after a one-character backslash literal such as
+  `ESCAPE '\'`. They also read `UPDATE OR IGNORE t` and its variants, `UPDATE` after a CTE, and
+  `CREATE`/`DROP` of `TEMP`, `TEMPORARY`, `VIRTUAL` and `UNLOGGED` tables. The matching shared conformance cases
+  are not in the vendored vectors yet; until isthmus adds them, only the tests in this repository cover these rules.
+- `schema` resolves SQL and table names by scope and only through `let`. A parameter, another function's local
+  or another type's member with the same name is no longer used as the value, and a `var` is `dynamic`. A
+  `databaseTableName`, `schema` or `Table` constant counts only when its framework is imported.
+- Reading SQL literals with many `INTO`, `ON` or `UPDATE` tokens, or deeply nested parentheses, takes time
+  proportional to their length instead of its square.
+- `bridges` counts an inline method-call handler whose `call.method` dispatch it cannot read under
+  `opaque-handler-bodies`, instead of reporting nothing. It reads `switch Method(rawValue: call.method)` when
+  `Method` is a `String` enum in the same file.
+
 ## [0.31.0] - 2026-12-25
 
 ### Added

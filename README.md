@@ -1304,7 +1304,10 @@ The v1 extension in 0.9.0 adds optional `limitationScopes`, each binding a `limi
 to an exact `channels` array. This is an upper bound on the entire gap, never a list of names
 merely found in unread code. External-object or factory-supplied Swift handlers produce a scoped
 `opaque-handler-bodies` gap only when every affected registration channel is known. Any unknown
-channel leaves that gap unscoped; unscoped gaps continue to apply to the whole target.
+channel leaves that gap unscoped; unscoped gaps continue to apply to the whole target. An inline
+handler that compares `call.method` in a way the scan cannot read (a dictionary lookup, a prefix
+test, a helper call) counts the same way, once per handler. A `switch` over
+`Method(rawValue: call.method)` is read when `Method` is a `String` enum in the same file.
 
 Swift bridge-name resolution follows immutable `let` aliases and parentheses within one file
 (up to 64 steps), joins `+` concatenation when both sides resolve (a resolved head alone stays
@@ -1457,7 +1460,8 @@ The covered surface is evidence-gated by import: sqlite3 C API arguments, GRDB `
 `schema`/`query(_:)` and `static let schema`, plus ungated uppercase SQL literals anywhere. Core
 Data, SwiftData, Realm and other database frameworks are counted under `limitations` rather than
 read — entity names are not SQL catalog relations, and emitting them as facts would produce
-diagnostics for declarations that were never supposed to exist. SQL arguments that are not
+diagnostics for declarations that were never supposed to exist. A name used as SQL or as a table is
+resolved to the nearest declaration in scope and only through `let`. SQL arguments that are not
 literals, and relation names that cannot be resolved statically, stay in the document marked
 `dynamic` so the join can count what it could not see.
 
@@ -1635,7 +1639,9 @@ Arguments bind by label first and position second; an omitted verb takes `defaul
 case (including the implicit member `.get`) maps through `methodEnum`, and anything else is
 `methodDynamic`. Direct `URLRequest` and `URLSession` requests are read too when their verb and path
 are statically provable — the verb comes from `httpMethod` assignments in the same body, and a
-request that leaves the function unassigned is `methodDynamic` rather than a guessed `GET`. Paths
+request that leaves the function unassigned, or that an assignment may not have reached, is
+`methodDynamic` rather than a guessed `GET`. A URL name means its nearest declaration, and a URL that
+may have been changed before it is used is counted under `route-call-coverage:`. Paths
 follow the shared producer rules and their conformance vectors (vendored under `conformance/`): a
 whole-segment interpolation becomes `{}`, a query tail and a proven query-suffix local are stripped,
 same-file constants are substituted, `URL(string:relativeTo:)` roots `/x` and bases `x`, and

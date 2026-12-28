@@ -113,7 +113,7 @@ extension HTTPRouteCallCollector {
         let context = HTTPSyntax.context(of: url)
         var value = HTTPSyntax.unwrapped(url)
         if let reference = value.as(DeclReferenceExprSyntax.self),
-           let bound = locals.urlExpression(named: SyntaxIdentifiers.unescaped(reference.baseName.text), scopes: context.scopes) {
+           case let .initialized(bound, _) = localURL(reference) {
             value = HTTPSyntax.unwrapped(bound)
         }
         guard let call = value.as(FunctionCallExprSyntax.self),
