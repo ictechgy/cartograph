@@ -1182,15 +1182,12 @@ private final class HTTPSurfaceCollector: SyntaxVisitor {
     }
 }
 
-// MARK: - 지역 URL 바인딩과 타입 표기
+// MARK: - 멤버 URL 상수와 타입 표기
 
-/// 함수 안의 `let url = URL(…)`·`guard let url = URL(…)` 과, 모듈 값에 붙은 타입 표기를 모은다.
+/// 함수 안의 `URLComponents(…)`, 타입 멤버의 URL 상수와, 모듈 값에 붙은 타입 표기를 모은다.
 ///
-/// 브리지의 바인딩 수집기는 대문자 호출을 인스턴스로만 기록하고 `guard let` 은 그림자로
-/// 처리한다. 요청 URL 은 바로 그 두 모양으로 흔히 만들어지므로 따로 모은다.
+/// 지역 이름에 묶은 URL 은 여기 모으지 않는다. 가림과 변경은 쓰는 자리마다 달라 `HTTPFunctionNameScope` 가 찾는다.
 final class HTTPLocalCollector: SyntaxVisitor {
-    /// `스코프 키#이름` → 초기식. 같은 키에 두 번 묶이면 nil 로 지워 모른다고 한다.
-    private(set) var urlBindings: [String: ExprSyntax?] = [:]
     /// 파일 최상위에 선언한 값의 이름 → 선언마다 하나씩, 그 선언이 말하는 타입(표기, 없으면 생성자). 둘 이상이거나
     /// 타입을 말하지 않으면 증명하지 못한다.
     ///
@@ -1211,7 +1208,6 @@ final class HTTPLocalCollector: SyntaxVisitor {
         }
         if DeclarationCollector.isInsideBody(node) {
             if let value = node.initializer?.value {
-                bindURL(name, value, at: node)
                 bindComponents(name, value, at: node)
             }
         } else {
@@ -1277,7 +1273,6 @@ final class HTTPLocalCollector: SyntaxVisitor {
     override func visit(_ node: OptionalBindingConditionSyntax) -> SyntaxVisitorContinueKind {
         guard let name = node.pattern.as(IdentifierPatternSyntax.self)?.identifier.text,
               let value = node.initializer?.value else { return .visitChildren }
-        bindURL(name, value, at: node)
         bindComponents(name, value, at: node)
         return .visitChildren
     }
@@ -1298,20 +1293,6 @@ final class HTTPLocalCollector: SyntaxVisitor {
 
     /// 이 파일의 최상위에 선언한 모듈 값이 말하는 타입들. 그 이름의 모듈 값이 없으면 비어 있다.
     func globalReceivers(named name: String) -> Set<HTTPDeclaredReceiver> { globalTypes[name, default: []] }
-
-    private func bindURL(_ name: String, _ value: ExprSyntax, at node: some SyntaxProtocol) {
-        guard HTTPSyntax.isURLConstruction(value) else { return }
-        let key = HTTPSyntax.localKey(SyntaxIdentifiers.unescaped(name), scope: HTTPSyntax.innermostScope(of: node))
-        urlBindings[key] = urlBindings[key] == nil ? .some(value) : .some(nil)
-    }
-
-    /// 사용 지점 문맥에서 이름이 가리키는 URL 초기식. 안쪽 스코프부터 찾는다.
-    func urlExpression(named name: String, scopes: [Int]) -> ExprSyntax? {
-        for scope in scopes.reversed() {
-            if let found = urlBindings[HTTPSyntax.localKey(name, scope: scope)] { return found }
-        }
-        return nil
-    }
 }
 
 // MARK: - 구문 보조

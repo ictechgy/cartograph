@@ -55,8 +55,11 @@ public struct SchemaFactScanner: Sendable {
         let tree = OperatorTable.standardOperators.foldAll(parsed) { _ in }.as(SourceFileSyntax.self) ?? parsed
         let converter = SourceLocationConverter(fileName: path, tree: tree)
 
-        let declarations = SchemaDeclCollector()
+        let imports = SchemaImportCollector()
+        imports.walk(tree)
+        let declarations = SchemaDeclCollector(imports: imports.modules)
         declarations.walk(tree)
+        declarations.suppressReferencedLiterals()
 
         let collector = SchemaFactCollector(converter: converter, declarations: declarations, path: path)
         collector.walk(tree)
@@ -71,28 +74,114 @@ public struct SchemaFactScanner: Sendable {
 
 // MARK: - 선언 수집 패스
 
+/// import를 선언보다 먼저 모은다 — 테이블 선언의 관문이 파일 전체의 import를 본다.
+private final class SchemaImportCollector: SyntaxVisitor {
+    private(set) var modules: Set<String> = []
+
+    init() { super.init(viewMode: .sourceAccurate) }
+
+    override func visit(_ node: ImportDeclSyntax) -> SyntaxVisitorContinueKind {
+        if let first = node.path.first { modules.insert(first.name.text) }
+        return .skipChildren
+    }
+}
+
+/// 이름 하나에 묶은 불변 값에서 읽은 것.
+private enum SchemaConstant {
+    /// `let sql = "…"`.
+    case text(String, literal: SyntaxIdentifier)
+    /// `let users = Table("users")` — 이미 이스케이프한 채널 이름이다.
+    case table(String)
+
+    /// 값이 같은 재선언(`#if` 가지마다 적은 같은 이름)인지.
+    func hasSameValue(as other: SchemaConstant) -> Bool {
+        switch (self, other) {
+        case let (.text(left, _), .text(right, _)): left == right
+        case let (.table(left), .table(right)): left == right
+        default: false
+        }
+    }
+}
+
 /// import·리터럴 바인딩·타입→테이블 바인딩을 사용 지점보다 먼저 모은다.
 final class SchemaDeclCollector: SyntaxVisitor {
     /// 이 파일이 import하는 모듈의 첫 경로 구성요소들(`import GRDB.Support`의 `GRDB`).
-    private(set) var imports: Set<String> = []
-    /// `let sql = "…"` — 파일 수준의 한 단계 상수 해석.
-    private(set) var stringBindings: [String: String] = [:]
-    /// `let users = Table("users")` — 식별자가 가리키는 관계 이름.
-    private(set) var tableBindings: [String: String] = [:]
+    let imports: Set<String>
+    /// `타입 사슬.이름`(파일 최상위면 이름만) → 그 멤버나 모듈 값의 불변 상수. 바뀔 수 있거나 읽지 못한 값은 nil 이다.
+    ///
+    /// 지역 이름은 담지 않는다. 다른 함수의 `let sql`이 매개변수 `sql`의 값이 되지 않게 쓰는 자리에서 찾는다.
+    private var members: [String: SchemaConstant?] = [:]
+    private var localNames = HTTPFunctionNameScope()
     /// `static let/var databaseTableName`·`static let/var schema` — 타입이 가리키는 관계 이름.
+    /// 그 이름을 쓰는 프레임워크를 import한 파일에서만 모은다.
     private(set) var typeTables: [String: String] = [:]
     /// 타입 선언의 중첩 스택 — `static let`이 어느 타입의 것인지 귀속한다.
     private var typeStack: [String] = []
-    /// `let sql = "…"`의 리터럴 노드들 — gated 호출이 이름으로 참조한 리터럴은
-    /// ungated 리터럴 패스가 다시 읽지 않게 억제 목록으로 넘긴다.
-    /// 같은 값의 재바인딩도 허용되므로 이름당 여러 리터럴을 기억한다.
-    private var stringBindingLiteralIds: [String: [SyntaxIdentifier]] = [:]
+    /// gated 호출의 SQL 인자로 적은 이름들. 선언을 다 모은 뒤에 어느 리터럴인지 푼다.
+    private var sqlArgumentReferences: [DeclReferenceExprSyntax] = []
     /// gated 호출의 SQL 인자로 참조된 바인딩 리터럴 — 중복 발화 억제용.
     private(set) var suppressedLiteralIds: Set<SyntaxIdentifier> = []
-    /// 같은 이름이 다른 값으로 다시 묶인 식별자 — 어느 쪽도 믿을 수 없어 귀속을 끊는다.
-    private var poisonedNames: Set<String> = []
+    /// 테이블 이름이 다른 값으로 다시 묶인 타입 — 어느 쪽도 믿을 수 없어 귀속을 끊는다.
+    private var poisonedTypes: Set<String> = []
 
-    init() { super.init(viewMode: .sourceAccurate) }
+    init(imports: Set<String>) {
+        self.imports = imports
+        super.init(viewMode: .sourceAccurate)
+    }
+
+    /// 이름을 쓴 자리에서 그 이름이 가리키는 SQL 문자열 상수.
+    func text(of reference: DeclReferenceExprSyntax) -> String? {
+        guard case let .text(value, _) = constant(of: reference) else { return nil }
+        return value
+    }
+
+    /// 이름을 쓴 자리에서 그 이름이 가리키는 관계의 채널 이름 — `Table(…)` 상수이거나, 테이블을 선언한 타입이다.
+    func table(of reference: DeclReferenceExprSyntax) -> String? {
+        if case let .table(name) = constant(of: reference) { return name }
+        let name = SyntaxIdentifiers.unescaped(reference.baseName.text)
+        guard let table = typeTables[name],
+              case .notLocal = localNames.localValue(of: name, at: reference, checksWrites: false) else { return nil }
+        return table
+    }
+
+    /// 가장 가까운 지역 선언, 감싸는 타입(안쪽부터), 파일 최상위 순으로 찾는다. 앞 단계가 이름을 묶었으면 값을
+    /// 모르더라도 뒤 단계로 넘어가지 않는다 — 그 이름은 그 값이다.
+    private func constant(of reference: DeclReferenceExprSyntax) -> SchemaConstant? {
+        let name = SyntaxIdentifiers.unescaped(reference.baseName.text)
+        switch localNames.localValue(of: name, at: reference, checksWrites: false) {
+        case let .initialized(value, isVariable): return isVariable ? nil : readConstant(value)
+        case .unknown, .mutated: return nil
+        case .notLocal: break
+        }
+        let chain = Self.typeChain(of: reference)
+        for depth in stride(from: chain.count, through: 0, by: -1) {
+            if let found = members[(chain.prefix(depth) + [name]).joined(separator: ".")] { return found }
+        }
+        return nil
+    }
+
+    private func readConstant(_ value: ExprSyntax) -> SchemaConstant? {
+        if let literal = value.as(StringLiteralExprSyntax.self) {
+            return literal.representedLiteralValue.map { .text($0, literal: literal.id) }
+        }
+        guard grdb || sqliteSwift, let call = value.as(FunctionCallExprSyntax.self), isTableConstructorCall(call),
+              let name = call.arguments.first?.expression.as(StringLiteralExprSyntax.self)?.representedLiteralValue
+        else { return nil }
+        // 호출 인자 리터럴은 `.`가 한정자라 `escapeQualified`로 채널 형태를 만든다.
+        return .table(escapeQualified(name))
+    }
+
+    /// 노드를 감싸는 타입 이름들. 익스텐션 `A.B`는 두 이름으로 펼친다.
+    private static func typeChain(of node: some SyntaxProtocol) -> [String] {
+        HTTPSyntax.surfaceTypes(of: node).flatMap { $0.split(separator: ".").map(String.init) }
+    }
+
+    /// gated 호출이 이름으로 가리킨 SQL 리터럴을 ungated 패스에서 뺀다. 실제로 그 상수로 풀린 것만이다.
+    func suppressReferencedLiterals() {
+        for reference in sqlArgumentReferences {
+            if case let .text(_, literal) = constant(of: reference) { suppressedLiteralIds.insert(literal) }
+        }
+    }
 
     /// 지원 표면에 없는 DB 프레임워크 모듈 이름들.
     static let unsupportedDbModules: Set<String> = [
@@ -117,13 +206,6 @@ final class SchemaDeclCollector: SyntaxVisitor {
         imports.intersection(Self.unsupportedDbModules).sorted()
     }
 
-    override func visit(_ node: ImportDeclSyntax) -> SyntaxVisitorContinueKind {
-        if let first = node.path.first {
-            imports.insert(first.name.text)
-        }
-        return .visitChildren
-    }
-
     private func pushType(_ node: some SyntaxProtocol & NamedDeclSyntax) -> SyntaxVisitorContinueKind {
         typeStack.append(node.name.text)
         return .visitChildren
@@ -146,18 +228,30 @@ final class SchemaDeclCollector: SyntaxVisitor {
     }
     override func visitPost(_: ExtensionDeclSyntax) { typeStack.removeLast() }
 
-    /// 이름이 새 값으로 재바인딩되면 두 선언 중 어느 것도 믿을 수 없다 — 잘못된 관계명을
+    /// 테이블 이름이 새 값으로 재바인딩되면 두 선언 중 어느 것도 믿을 수 없다 — 잘못된 관계명을
     /// 싣는 오귀속보다 사용 지점의 동적 근거가 낫다.
-    private func bind<T: Equatable>(
-        _ name: String, _ value: T, into bindings: inout [String: T]
-    ) {
-        if poisonedNames.contains(name) { return }
-        if let existing = bindings[name], existing != value {
-            bindings.removeValue(forKey: name)
-            poisonedNames.insert(name)
+    private func bindTable(_ table: String, to type: String) {
+        if poisonedTypes.contains(type) { return }
+        if let existing = typeTables[type], existing != table {
+            typeTables.removeValue(forKey: type)
+            poisonedTypes.insert(type)
             return
         }
-        bindings[name] = value
+        typeTables[type] = table
+    }
+
+    /// 멤버나 파일 최상위 값 하나를 기록한다. `var`는 어디서든 바뀔 수 있어 상수가 아니지만, 바깥의 동명 상수를
+    /// 가리므로 모르는 값으로 남긴다.
+    private func bindMember(_ name: String, _ binding: PatternBindingSyntax, of declaration: VariableDeclSyntax) {
+        let isConstant = declaration.bindingSpecifier.tokenKind == .keyword(.let) && binding.accessorBlock == nil
+        let value = isConstant ? (binding.initializer?.value).flatMap(readConstant) : nil
+        let key = (Self.typeChain(of: binding) + [name]).joined(separator: ".")
+        guard let existing = members[key] else {
+            members[key] = .some(value)
+            return
+        }
+        if let existing, let value, existing.hasSameValue(as: value) { return }
+        members[key] = .some(nil)
     }
 
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
@@ -165,24 +259,15 @@ final class SchemaDeclCollector: SyntaxVisitor {
         for binding in node.bindings {
             guard let identifier = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text
             else { continue }
-            if let literal = binding.initializer?.value.as(StringLiteralExprSyntax.self),
-               let value = literal.representedLiteralValue {
-                bind(identifier, value, into: &stringBindings)
-                stringBindingLiteralIds[identifier, default: []].append(literal.id)
-            } else if let call = binding.initializer?.value.as(FunctionCallExprSyntax.self),
-                      isTableConstructorCall(call),
-                      let name = call.arguments.first?.expression
-                        .as(StringLiteralExprSyntax.self)?.representedLiteralValue {
-                // `let users = Table("users")` — 식별자→관계 바인딩. 호출 인자 리터럴은
-                // `.`가 한정자라 `escapeQualified`로 채널 형태를 미리 만들어 둔다.
-                bind(identifier, escapeQualified(name), into: &tableBindings)
+            if !DeclarationCollector.isInsideBody(node) {
+                bindMember(SyntaxIdentifiers.unescaped(identifier), binding, of: node)
             }
             // 타입 안의 static 테이블명 선언 — `static let schema = "users"`나
             // `static var databaseTableName: String { "users" }` 둘 다다.
             if isStatic, let type = typeStack.last,
-               ["databaseTableName", "schema", "tableName"].contains(identifier),
+               SchemaSqlSurface.declaresTable(identifier, imports: imports),
                let literal = Self.tableNameLiteral(of: binding) {
-                bind(type, escapeName(literal), into: &typeTables)
+                bindTable(escapeName(literal), to: type)
             }
         }
         return .visitChildren
@@ -206,10 +291,7 @@ final class SchemaDeclCollector: SyntaxVisitor {
                   let first = node.arguments.first, first.label == nil {
             sqlArg = first.expression
         }
-        if let reference = sqlArg?.as(DeclReferenceExprSyntax.self),
-           let ids = stringBindingLiteralIds[reference.baseName.text] {
-            suppressedLiteralIds.formUnion(ids)
-        }
+        if let reference = sqlArg?.as(DeclReferenceExprSyntax.self) { sqlArgumentReferences.append(reference) }
         return .visitChildren
     }
 
@@ -337,17 +419,10 @@ final class SchemaFactCollector: SyntaxVisitor {
         guard isStatic, !typeNames.isEmpty else { return .visitChildren }
         for binding in node.bindings {
             guard let identifier = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text,
-                  ["databaseTableName", "schema", "tableName"].contains(identifier),
+                  SchemaSqlSurface.declaresTable(identifier, imports: declarations.imports),
                   let literal = SchemaDeclCollector.tableNameLiteral(of: binding)
             else { continue }
-            // 선언이 증거인 프레임워크가 import됐을 때만 낸다 — 어느 프로젝트에나
-            // `static let schema`는 있을 수 있는 이름이다.
-            let gated = (identifier == "databaseTableName" && grdb)
-                || (identifier == "schema" && fluent)
-                || (identifier == "tableName" && (grdb || sqliteSwift))
-            if gated {
-                emit(channel: escapeName(literal), method: nil, dynamic: false, at: binding)
-            }
+            emit(channel: escapeName(literal), method: nil, dynamic: false, at: binding)
         }
         return .visitChildren
     }
@@ -449,8 +524,7 @@ final class SchemaFactCollector: SyntaxVisitor {
     /// `users.insert(…)`의 안쪽 호출이 수신자 처리로 자기 사실을 낸다.
     private func resolvesToBoundTable(_ expression: ExprSyntax) -> Bool {
         if let reference = expression.as(DeclReferenceExprSyntax.self) {
-            let name = reference.baseName.text
-            return declarations.tableBindings[name] != nil || declarations.typeTables[name] != nil
+            return declarations.table(of: reference) != nil
         }
         if let call = expression.as(FunctionCallExprSyntax.self),
            let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base {
@@ -463,8 +537,7 @@ final class SchemaFactCollector: SyntaxVisitor {
     private func tableName(of expression: ExprSyntax?) -> String? {
         guard let expression else { return nil }
         if let reference = expression.as(DeclReferenceExprSyntax.self) {
-            let name = reference.baseName.text
-            return declarations.tableBindings[name] ?? declarations.typeTables[name]
+            return declarations.table(of: reference)
         }
         if let call = expression.as(FunctionCallExprSyntax.self),
            call.calledExpression.as(DeclReferenceExprSyntax.self)?.baseName.text == "Table",
@@ -550,7 +623,7 @@ final class SchemaFactCollector: SyntaxVisitor {
             return
         }
         if let reference = expression.as(DeclReferenceExprSyntax.self),
-           let value = declarations.stringBindings[reference.baseName.text] {
+           let value = declarations.text(of: reference) {
             emitSql(value, at: node)
             return
         }
@@ -570,7 +643,7 @@ final class SchemaFactCollector: SyntaxVisitor {
             return
         }
         if let reference = expression.as(DeclReferenceExprSyntax.self),
-           let value = declarations.stringBindings[reference.baseName.text] {
+           let value = declarations.text(of: reference) {
             emit(channel: escapeQualified(value), method: nil, dynamic: false, at: node)
             return
         }
@@ -677,6 +750,18 @@ private func interpolatedPrefix(of literal: StringLiteralExprSyntax) -> String? 
 /// 두 수집 패스가 함께 쓰는 지원 표면 상수 — Decl→Fact 방향 참조를 막기 위해
 /// 어느 수집기의 멤버로도 두지 않는다.
 enum SchemaSqlSurface {
+    /// 타입의 static 멤버 이름이 테이블 선언인지 — 그 이름을 쓰는 프레임워크를 import했을 때만이다.
+    /// `static let schema`는 어느 프로젝트에나 있을 수 있는 이름이다.
+    static func declaresTable(_ member: String, imports: Set<String>) -> Bool {
+        let modules: Set<String> = switch member {
+        case "databaseTableName": ["GRDB"]
+        case "schema": ["Fluent", "FluentKit", "FluentSQL"]
+        case "tableName": ["GRDB", "SQLite"]
+        default: []
+        }
+        return !imports.isDisjoint(with: modules)
+    }
+
     /// sqlite3 C API의 SQL 인자를 가진 함수들 — 두 번째 인자가 SQL이다.
     static let sqliteSqlFunctions: Set<String> = [
         "sqlite3_prepare", "sqlite3_prepare_v2", "sqlite3_prepare_v3",

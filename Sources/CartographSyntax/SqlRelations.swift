@@ -48,6 +48,7 @@ func lexSql(_ text: String) -> [SqlToken] {
             i += 2
         } else if c == "'" {
             // 문자열 리터럴은 이름이 아니다 — '' 와 \' 는 escape다.
+            if isLoneBackslashLiteral(chars, i, after: tokens.last) { i += 3; continue }
             i += 1
             while i < chars.count {
                 if chars[i] == "\\" { i += 2; continue }
@@ -64,6 +65,19 @@ func lexSql(_ text: String) -> [SqlToken] {
         }
     }
     return tokens
+}
+
+/// `quote`에서 시작하는 `'\'`가 역슬래시 한 글자인 표준 SQL 문자열인지 본다.
+///
+/// `\'`를 escape로 읽으면 `LIKE ? ESCAPE '\'` 뒤의 SQL이 모두 문자열로 삼켜져 관계가 흔적 없이 사라진다.
+/// ESCAPE의 피연산자는 한 글자이고, 바로 뒤가 `,`·`)`·`;`·끝이면 여기서 닫힌 문자열이다. 그 밖의 `'\'…`는
+/// MySQL의 `'\'abc'`일 수 있어 escape로 둔다.
+private func isLoneBackslashLiteral(_ chars: [Character], _ quote: Int, after previous: SqlToken?) -> Bool {
+    guard quote + 2 < chars.count, chars[quote + 1] == "\\", chars[quote + 2] == "'" else { return false }
+    if let previous, !previous.quoted, previous.text.lowercased() == "escape" { return true }
+    var next = quote + 3
+    while next < chars.count, chars[next].isWhitespace { next += 1 }
+    return next == chars.count || [",", ")", ";"].contains(chars[next])
 }
 
 /// SQL 문을 여는 강한 동사 표다 — 관계 키워드와 겹치는 update·truncate는
@@ -140,26 +154,20 @@ func sqlRelations(_ text: String, strict: Bool = false) -> (relations: [SqlRelat
             i += 1
         }
     }
+    let words = SqlStatementWords(tokens, upperOk: upperOk)
+    let parenEnds = sqlParenEnds(tokens)
     for i in tokens.indices {
         let tok = tokens[i]
         if consumed[i] || tok.quoted || !isRelationKeyword(tok.text) || !upperOk(tok) { continue }
         let word = tok.text.lowercased()
         let grantStmt = stmtVerb[i] == "grant" || stmtVerb[i] == "revoke"
-        // 같은 문장(`;`로 갈리는 세그먼트) 안만 본다 — 뒤 세그먼트의
-        // 단어를 앞 문장의 근거로 쓰지 않는다.
-        func segmentBefore(_ end: Int) -> AnySequence<SqlToken> {
-            AnySequence(tokens[0..<end].reversed().prefix { $0.text != ";" })
-        }
-        func segmentAfterHas(_ start: Int, _ w: String) -> Bool {
-            tokens[start...].prefix { $0.text != ";" }
-                .contains { !$0.quoted && $0.text.lowercased() == w && upperOk($0) }
-        }
         let fires: Bool
         switch word {
         // 산문 속 "update the .."·upsert의 `DO UPDATE SET`을 막기 위해
-        // update는 문장 머리이고 같은 문장에 SET이 있을 때만 연다.
+        // update는 문장 머리이거나 `WITH x AS (…) UPDATE t`처럼 CTE 본문 바로 뒤이고, 같은 문장에
+        // SET이 있을 때만 연다.
         case "update":
-            fires = stmtHead[i] && segmentAfterHas(i + 1, "set")
+            fires = (stmtHead[i] || context.followsCteBody(at: i)) && words.isFollowedBySet[i]
         // truncate는 항상 문장 머리 동사다 — 산문 중간의 "truncate"는 무시.
         case "truncate":
             fires = stmtHead[i]
@@ -168,10 +176,7 @@ func sqlRelations(_ text: String, strict: Bool = false) -> (relations: [SqlRelat
         // 단, 문장이 "merge"로 시작하는 산문은 SQL `MERGE INTO`와 어휘가
         // 같아 구분 못 한다 — 남은 오탐 여지로 둔다.
         case "into":
-            fires = segmentBefore(i).contains {
-                !$0.quoted && upperOk($0) &&
-                    ["insert", "select", "merge", "replace"].contains($0.text.lowercased())
-            }
+            fires = words.followsWriteVerb[i]
         // table은 직전 식별자가 DDL 동사일 때만 키워드다 — 산문의
         // "the table"이나 다른 절의 단어는 읽지 않는다.
         case "table":
@@ -180,16 +185,8 @@ func sqlRelations(_ text: String, strict: Bool = false) -> (relations: [SqlRelat
         // 단어(SELECT 등)가 앞서야 "grant access on .." 같은 산문을
         // 막는다. `CREATE INDEX/TRIGGER .. ON t`의 on도 관계 자리다.
         case "on":
-            let grantOn = grantStmt && segmentBefore(i).contains {
-                !$0.quoted && upperOk($0) && isGrantPriv($0.text)
-            }
-            let createOn = stmtVerb[i] == "create" && segmentBefore(i).contains {
-                // `rule`은 제외 — CREATE RULE의 ON은 이벤트
-                // 자리(`ON INSERT TO t`)라 관계가 아니다.
-                !$0.quoted && upperOk($0) &&
-                    ["index", "trigger", "policy"].contains($0.text.lowercased())
-            }
-            fires = grantOn || createOn
+            fires = (grantStmt && words.followsPrivilege[i])
+                || (stmtVerb[i] == "create" && words.followsTableObject[i])
         // grant·revoke의 FROM은 권한 주체 자리다 — 관계가 아니므로
         // from·join을 그 문장에서는 열지 않는다. 함수 인자 안의 FROM(R1)과
         // `IS [NOT] DISTINCT FROM`(R3)도 관계 자리가 아니라 미해석으로도 세지 않는다.
@@ -205,6 +202,13 @@ func sqlRelations(_ text: String, strict: Bool = false) -> (relations: [SqlRelat
         // 관계 이름일 수 있고, 억지로 건너뛰면 SET 같은 다음 단어가
         // 관계명으로 읽힌다.
         let headIsTruncate = word == "truncate"
+        // SQLite의 `UPDATE OR IGNORE t` — 충돌 처리도 수식어다.
+        if word == "update", isSqlWord(tokens, j, "or"),
+           ["rollback", "abort", "replace", "fail", "ignore"].contains(where: { isSqlWord(tokens, j + 1, $0) }) {
+            consumed[j] = true
+            consumed[j + 1] = true
+            j += 2
+        }
         while j < tokens.count && !tokens[j].quoted && isNameModifier(tokens[j].text, afterTruncate: headIsTruncate) {
             consumed[j] = true
             j += 1
@@ -237,7 +241,7 @@ func sqlRelations(_ text: String, strict: Bool = false) -> (relations: [SqlRelat
                     while k < tokens.count {
                         let t = tokens[k]
                         if !t.quoted && t.text == "(" {
-                            guard let next = skipParens(tokens, k) else {
+                            guard let next = parenEnds[k] else {
                                 unresolved += 1 // 닫히지 않은 괄호.
                                 break
                             }
@@ -276,7 +280,7 @@ func sqlRelations(_ text: String, strict: Bool = false) -> (relations: [SqlRelat
             // FROM 같은 키워드가 바깥 스캔에서 읽혀야 한다.
             let operandEnd: Int
             if !tokens[j].quoted && tokens[j].text == "(" {
-                guard let next = skipParens(tokens, j) else {
+                guard let next = parenEnds[j] else {
                     unresolved += 1 // 닫히지 않은 괄호.
                     break
                 }
@@ -296,7 +300,7 @@ func sqlRelations(_ text: String, strict: Bool = false) -> (relations: [SqlRelat
                    !tokens[next].quoted, tokens[next].text == "(" {
                     // 함수의 내부 관계를 추측하지 않고 미해석 근거를 남긴다.
                     unresolved += 1
-                    guard let end = skipParens(tokens, next) else { break }
+                    guard let end = parenEnds[next] else { break }
                     operandEnd = end
                 } else {
                     // 같은 문장의 CTE 이름은 관계가 아니다(R2) — 소비 표시만 남기고 내지 않는다.
@@ -348,6 +352,42 @@ func sqlRelations(_ text: String, strict: Bool = false) -> (relations: [SqlRelat
     return (out, unresolved)
 }
 
+/// 토큰마다, 같은 문장(`;`로 갈리는 구간)의 앞뒤에 특정 단어가 있는지다.
+///
+/// 키워드마다 문장을 다시 훑으면 `INTO`가 많은 리터럴 하나가 토큰 수의 제곱만큼 걸리므로 한 번에 센다.
+/// 뒤 문장의 단어를 앞 문장의 근거로 쓰지 않도록 `;`에서 모두 잊는다.
+private struct SqlStatementWords {
+    /// 앞에 INSERT·SELECT·MERGE·REPLACE가 있는지.
+    private(set) var followsWriteVerb: [Bool]
+    /// 앞에 GRANT/REVOKE의 권한 단어가 있는지.
+    private(set) var followsPrivilege: [Bool]
+    /// 앞에 INDEX·TRIGGER·POLICY가 있는지. `rule`은 제외한다 — CREATE RULE의 ON은 이벤트
+    /// 자리(`ON INSERT TO t`)라 관계가 아니다.
+    private(set) var followsTableObject: [Bool]
+    /// 뒤에 SET이 있는지.
+    private(set) var isFollowedBySet: [Bool]
+
+    init(_ tokens: [SqlToken], upperOk: (SqlToken) -> Bool) {
+        let none = [Bool](repeating: false, count: tokens.count)
+        (followsWriteVerb, followsPrivilege, followsTableObject, isFollowedBySet) = (none, none, none, none)
+        var (write, privilege, object, set) = (false, false, false, false)
+        for (index, token) in tokens.enumerated() {
+            (followsWriteVerb[index], followsPrivilege[index], followsTableObject[index]) = (write, privilege, object)
+            if token.text == ";" { (write, privilege, object) = (false, false, false) }
+            guard !token.quoted, upperOk(token) else { continue }
+            let word = token.text.lowercased()
+            write = write || ["insert", "select", "merge", "replace"].contains(word)
+            privilege = privilege || isGrantPriv(word)
+            object = object || ["index", "trigger", "policy"].contains(word)
+        }
+        for (index, token) in tokens.enumerated().reversed() {
+            isFollowedBySet[index] = set
+            if token.text == ";" { set = false }
+            if !token.quoted, upperOk(token), token.text.lowercased() == "set" { set = true }
+        }
+    }
+}
+
 /// 계열 공통 규칙 세 가지가 관계 키워드마다 묻는 문장·괄호 문맥이다.
 ///
 /// - R1: `(` 바로 앞이 함수 이름이고 그룹이 SELECT·WITH·VALUES로 시작하지 않으면 그 깊이의 FROM은
@@ -367,6 +407,8 @@ struct SqlRelationContext {
     private let cteNames: [Set<String>]
     /// 토큰을 감싼 가장 안쪽 괄호가 함수 인자 그룹인지다(R1).
     private let insideFunctionArguments: [Bool]
+    /// CTE 본문을 닫는 `)` 바로 다음 토큰의 위치다.
+    private let afterCteBodies: Set<Int>
 
     init(_ tokens: [SqlToken]) {
         let (statements, closing) = sqlStatementsAndParens(tokens)
@@ -375,7 +417,12 @@ struct SqlRelationContext {
         self.statements = statements
         cteNames = definitions.names
         insideFunctionArguments = sqlFunctionArgumentScopes(tokens, cteParens: definitions.parens)
+        afterCteBodies = Set(definitions.parens.compactMap { closing[$0].map { $0 + 1 } })
     }
+
+    /// `index`가 CTE 본문을 닫은 바로 다음인지 본다 — `WITH x AS (…) UPDATE t`의 UPDATE는 문장의 동사다.
+    /// 열 목록의 `)` 뒤는 언제나 AS라 구분하지 않는다.
+    func followsCteBody(at index: Int) -> Bool { afterCteBodies.contains(index) }
 
     /// `index`의 FROM이 관계를 열지 않는지 본다 — 함수 인자 안(R1)이거나 `IS [NOT] DISTINCT FROM`(R3)이다.
     /// 세 규칙은 발화를 막는 쪽이라 strict 모드에서도 키워드 대소문자를 따지지 않는다.
@@ -521,8 +568,14 @@ private func isGrantPriv(_ word: String) -> Bool {
 }
 
 /// `table` 토큰이 관계 키워드로 발화하는 문맥인지 본다 — 직전 비인용 식별자가 DDL 동사일 때만이다.
+/// `CREATE TEMP TABLE`·`CREATE VIRTUAL TABLE`의 표 종류는 동사와 `table` 사이에 바로 붙은 것만 지나간다.
 private func tableKeywordContext(_ tokens: [SqlToken], _ i: Int, strict: Bool) -> Bool {
     var k = i - 1
+    if ["temp", "temporary", "virtual", "unlogged"].contains(where: { isSqlWord(tokens, k, $0) }),
+       !strict || tokens[k].text == tokens[k].text.uppercased() {
+        k -= 1
+        guard k >= 0, isNameToken(tokens[k]) else { return false }
+    }
     while k >= 0 {
         if !isNameToken(tokens[k]) { k -= 1; continue }
         if strict && tokens[k].text != tokens[k].text.uppercased() { return false }
@@ -538,19 +591,18 @@ private func isNameModifier(_ word: String, afterTruncate: Bool) -> Bool {
         || (afterTruncate && word.lowercased() == "table")
 }
 
-/// `(` 토큰부터 짝이 맞는 `)` 다음 위치를 돌려준다 — 닫히지 않으면 nil.
-private func skipParens(_ tokens: [SqlToken], _ start: Int) -> Int? {
-    var depth = 0
-    for k in start..<tokens.count {
-        let t = tokens[k]
-        if t.quoted { continue }
-        if t.text == "(" { depth += 1 }
-        else if t.text == ")" {
-            depth -= 1
-            if depth == 0 { return k + 1 }
+/// 여는 괄호마다 짝이 맞는 `)` 다음 위치를 센다 — 닫히지 않으면 nil. `(`마다 끝까지 훑지 않게 한 번에 짝짓는다.
+private func sqlParenEnds(_ tokens: [SqlToken]) -> [Int?] {
+    var ends = [Int?](repeating: nil, count: tokens.count)
+    var open: [Int] = []
+    for index in tokens.indices {
+        if isSqlSymbol(tokens, index, "(") {
+            open.append(index)
+        } else if isSqlSymbol(tokens, index, ")"), let start = open.popLast() {
+            ends[start] = index + 1
         }
     }
-    return nil
+    return ends
 }
 
 /// 관계 이름 위치에 올 수 없는 SQL 절 키워드다 — `FROM {} WHERE` 템플릿의

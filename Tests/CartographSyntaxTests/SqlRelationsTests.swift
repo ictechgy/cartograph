@@ -80,6 +80,57 @@ struct SqlRelationsTests {
         #expect(sqlRelations("SELECT * FROM {} JOIN ?").unresolved == 2)
     }
 
+    // 아래 사례는 아직 공유 벡터에 없다. isthmus `sql-relations.json`에 들어가면 그쪽이 정본이다.
+
+    @Test("UPDATE의 충돌 처리와 CTE 뒤의 UPDATE, 표 종류가 붙은 DDL에서 관계를 읽는다", arguments: [
+        ("UPDATE OR IGNORE t SET a = 1", ["t"]),
+        ("UPDATE OR REPLACE main.t SET a = 1", ["main.t"]),
+        ("WITH x AS (SELECT 1) UPDATE t SET a = 1", ["t"]),
+        ("WITH x(a) AS (SELECT a FROM s), y AS (SELECT 2) UPDATE OR FAIL t SET a = 1", ["s", "t"]),
+        ("CREATE VIRTUAL TABLE t USING fts5(a)", ["t"]),
+        ("CREATE TEMP TABLE t (a)", ["t"]),
+        ("CREATE TEMPORARY TABLE IF NOT EXISTS t (a)", ["t"]),
+        ("CREATE UNLOGGED TABLE t (a)", ["t"]),
+    ])
+    func modifiedStatementHeads(sql: String, expected: [String]) {
+        #expect(relations(sql) == expected)
+        #expect(relations(sql, strict: true) == expected)
+        #expect(sqlRelations(sql).unresolved == 0)
+    }
+
+    @Test("수식어처럼 생긴 다른 자리의 단어는 관계를 열지 않는다")
+    func modifierLookalikes() {
+        #expect(relations("INSERT INTO t (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET a = 2") == ["t"])
+        #expect(relations("SELECT * FROM t WHERE a IN (1) FOR UPDATE") == ["t"])
+        #expect(relations("the virtual table is set").isEmpty)
+        #expect(relations("CREATE temp TABLE t (a)", strict: true).isEmpty)
+        #expect(relations("update or cancel the order, then set a date").isEmpty)
+        // 앞 문장의 단어는 뒤 문장의 근거가 아니다.
+        #expect(relations("SELECT 1; merged INTO main").isEmpty)
+        #expect(relations("UPDATE t; SET a = 1").isEmpty)
+    }
+
+    @Test("역슬래시 한 글자 문자열은 뒤의 SQL을 삼키지 않고, 역슬래시 escape는 그대로 문자열 안이다")
+    func loneBackslashLiteral() {
+        #expect(relations(#"SELECT * FROM a WHERE x LIKE ? ESCAPE '\' UNION SELECT * FROM b"#) == ["a", "b"])
+        #expect(relations(#"SELECT replace(x, '\', '/') FROM a"#) == ["a"])
+        #expect(relations(#"SELECT * FROM a WHERE x = '\'; SELECT * FROM b"#) == ["a", "b"])
+        #expect(relations(#"SELECT 'it\'s FROM x' FROM a"#) == ["a"])
+        #expect(relations(#"SELECT '\'quoted FROM x' FROM a"#) == ["a"])
+        #expect(relations(#"SELECT * FROM a WHERE x LIKE ? ESCAPE '\\' UNION SELECT * FROM b"#) == ["a", "b"])
+    }
+
+    @Test("INTO·ON·UPDATE가 많은 리터럴도 토큰 수에 비례해 읽는다", .timeLimit(.minutes(1)))
+    func keywordHeavyLiteral() {
+        let count = 10_000
+        #expect(sqlRelations(String(repeating: "JOIN t INTO x ", count: count)).relations.count == count)
+        let grant = "GRANT " + String(repeating: "x ON y ", count: count)
+        #expect(sqlRelations(grant).relations.isEmpty)
+        #expect(sqlRelations(String(repeating: "JOIN (", count: count)).unresolved == count)
+        let updates = "WITH a AS (b)" + String(repeating: " UPDATE c, d AS (e)", count: count)
+        #expect(sqlRelations(updates).relations.isEmpty)
+    }
+
     @Test("SQL 형태 게이트가 산문을 걸러낸다")
     func looksLikeSqlGate() {
         #expect(looksLikeSql("SELECT * FROM t"))

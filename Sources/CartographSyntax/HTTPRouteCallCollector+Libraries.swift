@@ -141,6 +141,7 @@ extension HTTPRouteCallCollector {
         }
         guard let reference = receiver.as(DeclReferenceExprSyntax.self),
               let declaration = locals.componentsBinding(named: SyntaxIdentifiers.unescaped(reference.baseName.text), scopes: context.scopes),
+              case let .initialized(nearest, _) = localValue(reference), nearest.id == declaration.value.id,
               let call = HTTPSyntax.unwrapped(declaration.value).as(FunctionCallExprSyntax.self),
               var state = initialComponents(call, context: HTTPSyntax.context(of: call), depth: depth) else { return nil }
         let name = SyntaxIdentifiers.unescaped(reference.baseName.text)

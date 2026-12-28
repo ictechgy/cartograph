@@ -12,6 +12,96 @@ struct BridgeFactScannerTests {
         scan(source).map(\.fact).filter { $0.kind == kind }
     }
 
+    /// `body` 를 채널 `ch/one` 에 델리게이트로 등록한 핸들러에 넣어 읽는다.
+    private func handlerScan(_ body: String, extra: String = "") -> BridgeScanResult {
+        BridgeFactScanner().scan(source: """
+            \(extra)
+            class Plugin: NSObject, FlutterPlugin {
+                static func register(with registrar: FlutterPluginRegistrar) {
+                    let channel = FlutterMethodChannel(name: "ch/one", binaryMessenger: registrar.messenger())
+                    registrar.addMethodCallDelegate(Plugin(), channel: channel)
+                }
+                func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+                    \(body)
+                }
+            }
+            """, path: "/p/Plugin.swift")
+    }
+
+    private func methods(_ result: BridgeScanResult) -> [String?] {
+        result.facts.map(\.fact).filter { $0.kind == .methodHandle }.map(\.method)
+    }
+
+    @Test("같은 파일의 String 열거형으로 분기하는 핸들러는 원시값을 메서드로 읽는다")
+    func enumDispatch() {
+        let result = handlerScan("""
+            switch Method(rawValue: call.method) {
+            case .takePhoto: result(1)
+            case .stop?, Method.pause: result(2)
+            case nil: result(nil)
+            }
+            """, extra: "enum Method: String { case takePhoto, pause; case stop = \"stopNow\" }")
+        #expect(methods(result) == ["takePhoto", "stopNow", "pause"])
+        #expect(result.facts.filter { $0.fact.kind == .methodHandle }
+            .allSatisfy { $0.fact.channel == "ch/one" && !$0.fact.isDynamic })
+        #expect(result.opaqueHandlerChannels.isEmpty)
+    }
+
+    @Test("메서드 이름으로 분기하지만 읽지 못한 핸들러는 등록 채널로 한 번 센다", arguments: [
+        "switch Method(rawValue: call.method) { case .takePhoto: result(1)\ndefault: result(nil) }",
+        "handlers[call.method]?()",
+        "if [\"m1\", \"m2\"].contains(call.method) { result(1) }",
+        "if case \"x\" = call.method { result(1) }",
+        "guard let method = Method(rawValue: call.method) else { return }\nrun(method)",
+        "let name = call.method\nhandlers[name]?()\nother[name]?()",
+        "if call.method.hasPrefix(\"camera.\") { result(1) }",
+        "switch call.method { case \"a\": result(1)\ndefault: forward(call.method) }",
+    ])
+    func unreadDispatchIsOpaque(body: String) {
+        #expect(handlerScan(body).opaqueHandlerChannels == ["ch/one"])
+    }
+
+    @Test("읽은 분기와 로그·오류 문구, 핸들러 밖의 method 는 읽지 못한 핸들러가 아니다", arguments: [
+        "switch call.method { case \"a\": result(1)\ndefault: result(FlutterMethodNotImplemented) }",
+        "if call.method == \"a\" { result(1) }",
+        "let method = call.method\nswitch method { case \"a\": result(1)\ndefault: break }",
+        "NSLog(\"got \\(call.method)\")\nif (call.method) == \"a\" { result(1) }",
+        "logger.debug(call.method)\nresult(FlutterError(code: \"x\", message: call.method, details: nil))",
+        "send(request.method)",
+        "result(call.arguments)",
+    ])
+    func readDispatchIsNotOpaque(body: String) {
+        #expect(handlerScan(body).opaqueHandlerChannels.isEmpty)
+    }
+
+    @Test("원시값을 읽지 못하거나 이름이 겹친 열거형은 추측하지 않고 센다", arguments: [
+        "enum Method: Int { case takePhoto }",
+        "enum Method: String { case takePhoto }\nenum Other { enum Method: String { case takePhoto = \"x\" } }",
+        "enum Method: String {\n#if DEBUG\ncase takePhoto\n#endif\n}",
+    ])
+    func unprovenEnumDispatch(declaration: String) {
+        let result = handlerScan(
+            "switch Method(rawValue: call.method) { case .takePhoto: result(1)\ndefault: break }", extra: declaration)
+        #expect(methods(result).isEmpty)
+        #expect(result.opaqueHandlerChannels == ["ch/one"])
+    }
+
+    @Test("클로저 핸들러의 읽지 못한 분기는 자기 채널로 세고, 채널을 모르면 nil 이다")
+    func closureDispatch() {
+        let result = BridgeFactScanner().scan(source: """
+            func attach(name: String) {
+                FlutterMethodChannel(name: "a", binaryMessenger: m).setMethodCallHandler { call, result in
+                    table[call.method]?(result)
+                }
+                FlutterMethodChannel(name: name, binaryMessenger: m).setMethodCallHandler { table[$0.method]?($1) }
+                FlutterMethodChannel(name: "c", binaryMessenger: m).setMethodCallHandler { call, result in
+                    if call.method == "x" { result(1) }
+                }
+            }
+            """, path: "/p/Plugin.swift")
+        #expect(result.opaqueHandlerChannels == ["a", nil])
+    }
+
     @Test("접근자 지역 상수와 setter 매개변수는 자기 스코프에서 해석한다")
     func accessorScopes() {
         let source = """
