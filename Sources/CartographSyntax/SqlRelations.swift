@@ -23,9 +23,22 @@ struct SqlRelation: Hashable {
 /// 그 외엔 식별자 문자열과 단일 기호 토큰만 만든다.
 /// `;`는 문장 경계로, `{}`·`$`·`?`·`:`·`@` 같은 플레이스홀더 기호는 미해석
 /// 피연산자 계수를 위해 토큰으로 남긴다.
+///
+/// 역슬래시는 MySQL에서 escape이고 표준 SQL에서는 보통 글자다. 어느 쪽인지 글에 적혀 있지 않으므로 escape로 읽되,
+/// 그러면 문자열이 끝까지 닫히지 않고 보통 글자로 읽으면 닫힐 때는 보통 글자로 읽는다. `'\'` 뒤의 글자로 짐작하면
+/// `'\', '`처럼 구분자를 품은 문자열이 열린 채 남아, 그 안의 글이 관계가 되고 뒤의 관계는 사라진다.
 func lexSql(_ text: String) -> [SqlToken] {
     let chars = Array(text)
+    let escaped = lexSql(chars, backslashEscapes: true)
+    guard !escaped.isTerminated else { return escaped.tokens }
+    let standard = lexSql(chars, backslashEscapes: false)
+    return standard.isTerminated ? standard.tokens : escaped.tokens
+}
+
+/// 역슬래시를 읽는 방식 하나로 나눈 어휘와, 문자열·인용 식별자·주석이 모두 닫혔는지.
+private func lexSql(_ chars: [Character], backslashEscapes: Bool) -> (tokens: [SqlToken], isTerminated: Bool) {
     var tokens: [SqlToken] = []
+    var isTerminated = true
     var i = 0
     while i < chars.count {
         let c = chars[i]
@@ -33,6 +46,7 @@ func lexSql(_ text: String) -> [SqlToken] {
             let end: Character = c == "[" ? "]" : c
             var j = i + 1
             while j < chars.count && chars[j] != end { j += 1 }
+            if j >= chars.count { isTerminated = false }
             tokens.append(SqlToken(text: String(chars[(i + 1)..<j]), quoted: true, offset: i))
             i = j + 1
         } else if isIdentStart(c) {
@@ -45,17 +59,21 @@ func lexSql(_ text: String) -> [SqlToken] {
         } else if c == "/" && (i + 1 < chars.count && chars[i + 1] == "*") {
             i += 2
             while i + 1 < chars.count && !(chars[i] == "*" && chars[i + 1] == "/") { i += 1 }
+            if i + 1 >= chars.count { isTerminated = false }
             i += 2
         } else if c == "'" {
-            // 문자열 리터럴은 이름이 아니다 — '' 와 \' 는 escape다.
-            if isLoneBackslashLiteral(chars, i, after: tokens.last) { i += 3; continue }
+            // 문자열 리터럴은 이름이 아니다 — ''는 언제나, \'는 역슬래시가 escape일 때 따옴표 한 글자다.
+            if isEscapeOperand(chars, i, after: tokens.last) { i += 3; continue }
+            let escapes = backslashEscapes || isEscapeString(i, after: tokens.last)
+            var isClosed = false
             i += 1
             while i < chars.count {
-                if chars[i] == "\\" { i += 2; continue }
+                if escapes, chars[i] == "\\" { i += 2; continue }
                 if chars[i] == "'" && i + 1 < chars.count && chars[i + 1] == "'" { i += 2; continue }
-                if chars[i] == "'" { i += 1; break }
+                if chars[i] == "'" { i += 1; isClosed = true; break }
                 i += 1
             }
+            if !isClosed { isTerminated = false }
         } else {
             if c == "." || c == "," || c == "(" || c == ")" || c == ";" ||
                 c == "{" || c == "}" || c == "$" || c == "?" || c == ":" || c == "@" {
@@ -64,20 +82,20 @@ func lexSql(_ text: String) -> [SqlToken] {
             i += 1
         }
     }
-    return tokens
+    return (tokens, isTerminated)
 }
 
-/// `quote`에서 시작하는 `'\'`가 역슬래시 한 글자인 표준 SQL 문자열인지 본다.
-///
-/// `\'`를 escape로 읽으면 `LIKE ? ESCAPE '\'` 뒤의 SQL이 모두 문자열로 삼켜져 관계가 흔적 없이 사라진다.
-/// ESCAPE의 피연산자는 한 글자이고, 바로 뒤가 `,`·`)`·`;`·끝이면 여기서 닫힌 문자열이다. 그 밖의 `'\'…`는
-/// MySQL의 `'\'abc'`일 수 있어 escape로 둔다.
-private func isLoneBackslashLiteral(_ chars: [Character], _ quote: Int, after previous: SqlToken?) -> Bool {
-    guard quote + 2 < chars.count, chars[quote + 1] == "\\", chars[quote + 2] == "'" else { return false }
-    if let previous, !previous.quoted, previous.text.lowercased() == "escape" { return true }
-    var next = quote + 3
-    while next < chars.count, chars[next].isWhitespace { next += 1 }
-    return next == chars.count || [",", ")", ";"].contains(chars[next])
+/// `quote`에서 시작하는 `'\'`가 `LIKE ? ESCAPE '\'`의 피연산자인지. ESCAPE는 한 글자만 받으므로 역슬래시 하나다.
+private func isEscapeOperand(_ chars: [Character], _ quote: Int, after previous: SqlToken?) -> Bool {
+    guard quote + 2 < chars.count, chars[quote + 1] == "\\", chars[quote + 2] == "'",
+          let previous, !previous.quoted else { return false }
+    return previous.text.lowercased() == "escape"
+}
+
+/// `quote`가 PostgreSQL `E'…'`를 여는지. 이 문자열의 역슬래시는 언제나 escape다.
+private func isEscapeString(_ quote: Int, after previous: SqlToken?) -> Bool {
+    guard let previous, !previous.quoted else { return false }
+    return previous.text.lowercased() == "e" && previous.offset == quote - 1
 }
 
 /// SQL 문을 여는 강한 동사 표다 — 관계 키워드와 겹치는 update·truncate는
@@ -361,8 +379,9 @@ private struct SqlStatementWords {
     private(set) var followsWriteVerb: [Bool]
     /// 앞에 GRANT/REVOKE의 권한 단어가 있는지.
     private(set) var followsPrivilege: [Bool]
-    /// 앞에 INDEX·TRIGGER·POLICY가 있는지. `rule`은 제외한다 — CREATE RULE의 ON은 이벤트
-    /// 자리(`ON INSERT TO t`)라 관계가 아니다.
+    /// INDEX·TRIGGER·POLICY를 만드는 문장에서 아직 대상 테이블의 ON을 지나지 않았는지. 그 뒤의 ON은 본문의
+    /// `ON CONFLICT`·`JOIN … ON`이다. `rule`은 제외한다 — CREATE RULE의 ON은 이벤트 자리(`ON INSERT TO t`)라
+    /// 관계가 아니다. TABLE·VIEW가 먼저 나온 문장에는 대상 테이블의 ON이 없다.
     private(set) var followsTableObject: [Bool]
     /// 뒤에 SET이 있는지.
     private(set) var isFollowedBySet: [Bool]
@@ -370,15 +389,20 @@ private struct SqlStatementWords {
     init(_ tokens: [SqlToken], upperOk: (SqlToken) -> Bool) {
         let none = [Bool](repeating: false, count: tokens.count)
         (followsWriteVerb, followsPrivilege, followsTableObject, isFollowedBySet) = (none, none, none, none)
-        var (write, privilege, object, set) = (false, false, false, false)
+        var (write, privilege, set) = (false, false, false)
+        // nil은 문장이 무엇을 만드는지 아직 모른다는 뜻이다. 한 번 false가 되면 문장 끝까지 다시 열지 않는다.
+        var object: Bool?
         for (index, token) in tokens.enumerated() {
-            (followsWriteVerb[index], followsPrivilege[index], followsTableObject[index]) = (write, privilege, object)
-            if token.text == ";" { (write, privilege, object) = (false, false, false) }
+            (followsWriteVerb[index], followsPrivilege[index], followsTableObject[index]) = (write, privilege, object == true)
+            if token.text == ";" { (write, privilege, object) = (false, false, nil) }
+            if !token.quoted, token.text.lowercased() == "on" { object = false }
             guard !token.quoted, upperOk(token) else { continue }
             let word = token.text.lowercased()
             write = write || ["insert", "select", "merge", "replace"].contains(word)
             privilege = privilege || isGrantPriv(word)
-            object = object || ["index", "trigger", "policy"].contains(word)
+            if object == nil, ["index", "trigger", "policy", "table", "view"].contains(word) {
+                object = !["table", "view"].contains(word)
+            }
         }
         for (index, token) in tokens.enumerated().reversed() {
             isFollowedBySet[index] = set

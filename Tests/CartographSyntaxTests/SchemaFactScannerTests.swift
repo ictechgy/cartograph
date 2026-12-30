@@ -1,5 +1,7 @@
 import CartographCore
 @testable import CartographSyntax
+import SwiftParser
+import SwiftSyntax
 import Testing
 
 @Suite("스키마 사실 스캐너")
@@ -539,5 +541,97 @@ struct SchemaFactScannerTests {
             }
             """
         #expect(channels(source).contains("users"))
+    }
+
+    // MARK: 상속한 상수
+
+    /// `type` 안에서 쓴 `sql` 이 무엇으로 읽히는지. 파일 최상위에 같은 이름의 다른 SQL 이 있다.
+    private func inheritedSql(_ types: String) -> [String] {
+        scan("""
+            import SQLite3
+            let sql = "SELECT * FROM global_t"
+            \(types)
+            """).facts.filter { $0.declaration?.name == "load" }
+            .map { "\($0.fact.channel ?? "nil") \($0.fact.isDynamic)" }
+    }
+
+    private static let load = "func load() { sqlite3_exec(db, sql, nil, nil, nil) }"
+
+    @Test("상속한 SQL 상수는 파일 최상위의 같은 이름보다 먼저다", arguments: [
+        "class Base { let sql = \"SELECT * FROM base_t\" }\nclass Child: Base { \(load) }",
+        "class Child: Base { \(load) }\nclass Base { let sql = \"SELECT * FROM base_t\" }",
+        "class Root { let sql = \"SELECT * FROM base_t\" }\nclass Base: Root {}\nclass Child: Base { \(load) }",
+        "protocol P {}\nextension P { static var other: Int { 1 } }\nclass Base: P { let sql = \"SELECT * FROM base_t\" }\nclass Child: Base { \(load) }",
+        "enum Space { class Base { let sql = \"SELECT * FROM base_t\" }\nclass Child: Base { \(load) } }",
+        "class Base { let sql = \"SELECT * FROM base_t\" }\nclass Child: Base {}\nextension Child { \(load) }",
+    ])
+    func inheritedConstantShadowsGlobal(types: String) {
+        #expect(inheritedSql(types) == ["base_t false"])
+    }
+
+    @Test("부모가 이름을 선언했는지 모르거나 값을 모르면 최상위 SQL 로 확정하지 않는다", arguments: [
+        "class Child: ElsewhereBase { \(load) }",
+        "class Base: ElsewhereBase {}\nclass Child: Base { \(load) }",
+        "extension Elsewhere { \(load) }",
+        "protocol P { var sql: String { get } }\nstruct Child: P { \(load) }",
+        "class Base { var sql = \"SELECT * FROM base_t\" }\nclass Child: Base { \(load) }",
+    ])
+    func unknownParentIsDynamic(types: String) {
+        #expect(inheritedSql(types) == ["sql true"])
+    }
+
+    @Test("이름을 물려주지 않는 부모는 최상위 SQL 을 가리지 않는다", arguments: [
+        "struct Child { \(load) }",
+        "final class Child: NSObject, Codable, Sendable { \(load) }",
+        "protocol P {}\nstruct Child: P { \(load) }",
+        // `private` 멤버는 하위 클래스에 보이지 않는다.
+        "class Base { private let sql = \"SELECT * FROM base_t\" }\nclass Child: Base { \(load) }",
+        "class Child: Child { \(load) }",
+    ])
+    func unrelatedParentKeepsGlobal(types: String) {
+        #expect(inheritedSql(types) == ["global_t false"])
+    }
+
+    @Test("프로토콜 요구는 파일 최상위의 같은 이름이 아니다")
+    func protocolRequirementIsNotGlobal() {
+        #expect(inheritedSql("protocol P { var sql: String { get } }\nstruct Child { \(Self.load) }") == ["global_t false"])
+    }
+
+    // MARK: 조건부 상수와 비용
+
+    @Test("#if 가지마다 같은 SQL 을 적은 상수는 쓰는 자리에서 한 번만 센다")
+    func sameValuedConditionalConstants() {
+        func facts(_ second: String) -> [String] {
+            scan("""
+                import SQLite3
+                #if DEBUG
+                let sql = "SELECT * FROM users"
+                #else
+                let sql = "\(second)"
+                #endif
+                func load() { sqlite3_exec(db, sql, nil, nil, nil) }
+                """).facts.map { "\($0.fact.location.line) \($0.fact.channel ?? "nil") \($0.fact.isDynamic)" }.sorted()
+        }
+        #expect(facts("SELECT * FROM users") == ["7 users false"])
+        // 값이 다르면 어느 쪽인지 몰라 두 선언의 사실과 동적 근거를 모두 남긴다.
+        #expect(facts("SELECT * FROM people") == ["3 users false", "5 people false", "7 sql true"])
+    }
+
+    @Test("서로 다른 이름이 많은 함수도 블록을 한 번만 훑는다")
+    func scansBlocksOncePerName() {
+        func scannedBlocks(_ imports: String, count: Int) -> Int {
+            let lines = (0..<count).map { "let v\($0) = make()\nv\($0).run()" }.joined(separator: "\n")
+            let tree = Parser.parse(source: "import \(imports)\nfunc work() {\n\(lines)\n}")
+            let declarations = SchemaDeclCollector(imports: [imports])
+            declarations.walk(tree)
+            let collector = SchemaFactCollector(
+                converter: SourceLocationConverter(fileName: "/p/A.swift", tree: tree), declarations: declarations, path: "/p/A.swift"
+            )
+            collector.walk(tree)
+            return declarations.localNames.scannedBlocks
+        }
+        #expect(scannedBlocks("Foundation", count: 40) == 0)
+        #expect(scannedBlocks("GRDB", count: 5) == 1)
+        #expect(scannedBlocks("GRDB", count: 40) == 1)
     }
 }

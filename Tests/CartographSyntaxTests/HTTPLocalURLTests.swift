@@ -246,4 +246,155 @@ struct HTTPLocalURLTests {
         #expect(result.calls.isEmpty)
         #expect(result.counts == RouteCallScanCounts())
     }
+
+    @Test("바뀐 URL 이나 URL 이라고 적은 이름을 보내면 경로를 몰라도 한 번 센다", arguments: [
+        "\(api)\nurl.appendPathComponent(\"users\")\nAF.request(url)",
+        "\(api)\nurl.appendPathComponent(\"users\")\nAF.request(url, method: .get)",
+        "\(api)\nurl.appendPathComponent(\"users\")\nlet copy = url\nAF.request(copy)",
+        "if let url: URL = u { URLSession.shared.dataTask(with: url).resume() }",
+        "guard let url: URL = u else { return }\nURLSession.shared.dataTask(with: url).resume()",
+        "let url = URL(string: \"https://x.com/constant\")!\n_ = url\nif let url: URL = other() { URLSession.shared.dataTask(with: url).resume() }",
+        "if let url: URL = other() { AF.request(url) }",
+    ])
+    func unreadableURLIsCountedOnce(body: String) {
+        let result = scan(function(body))
+        #expect(result.calls.isEmpty)
+        #expect(result.counts.unreadableSinks == 1)
+    }
+
+    @Test("URL 이 아니라 요청이나 라우터를 넘긴 전송은 여기서 세지 않는다", arguments: [
+        "if let r: URLRequest = other() { URLSession.shared.dataTask(with: r).resume() }",
+        "if let r: URLRequest = other() { AF.request(r) }",
+        "let router = Router.users\nAF.request(router)",
+    ])
+    func requestArgumentsAreNotURLs(body: String) {
+        #expect(scan(function(body)).counts == RouteCallScanCounts())
+    }
+
+    // MARK: 요청을 묶은 자리
+
+    private static let request = "URLRequest(url: URL(string: \"https://x.com/m\")!)"
+    private static let sendRequest = "_ = try await URLSession.shared.data(for: q)"
+
+    @Test("요청을 어디에 묶었든 뒤에 바꾼 동사를 GET 으로 확정하지 않는다", arguments: [
+        ("var q: URLRequest\nq = \(request)\nq.httpMethod = \"POST\"\n\(sendRequest)", "? /m"),
+        ("stored = \(request)\nstored.httpMethod = \"POST\"", "? /m"),
+        ("self.stored = \(request)\nself.stored.httpMethod = \"POST\"", "? /m"),
+        ("send(\(request).with(method: \"POST\"))", "? /m"),
+        ("let all = [\(request)]\nsend(all)", "? /m"),
+        ("var q = try \(request)\nq.httpMethod = \"POST\"\n\(sendRequest)", "POST /m"),
+        ("var q = (\(request))\nq.httpMethod = \"POST\"\n\(sendRequest)", "POST /m"),
+        ("if var q = try? \(request) {\nq.httpMethod = \"POST\"\n\(sendRequest)\n}", "POST /m"),
+        // 대조군
+        ("var q = \(request)\nq.httpMethod = \"POST\"\n\(sendRequest)", "POST /m"),
+        ("var q = try \(request)\n\(sendRequest)", "GET /m"),
+        ("var q: URLRequest\nq = \(request)\n\(sendRequest)", "GET /m"),
+        ("send(\(request))", "GET /m"),
+        ("_ = \(request)", "GET /m"),
+    ])
+    func verbFollowsRequestBinding(body: String, expected: String) {
+        #expect(routes(function(body)) == [expected])
+    }
+
+    @Test("삼항 식의 두 요청은 함께 바뀐다")
+    func ternaryRequests() {
+        let other = "URLRequest(url: URL(string: \"https://x.com/n\")!)"
+        #expect(routes(function("var q = flag ? \(Self.request) : \(other)\nq.httpMethod = \"POST\"\n\(Self.sendRequest)"))
+            == ["POST /m", "POST /n"])
+    }
+
+    @Test("생성할 때 적은 동사는 let 에 묶거나 돌려주어도 그대로다")
+    func explicitVerbs() {
+        let explicit = "try URLRequest(url: \"https://x.com/m\", method: .put)"
+        #expect(routes(function("let q = \(explicit)\n_ = await client.request(q)")) == ["PUT /m"])
+        #expect(routes("func make() throws -> URLRequest { return \(explicit) }") == ["PUT /m"])
+        #expect(routes("func make() -> URLRequest { return \(Self.request) }") == ["? /m"])
+    }
+
+    @Test("요청을 어디에 묶었든 보내기 전에 URL 을 바꾸면 처음 경로를 내지 않는다", arguments: [
+        "var q: URLRequest\nq = \(request)\nq.url = u\n\(sendRequest)",
+        "stored = \(request)\nstored.url = u",
+        "self.stored = \(request)\nself.stored.url = u",
+        "var q = (try \(request))\nq.url?.append(path: \"x\")\n\(sendRequest)",
+        // 두 번째 전송은 바뀐 URL 로 나간다.
+        "var q = \(request)\n\(sendRequest)\nq.url = u\n\(sendRequest)",
+        "var q = \(request)\nfor _ in 0..<2 {\n\(sendRequest)\nq.url = u\n}",
+        "var q = \(request)\nTask { \(sendRequest) }\nq.url = u",
+    ])
+    func rewrittenRequestURL(body: String) {
+        let result = scan(function(body))
+        #expect(result.calls.isEmpty)
+        #expect(result.counts.unreadableSinks == 1)
+    }
+
+    @Test("모든 전송이 끝난 뒤나 요청을 새로 만들기 전에 바꾼 URL 은 보낸 경로를 지우지 않는다", arguments: [
+        "var q = \(request)\n\(sendRequest)\nq.url = u",
+        "var q = \(request)\nq.setValue(\"a\", forHTTPHeaderField: \"b\")\n\(sendRequest)\nq.url = u\nq.httpMethod = nil",
+        "var q = seed()\nq.url = u\nq = \(request)\n\(sendRequest)",
+    ])
+    func urlRewrittenElsewhere(body: String) {
+        let result = scan(function(body))
+        #expect(result.calls.map(\.fact.channel) == ["/m"])
+        #expect(result.counts.unreadableSinks == 0)
+    }
+
+    // MARK: load 의 수신자
+
+    /// `body` 에서 `load` 를 부르는 프로젝트. `Screen.browser` 는 웹 뷰이고 `Service.browser` 는 HTTP 클라이언트다.
+    private func loads(_ body: String) -> RouteCallScanResult {
+        scan("""
+            struct Loader { func load(_ request: URLRequest) {} }
+            class Base: WKWebView {}
+            final class Page: Base {}
+            struct Screen { let browser: WKWebView }
+            struct Service { let browser: Loader; static let shared = Loader() }
+            struct Caller {
+                func run(screen: Screen, service: Service, page: Page) {
+                    \(body)
+                }
+            }
+            """)
+    }
+
+    private static let help = "URLRequest(url: URL(string: \"https://x.com/help\")!)"
+
+    @Test("웹 뷰임을 증명한 수신자의 load 는 페이지 탐색이다", arguments: [
+        "screen.browser.load(\(help))",
+        "page.load(\(help))",
+        "guard let pane = lookup() as? WKWebView else { return }\npane.load(\(help))",
+        "if let pane = lookup() as? WKWebView { pane.load(\(help)) }",
+        "let request = \(help)\nwebView.load(request)",
+        "var request = \(help)\nrequest.httpMethod = \"GET\"\nscreen.browser.load(request)",
+    ])
+    func provenWebViews(body: String) {
+        let result = loads(body)
+        #expect(result.calls.isEmpty)
+        #expect(result.counts == RouteCallScanCounts())
+    }
+
+    @Test("무엇인지 모르는 수신자의 load 는 사실이 아니라 읽지 못한 요청이다", arguments: [
+        "let view = makeW()\nview.load(\(help))",
+        "lookup().load(\(help))",
+        "run { target in target.load(\(help)) }",
+        "let request = \(help)\nlookup().load(request)",
+        "let request = \(help)\nservice.browser.load(request)\nscreen.browser.load(request)",
+    ])
+    func unknownLoadReceivers(body: String) {
+        let result = loads(body)
+        #expect(result.calls.isEmpty)
+        #expect(result.counts.unreadableSinks == 1)
+    }
+
+    @Test("웹 뷰가 아닌 타입임을 증명한 수신자의 load 는 요청이다", arguments: [
+        "service.browser.load(\(help))",
+        "Service.shared.load(\(help))",
+        "Loader().load(\(help))",
+        "let loader = lookup() as! Loader\nloader.load(\(help))",
+        "let request = \(help)\nservice.browser.load(request)",
+    ])
+    func provenClients(body: String) {
+        let result = loads(body)
+        #expect(result.calls.map(\.fact.channel) == ["/help"])
+        #expect(result.counts == RouteCallScanCounts())
+    }
 }

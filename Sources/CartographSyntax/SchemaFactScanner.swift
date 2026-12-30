@@ -88,18 +88,92 @@ private final class SchemaImportCollector: SyntaxVisitor {
 
 /// 이름 하나에 묶은 불변 값에서 읽은 것.
 private enum SchemaConstant {
-    /// `let sql = "…"`.
-    case text(String, literal: SyntaxIdentifier)
+    /// `let sql = "…"`. `#if` 가지마다 같은 값을 적었으면 리터럴이 여럿이다.
+    case text(String, literals: Set<SyntaxIdentifier>)
     /// `let users = Table("users")` — 이미 이스케이프한 채널 이름이다.
     case table(String)
 
-    /// 값이 같은 재선언(`#if` 가지마다 적은 같은 이름)인지.
-    func hasSameValue(as other: SchemaConstant) -> Bool {
+    /// 값이 같은 재선언(`#if` 가지마다 적은 같은 이름)을 하나로 합친다. 값이 다르면 nil 이다.
+    func merged(with other: SchemaConstant) -> SchemaConstant? {
         switch (self, other) {
-        case let (.text(left, _), .text(right, _)): left == right
-        case let (.table(left), .table(right)): left == right
-        default: false
+        case let (.text(left, first), .text(right, second)) where left == right:
+            .text(left, literals: first.union(second))
+        case let (.table(left), .table(right)) where left == right: self
+        default: nil
         }
+    }
+}
+
+/// 이 파일이 적은 타입 선언들의 상속 절.
+///
+/// 상속한 멤버도 파일 최상위의 같은 이름을 가린다. 부모가 다른 파일에 있으면 그 이름을 선언했는지 알 수 없다.
+private struct SchemaSupertypes {
+    /// 부모를 따라 이름을 찾은 결과.
+    enum Lookup {
+        case found(SchemaConstant?)
+        case absent
+        case unknown
+    }
+
+    /// 순환하거나 깊은 상속을 끝까지 따라가지 않는다.
+    private static let visitLimit = 64
+    /// 문자열·테이블 상수를 물려주지 않는 표준 타입과 프로토콜. 이 밖의 모르는 부모는 이름을 선언했을 수 있다.
+    private static let declaringNothing: Set<String> = [
+        "Actor", "AnyObject", "Array", "Bool", "CaseIterable", "Character", "Codable", "CodingKey", "Comparable",
+        "CustomDebugStringConvertible", "CustomStringConvertible", "Decodable", "Dictionary", "Double", "Encodable",
+        "Equatable", "Error", "Float", "Hashable", "Identifiable", "Int", "Int32", "Int64", "LocalizedError",
+        "NSCoding", "NSCopying", "NSObject", "NSObjectProtocol", "NSSecureCoding", "NSView", "NSViewController",
+        "Observable", "ObservableObject", "OptionSet", "RawRepresentable", "Sendable", "Set", "String", "UIView",
+        "UIViewController", "UInt", "View", "XCTestCase",
+    ]
+
+    /// 타입 사슬 → 선언과 익스텐션이 적은 부모들. 적은 순서다.
+    private var parents: [String: [[String]]] = [:]
+    /// 이 파일에 주 선언이 있는 타입 사슬. 익스텐션만 있으면 상속 절을 다 보지 못했다.
+    private var declared: Set<String> = []
+
+    mutating func record(_ chain: [String], inheriting clause: InheritanceClauseSyntax?, isExtension: Bool) {
+        let key = chain.joined(separator: ".")
+        if !isExtension { declared.insert(key) }
+        // 이름으로 적지 않은 부모(`P & Q`)는 빈 이름으로 남겨 모르는 부모가 되게 한다.
+        parents[key, default: []] += clause?.inheritedTypes.map { HTTPSyntax.typeComponents($0.type) ?? [] } ?? []
+    }
+
+    /// `chain` 이 물려받은 `name` 을 적은 순서대로 찾는다.
+    func lookup(_ name: String, inheritedBy chain: [String], member: (String) -> SchemaConstant??) -> Lookup {
+        var visited: Set<String> = [chain.joined(separator: ".")]
+        return lookup(name, above: chain, member: member, visited: &visited)
+    }
+
+    private func lookup(
+        _ name: String, above chain: [String], member: (String) -> SchemaConstant??, visited: inout Set<String>
+    ) -> Lookup {
+        let key = chain.joined(separator: ".")
+        guard declared.contains(key) || Self.declaringNothing.contains(key) else { return .unknown }
+        for parent in parents[key] ?? [] {
+            guard let resolved = resolve(parent, from: chain) else {
+                if parent.last.map(Self.declaringNothing.contains) == true { continue }
+                return .unknown
+            }
+            guard visited.insert(resolved.joined(separator: ".")).inserted else { continue }
+            guard visited.count <= Self.visitLimit else { return .unknown }
+            if let found = member((resolved + [name]).joined(separator: ".")) { return .found(found) }
+            switch lookup(name, above: resolved, member: member, visited: &visited) {
+            case .absent: continue
+            case let result: return result
+            }
+        }
+        return .absent
+    }
+
+    /// 상속 절에 적은 이름이 가리키는 이 파일의 타입. 가장 안쪽 문맥부터 찾는다.
+    private func resolve(_ name: [String], from chain: [String]) -> [String]? {
+        guard !name.isEmpty else { return nil }
+        for depth in stride(from: chain.count - 1, through: 0, by: -1) {
+            let candidate = Array(chain.prefix(depth)) + name
+            if declared.contains(candidate.joined(separator: ".")) { return candidate }
+        }
+        return nil
     }
 }
 
@@ -111,7 +185,10 @@ final class SchemaDeclCollector: SyntaxVisitor {
     ///
     /// 지역 이름은 담지 않는다. 다른 함수의 `let sql`이 매개변수 `sql`의 값이 되지 않게 쓰는 자리에서 찾는다.
     private var members: [String: SchemaConstant?] = [:]
-    private var localNames = HTTPFunctionNameScope()
+    /// `members` 가운데 `private` 이라 하위 타입에 보이지 않는 것.
+    private var privateMembers: Set<String> = []
+    private var supertypes = SchemaSupertypes()
+    private(set) var localNames = HTTPFunctionNameScope()
     /// `static let/var databaseTableName`·`static let/var schema` — 타입이 가리키는 관계 이름.
     /// 그 이름을 쓰는 프레임워크를 import한 파일에서만 모은다.
     private(set) var typeTables: [String: String] = [:]
@@ -137,15 +214,16 @@ final class SchemaDeclCollector: SyntaxVisitor {
 
     /// 이름을 쓴 자리에서 그 이름이 가리키는 관계의 채널 이름 — `Table(…)` 상수이거나, 테이블을 선언한 타입이다.
     func table(of reference: DeclReferenceExprSyntax) -> String? {
-        if case let .table(name) = constant(of: reference) { return name }
+        // 테이블 상수는 이 두 라이브러리에서만 읽는다. 다른 파일에서 모든 호출의 수신자를 조회하지 않는다.
+        if grdb || sqliteSwift, case let .table(name) = constant(of: reference) { return name }
         let name = SyntaxIdentifiers.unescaped(reference.baseName.text)
         guard let table = typeTables[name],
               case .notLocal = localNames.localValue(of: name, at: reference, checksWrites: false) else { return nil }
         return table
     }
 
-    /// 가장 가까운 지역 선언, 감싸는 타입(안쪽부터), 파일 최상위 순으로 찾는다. 앞 단계가 이름을 묶었으면 값을
-    /// 모르더라도 뒤 단계로 넘어가지 않는다 — 그 이름은 그 값이다.
+    /// 가장 가까운 지역 선언, 감싸는 타입과 그 부모(안쪽부터), 파일 최상위 순으로 찾는다. 앞 단계가 이름을 묶었거나
+    /// 묶었을 수 있으면(부모가 다른 파일에 있으면) 값을 모르더라도 뒤 단계로 넘어가지 않는다 — 그 이름은 그 값이다.
     private func constant(of reference: DeclReferenceExprSyntax) -> SchemaConstant? {
         let name = SyntaxIdentifiers.unescaped(reference.baseName.text)
         switch localNames.localValue(of: name, at: reference, checksWrites: false) {
@@ -155,14 +233,21 @@ final class SchemaDeclCollector: SyntaxVisitor {
         }
         let chain = Self.typeChain(of: reference)
         for depth in stride(from: chain.count, through: 0, by: -1) {
-            if let found = members[(chain.prefix(depth) + [name]).joined(separator: ".")] { return found }
+            let owner = Array(chain.prefix(depth))
+            if let found = members[(owner + [name]).joined(separator: ".")] { return found }
+            guard !owner.isEmpty else { break }
+            switch supertypes.lookup(name, inheritedBy: owner, member: { privateMembers.contains($0) ? nil : members[$0] }) {
+            case let .found(value): return value
+            case .unknown: return nil
+            case .absent: continue
+            }
         }
         return nil
     }
 
     private func readConstant(_ value: ExprSyntax) -> SchemaConstant? {
         if let literal = value.as(StringLiteralExprSyntax.self) {
-            return literal.representedLiteralValue.map { .text($0, literal: literal.id) }
+            return literal.representedLiteralValue.map { .text($0, literals: [literal.id]) }
         }
         guard grdb || sqliteSwift, let call = value.as(FunctionCallExprSyntax.self), isTableConstructorCall(call),
               let name = call.arguments.first?.expression.as(StringLiteralExprSyntax.self)?.representedLiteralValue
@@ -171,15 +256,28 @@ final class SchemaDeclCollector: SyntaxVisitor {
         return .table(escapeQualified(name))
     }
 
-    /// 노드를 감싸는 타입 이름들. 익스텐션 `A.B`는 두 이름으로 펼친다.
+    /// 노드를 감싸는 타입 이름들. 익스텐션 `A.B`는 두 이름으로 펼친다. 프로토콜 요구도 그 프로토콜의 멤버다.
     private static func typeChain(of node: some SyntaxProtocol) -> [String] {
-        HTTPSyntax.surfaceTypes(of: node).flatMap { $0.split(separator: ".").map(String.init) }
+        let types = HTTPSyntax.surfaceTypes(of: node).flatMap { $0.split(separator: ".").map(String.init) }
+        var current = node.parent
+        while let syntax = current, HTTPSyntax.typeName(of: syntax) == nil {
+            if let owner = syntax.as(ProtocolDeclSyntax.self) { return types + [SyntaxIdentifiers.unescaped(owner.name.text)] }
+            current = syntax.parent
+        }
+        return types
+    }
+
+    private func recordType(_ node: some DeclGroupSyntax & NamedDeclSyntax) {
+        supertypes.record(
+            Self.typeChain(of: node) + [SyntaxIdentifiers.unescaped(node.name.text)],
+            inheriting: node.inheritanceClause, isExtension: false
+        )
     }
 
     /// gated 호출이 이름으로 가리킨 SQL 리터럴을 ungated 패스에서 뺀다. 실제로 그 상수로 풀린 것만이다.
     func suppressReferencedLiterals() {
         for reference in sqlArgumentReferences {
-            if case let .text(_, literal) = constant(of: reference) { suppressedLiteralIds.insert(literal) }
+            if case let .text(_, literals) = constant(of: reference) { suppressedLiteralIds.formUnion(literals) }
         }
     }
 
@@ -206,7 +304,8 @@ final class SchemaDeclCollector: SyntaxVisitor {
         imports.intersection(Self.unsupportedDbModules).sorted()
     }
 
-    private func pushType(_ node: some SyntaxProtocol & NamedDeclSyntax) -> SyntaxVisitorContinueKind {
+    private func pushType(_ node: some DeclGroupSyntax & NamedDeclSyntax) -> SyntaxVisitorContinueKind {
+        recordType(node)
         typeStack.append(node.name.text)
         return .visitChildren
     }
@@ -217,9 +316,21 @@ final class SchemaDeclCollector: SyntaxVisitor {
     override func visitPost(_: StructDeclSyntax) { typeStack.removeLast() }
     override func visit(_ node: EnumDeclSyntax) -> SyntaxVisitorContinueKind { pushType(node) }
     override func visitPost(_: EnumDeclSyntax) { typeStack.removeLast() }
+    override func visit(_ node: ActorDeclSyntax) -> SyntaxVisitorContinueKind {
+        recordType(node)
+        return .visitChildren
+    }
+    override func visit(_ node: ProtocolDeclSyntax) -> SyntaxVisitorContinueKind {
+        recordType(node)
+        return .visitChildren
+    }
     /// `extension Player { static let databaseTableName = … }` — 준수를 extension으로
     /// 나누는 관용구가 흔해 타입→테이블 귀속에 반드시 필요하다.
     override func visit(_ node: ExtensionDeclSyntax) -> SyntaxVisitorContinueKind {
+        supertypes.record(
+            Self.typeChain(of: node) + HTTPSyntax.extendedTypeName(node.extendedType).text.split(separator: ".").map(String.init),
+            inheriting: node.inheritanceClause, isExtension: true
+        )
         // 확장 대상은 한정형일 수 있다 — `typeTables` 조회는 단순 이름 기준이라 마지막
         // 구성요소만 취한다(중첩 타입의 단순 이름 한계는 조회 쪽과 같은 규약이다).
         typeStack.append(node.extendedType.trimmedDescription.components(separatedBy: ".").last
@@ -246,12 +357,12 @@ final class SchemaDeclCollector: SyntaxVisitor {
         let isConstant = declaration.bindingSpecifier.tokenKind == .keyword(.let) && binding.accessorBlock == nil
         let value = isConstant ? (binding.initializer?.value).flatMap(readConstant) : nil
         let key = (Self.typeChain(of: binding) + [name]).joined(separator: ".")
+        if declaration.modifiers.contains(where: { $0.name.tokenKind == .keyword(.private) }) { privateMembers.insert(key) }
         guard let existing = members[key] else {
             members[key] = .some(value)
             return
         }
-        if let existing, let value, existing.hasSameValue(as: value) { return }
-        members[key] = .some(nil)
+        members[key] = .some(value.flatMap { existing?.merged(with: $0) })
     }
 
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {

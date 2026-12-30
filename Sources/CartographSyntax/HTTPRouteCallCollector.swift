@@ -68,6 +68,27 @@ enum HTTPPassThrough {
     case undeclared
 }
 
+/// 만든 `URLRequest` 가 놓인 자리. 동사와 URL 이 그 뒤에 바뀔 수 있는지를 정한다.
+private enum HTTPRequestPlacement {
+    /// 변수에 묶였다. 저장 속성도 든다.
+    case bound(HTTPBoundRequest)
+    /// 함수의 인자로 바로 넘겼거나 버렸다. 생성할 때의 값 그대로다.
+    case unchanged
+    /// 반환한다. 호출자가 바꿀 수 있다.
+    case returned
+    /// 배열에 담거나 메서드를 이어 불렀다. 무엇이 되는지 모른다.
+    case other
+}
+
+/// `x.load(URLRequest(…))` 의 수신자.
+private enum HTTPLoadReceiver {
+    /// 웹 뷰다. 페이지 탐색은 API 경로 호출이 아니다.
+    case webView
+    /// 웹 뷰가 아닌 타입임을 증명했다. 프로젝트의 HTTP 호출이다.
+    case client
+    case unknown
+}
+
 /// route-call 을 실제로 뽑아내는 방문자.
 final class HTTPRouteCallCollector: SyntaxVisitor {
     var calls: [ScannedRouteCall] = []
@@ -84,6 +105,10 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     /// 무관한 호출마다 하면 스캔이 호출 수와 타입 수의 곱으로 는다. 테스트가 이름이 다른 호출에서 0 인지 센다.
     private(set) var signatureQueries = 0
     private(set) var functionNames = HTTPFunctionNameScope()
+    /// 타입 이름 → 웹 뷰인지. `load` 마다 상속을 다시 따라가면 스캔이 호출 수와 타입 수의 곱으로 는다.
+    private var knownWebViews: [String: Bool] = [:]
+    /// 웹 뷰인지 상속을 따라가 본 타입의 수. 테스트가 같은 타입을 한 번만 보는지 센다.
+    private(set) var webViewQueries = 0
     /// 익스텐션 → 이름 → 그 이름이 확장한 타입의 제네릭 매개변수일 수 있는지. 같은 타입의 익스텐션도 감싼 `#if`
     /// 가지에 따라 답이 달라 익스텐션마다 적는다.
     private var extendedGenericParameters: [SyntaxIdentifier: [String: Bool]] = [:]
@@ -221,11 +246,13 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         if let choice = matchWrapper(node) {
             emitWrapperCall(node, choice: choice)
         } else if HTTPSyntax.isFoundationInitializer(node, type: "URLRequest"),
-                  let url = node.arguments.first(where: { $0.label?.text == "url" }), !isPageLoad(node) {
+                  let url = node.arguments.first(where: { $0.label?.text == "url" }) {
+            let receiver = loadReceiver(of: node)
+            guard receiver != .webView else { return .visitChildren }
             // Alamofire 의 `URLRequest(url:method:headers:)` 는 `URLConvertible`(문자열 포함)을 받는다.
             let acceptsString = node.arguments.contains { $0.label?.text == "method" }
             emitDirectRequest(node, urlExpression: url.expression, method: requestMethod(of: node), countsOpaque: true,
-                              acceptsString: acceptsString)
+                              acceptsString: acceptsString, isProvenRequest: receiver != .unknown)
         } else if let url = sessionURLArgument(of: node) {
             emitDirectRequest(node, urlExpression: url, method: "GET", countsOpaque: true)
         } else if let request = alamofireRequest(node) {
@@ -608,8 +635,10 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
     ///
     /// 선언된 함수 래퍼 본문 안의 싱크는 래퍼 구현이라 건너뛴다. URL 을 읽지 못하면 매개변수를
     /// 흘려보내는지 보고, 아니면 읽지 못한 싱크로 센다. 만든 뒤 `request.url` 을 바꾸면 처음 URL 은 보낸 경로가 아니다.
+    /// - Parameter isProvenRequest: HTTP 로 보내는 요청인지. 모르면 사실로 내지 않고 읽지 못한 싱크로 센다.
     func emitDirectRequest(
-        _ node: FunctionCallExprSyntax, urlExpression: ExprSyntax, method: String?, countsOpaque: Bool, acceptsString: Bool = false
+        _ node: FunctionCallExprSyntax, urlExpression: ExprSyntax, method: String?, countsOpaque: Bool,
+        acceptsString: Bool = false, isProvenRequest: Bool = true
     ) {
         guard !isInsideDeclaredWrapper(node), !isInsideRouterRequestBuilder(node) else { return }
         let context = HTTPSyntax.context(of: node)
@@ -621,6 +650,10 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         }
         guard !rewritesRequestURL(node) else {
             counts.unreadableSinkSites.append(site(of: node))
+            return
+        }
+        guard isProvenRequest else {
+            if recordPassThrough(url.parts, node: node) == .none { counts.unreadableSinkSites.append(site(of: node)) }
             return
         }
         emitReadURL(node, url: url, method: method, source: urlExpression)
@@ -637,43 +670,147 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
         emit(resolution, method: method, source: source, service: nil, node: node)
     }
 
-    /// 지역 변수에 묶은 요청의 `url` 을 같은 본문에서 바꾸는지.
+    /// 변수에 묶은 요청의 `url` 을 같은 본문에서 보내기 전에 바꾸는지.
     private func rewritesRequestURL(_ node: FunctionCallExprSyntax) -> Bool {
-        var value = ExprSyntax(node)
-        while let parent = value.parent, parent.is(TryExprSyntax.self) || parent.is(ForceUnwrapExprSyntax.self) {
-            value = parent.cast(ExprSyntax.self)
-        }
-        guard let clause = value.parent?.as(InitializerClauseSyntax.self),
-              let body = Self.enclosingBody(of: node) else { return false }
-        let pattern = clause.parent?.as(PatternBindingSyntax.self)?.pattern
-            ?? clause.parent?.as(OptionalBindingConditionSyntax.self)?.pattern
-        guard let name = pattern?.as(IdentifierPatternSyntax.self)?.identifier.text else { return false }
-        return functionNames.rewritesURL(ofRequest: SyntaxIdentifiers.unescaped(name), boundTo: value, in: body)
+        guard case let .bound(request) = placement(of: node), let body = Self.enclosingBody(of: node) else { return false }
+        return functionNames.rewritesURL(of: request, in: body)
     }
 
-    /// `webView.load(URLRequest(url:))` 처럼 요청을 곧바로 웹 뷰의 `load` 에 넘기는 모양인지.
+    /// 요청 생성식이 놓인 자리. `try`·괄호·강제 해제·삼항 가지를 지나 실제로 묶이는 곳을 본다.
+    private func placement(of node: FunctionCallExprSyntax) -> HTTPRequestPlacement {
+        let value = HTTPWrapperMutationCollector.boundValue(ExprSyntax(node))
+        guard let parent = value.parent else { return .other }
+        if let clause = parent.as(InitializerClauseSyntax.self) {
+            return Self.boundRequest(value, by: clause).map(HTTPRequestPlacement.bound) ?? .other
+        }
+        if let assignment = parent.as(InfixOperatorExprSyntax.self), assignment.operator.is(AssignmentExprSyntax.self),
+           assignment.rightOperand.id == value.id {
+            if assignment.leftOperand.is(DiscardAssignmentExprSyntax.self) { return .unchanged }
+            return Self.assignedRequest(value, to: assignment.leftOperand).map(HTTPRequestPlacement.bound) ?? .other
+        }
+        if let argument = parent.as(LabeledExprSyntax.self) {
+            return argument.parent?.parent?.is(FunctionCallExprSyntax.self) == true ? .unchanged : .other
+        }
+        if Self.isReturned(value) { return .returned }
+        return parent.is(CodeBlockItemSyntax.self) ? .unchanged : .other
+    }
+
+    /// `let request = …`·`if let request = …` 가 묶은 이름과 그 이름이 보이는 블록.
+    private static func boundRequest(_ value: ExprSyntax, by clause: InitializerClauseSyntax) -> HTTPBoundRequest? {
+        let pattern: PatternSyntax?
+        let scope: Syntax?
+        if let binding = clause.parent?.as(PatternBindingSyntax.self) {
+            pattern = binding.pattern
+            scope = binding.parent?.parent?.parent?.parent
+        } else if let condition = clause.parent?.as(OptionalBindingConditionSyntax.self) {
+            pattern = condition.pattern
+            let statement = condition.parent?.parent?.parent
+            scope = (statement?.as(IfExprSyntax.self)?.body.statements ?? statement?.as(WhileStmtSyntax.self)?.body.statements)
+                .map(Syntax.init) ?? statement?.parent?.parent
+        } else {
+            return nil
+        }
+        guard let name = pattern?.as(IdentifierPatternSyntax.self)?.identifier.text else { return nil }
+        return HTTPBoundRequest(
+            name: SyntaxIdentifiers.unescaped(name), value: value, assigned: nil, isSelfMember: false, scope: scope
+        )
+    }
+
+    /// `request = …`·`self.request = …` 가 값을 넣은 이름.
+    private static func assignedRequest(_ value: ExprSyntax, to target: ExprSyntax) -> HTTPBoundRequest? {
+        let target = HTTPSyntax.unwrapped(target)
+        if let member = target.as(MemberAccessExprSyntax.self), member.base.map(HTTPSyntax.isSelfReference) == true {
+            let name = SyntaxIdentifiers.unescaped(member.declName.baseName.text)
+            return HTTPBoundRequest(name: name, value: value, assigned: member.declName, isSelfMember: true, scope: nil)
+        }
+        guard let reference = target.as(DeclReferenceExprSyntax.self) else { return nil }
+        let name = SyntaxIdentifiers.unescaped(reference.baseName.text)
+        return HTTPBoundRequest(name: name, value: value, assigned: reference, isSelfMember: false, scope: nil)
+    }
+
+    /// 요청을 `load` 에 넘기는 수신자. 넘기지 않으면 nil 이다.
     ///
-    /// 수신자의 타입이나 이름이 웹 뷰라고 말할 때만이다. `loader.load(URLRequest(url:))` 는 프로젝트의 HTTP 호출일 수 있다.
-    /// 웹 뷰의 페이지 탐색은 API 경로 호출이 아니다. 사실로 내면 서버 선언이 없는 거짓 호출이 되고,
-    /// 읽지 못한 싱크로 세면 모든 미호출 진단이 근거 없이 `-unverified` 로 내려간다.
-    private func isPageLoad(_ node: FunctionCallExprSyntax) -> Bool {
-        guard let argument = node.parent?.as(LabeledExprSyntax.self),
+    /// 지역 변수에 묶어 `load` 에만 넘기는 요청도 같다. 여러 수신자에 넘기고 답이 다르면 모른다.
+    /// 웹 뷰의 페이지 탐색을 사실로 내면 서버 선언이 없는 거짓 호출이 되고, 읽지 못한 싱크로 세면 모든 미호출 진단이
+    /// 근거 없이 `-unverified` 로 내려간다. 수신자를 모르면 어느 쪽인지 말할 수 없으므로 읽지 못한 싱크다.
+    private func loadReceiver(of node: FunctionCallExprSyntax) -> HTTPLoadReceiver? {
+        switch placement(of: node) {
+        case .unchanged:
+            return Self.loadCall(passing: HTTPWrapperMutationCollector.boundValue(ExprSyntax(node))).map(receiver(ofLoad:))
+        case let .bound(request):
+            guard let body = Self.enclosingBody(of: node), functionNames.isLocal(request) else { return nil }
+            var receivers: Set<HTTPLoadReceiver> = []
+            for use in functionNames.uses(of: request, in: body) {
+                guard let load = Self.loadCall(passing: ExprSyntax(use)) else { return nil }
+                receivers.insert(receiver(ofLoad: load))
+            }
+            return receivers.count > 1 ? .unknown : receivers.first
+        case .returned, .other:
+            return nil
+        }
+    }
+
+    /// 식을 첫 인자로 받는 `load(…)` 호출.
+    private static func loadCall(passing value: ExprSyntax) -> FunctionCallExprSyntax? {
+        guard let argument = value.parent?.as(LabeledExprSyntax.self), argument.label == nil,
               let call = argument.parent?.parent?.as(FunctionCallExprSyntax.self),
-              let member = call.calledExpression.as(MemberAccessExprSyntax.self),
-              member.declName.baseName.text == "load",
-              let base = member.base.map(HTTPSyntax.unwrapped) else { return false }
-        if HTTPSyntax.isSelfReference(base) {
-            return Self.namesWebView(chain.last)
-                || surface.conformedNames(of: chain.joined(separator: ".")).contains("WKWebView")
+              call.arguments.first?.id == argument.id,
+              let callee = HTTPCallee(call.calledExpression), callee.name == "load" else { return nil }
+        return call
+    }
+
+    private func receiver(ofLoad call: FunctionCallExprSyntax) -> HTTPLoadReceiver {
+        guard let base = call.calledExpression.as(MemberAccessExprSyntax.self)?.base.map(HTTPSyntax.unwrapped),
+              !HTTPSyntax.isSelfReference(base) else {
+            return chain.last.map(isWebView) == true ? .webView : .client
         }
-        if let type = receiverType(of: base),
-           Self.namesWebView(type) || surface.conformedNames(of: type).contains("WKWebView") {
-            return true
-        }
-        // `WKWebView().load(…)` 와 `self.webView.load(…)` 는 마지막 이름이 웹 뷰라고 말한다.
+        let type = loadReceiverType(of: base, depth: 0)
+        if type.map(isWebView) == true { return .webView }
+        // `coordinator.helpWebView.load(…)` 처럼 타입을 몰라도 마지막 이름이 웹 뷰라고 말한다.
         let named = base.as(FunctionCallExprSyntax.self)?.calledExpression ?? base
         let lastName = named.as(MemberAccessExprSyntax.self)?.declName.baseName.text
-        return Self.namesWebView(HTTPSyntax.dottedName(named)?.last ?? lastName)
+        if Self.namesWebView(HTTPSyntax.dottedName(named)?.last ?? lastName) { return .webView }
+        return type == nil ? .unknown : .client
+    }
+
+    /// 수신자의 타입 이름. `Loader()` 와 `screen.browser` 처럼 다른 값의 프로퍼티도 선언이 말하면 읽는다.
+    private func loadReceiverType(of base: ExprSyntax, depth: Int) -> String? {
+        if let type = receiverType(of: base) { return type }
+        if let call = base.as(FunctionCallExprSyntax.self) {
+            var name = HTTPSyntax.dottedName(call.calledExpression) ?? []
+            if name.last == "init" { name.removeLast() }
+            guard let last = name.last, last.first?.isUppercase == true,
+                  HTTPSyntax.constructorCall(call).map({ surface.callsFunction($0, from: chain, path: surfacePath) }) != true
+            else { return nil }
+            return last
+        }
+        guard depth < 8, let member = base.as(MemberAccessExprSyntax.self), let owner = member.base.map(HTTPSyntax.unwrapped),
+              !HTTPSyntax.isSelfReference(owner) else { return nil }
+        let dotted = HTTPSyntax.dottedName(owner)
+        // `APIClient.shared` 의 소유자는 타입 이름 자체다.
+        let isTypeName = dotted?.last?.first?.isUppercase == true
+        guard let type = isTypeName ? dotted?.last : loadReceiverType(of: owner, depth: depth + 1),
+              let chains = surface.typeChainsByLastName[type], chains.count == 1, let chain = chains.first else { return nil }
+        let name = SyntaxIdentifiers.unescaped(member.declName.baseName.text)
+        guard case let .declared(declared) = surface.memberReceiver(named: name, in: [chain], ofSelf: true, from: surfacePath)
+        else { return nil }
+        return declared
+    }
+
+    /// 타입 이름이 웹 뷰이거나, 프로젝트의 타입을 거쳐 `WKWebView` 를 상속하는지.
+    private func isWebView(_ type: String) -> Bool {
+        if let known = knownWebViews[type] { return known }
+        webViewQueries += 1
+        var seen: Set<String> = []
+        var queue = [type]
+        var found = Self.namesWebView(type)
+        while !found, let name = queue.popLast() {
+            guard seen.insert(name).inserted else { continue }
+            found = name == "WKWebView"
+            for chain in surface.typeChainsByLastName[name] ?? [] { queue += surface.inheritedNames[chain] ?? [] }
+        }
+        knownWebViews[type] = found
+        return found
     }
 
     /// 이름이 웹 뷰를 뜻하는지(`webView`, `WKWebView`, `helpWebView`). `webViewModel` 은 웹 뷰가 아니다.
@@ -701,11 +838,29 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
             return argument.expression
         }
         let reference = HTTPSyntax.unwrapped(argument.expression).as(DeclReferenceExprSyntax.self)
-        // 초기식이 URL 인데 그 뒤에 바뀐 이름은 수신자를 몰라도 URL 이다.
-        if let reference, case .mutated = localURL(reference), case let .initialized(value, _) = localValue(reference),
-           HTTPSyntax.isURLConstruction(value) { return argument.expression }
+        if let reference, isRewrittenURL(reference) { return argument.expression }
         guard let base = member.base, isURLSession(base) else { return nil }
         return label == "from" || reference.flatMap(localTypeName) == "URL" ? argument.expression : nil
+    }
+
+    /// 식이 URL 임은 분명하지만 값을 읽지 못한 지역 이름인지. 이런 인자를 보내는 호출은 읽지 못한 싱크다.
+    func isUnreadableLocalURL(_ expression: ExprSyntax) -> Bool {
+        guard let reference = HTTPSyntax.unwrapped(expression).as(DeclReferenceExprSyntax.self) else { return false }
+        return isRewrittenURL(reference) || localTypeName(reference) == "URL"
+    }
+
+    /// 초기식이 URL 인데 그 뒤에 바뀐 이름인지. 수신자를 몰라도 URL 이다.
+    private func isRewrittenURL(_ reference: DeclReferenceExprSyntax) -> Bool {
+        var reference = reference
+        var isRewritten = false
+        for _ in 0..<16 {
+            if case .mutated = localURL(reference) { isRewritten = true }
+            guard case let .initialized(value, _) = localValue(reference) else { return false }
+            if HTTPSyntax.isURLConstruction(value) { return isRewritten }
+            guard let next = HTTPSyntax.unwrapped(value).as(DeclReferenceExprSyntax.self) else { return false }
+            reference = next
+        }
+        return false
     }
 
     /// 수신자가 Foundation `URLSession` 임이 분명한지.
@@ -774,28 +929,35 @@ final class HTTPRouteCallCollector: SyntaxVisitor {
 
     /// 요청의 동사. `URLRequest` 기본값은 GET 이지만, 바깥으로 나가 다른 곳에서 바뀔 수 있으면 모른다.
     ///
-    /// 지역 이름에 묶였으면 같은 본문의 `name.httpMethod = …` 대입을 모두 본다. 한 가지 계약 동사면
+    /// `var` 하나에 바로 묶였으면 같은 본문의 `name.httpMethod = …` 대입을 모두 본다. 한 가지 계약 동사면
     /// 그 동사, 대입이 없고 이름이 반환·inout 으로 나가지 않으면 GET 이다. 동사를 틀리게 내면
     /// 거짓 `route-method-mismatch` 가 되므로 확신이 없으면 `methodDynamic` 쪽을 고른다. 조건문 안의 대입처럼
-    /// 보낼 때까지 반드시 실행한다고 할 수 없으면 생성할 때의 동사도 후보다.
+    /// 보낼 때까지 반드시 실행한다고 할 수 없으면 생성할 때의 동사도 후보다. 나중에 대입한 변수(`q = URLRequest(…)`)는
+    /// 어느 요청의 동사를 바꾸는지 순서를 따져야 하므로, 동사를 바꾸는 자리가 하나도 없을 때만 확정한다.
     private func requestMethod(of node: FunctionCallExprSyntax) -> String? {
         let context = HTTPSyntax.context(of: node)
         // Alamofire `URLRequest(url:method:headers:)` 는 생성 때 동사를 정한다. 없으면 URLRequest 기본값 GET.
-        let initial = node.arguments.first { $0.label?.text == "method" }
-            .map { libraryVerb($0.expression, context: context) } ?? "GET"
-        guard let binding = node.parent?.as(InitializerClauseSyntax.self)?.parent?.as(PatternBindingSyntax.self),
-              let name = binding.pattern.as(IdentifierPatternSyntax.self)?.identifier.text else {
-            return Self.isReturned(node) ? nil : initial
+        let explicit = node.arguments.first { $0.label?.text == "method" }?.expression
+        let initial = explicit.map { libraryVerb($0, context: context) } ?? "GET"
+        let request: HTTPBoundRequest
+        switch placement(of: node) {
+        case .unchanged: return initial
+        // 동사를 적은 요청을 만들어 돌려주는 함수는 그 동사로 보내라는 뜻이다.
+        case .returned: return explicit == nil ? nil : initial
+        case .other: return nil
+        case let .bound(bound): request = bound
         }
-        guard let body = Self.enclosingBody(of: node) else { return nil }
-        let assignments = HTTPMethodAssignmentCollector(name: SyntaxIdentifiers.unescaped(name)) { [self] in isAlamofireSession($0) }
+        guard let body = Self.enclosingBody(of: node), functionNames.isLocal(request) else { return nil }
+        // `let` 에 묶은 요청의 동사는 생성할 때 적은 것이다.
+        if explicit != nil, functionNames.isConstant(request) { return initial }
+        let assignments = HTTPMethodAssignmentCollector(name: request.name) { [self] in isAlamofireSession($0) }
         assignments.walk(body)
-        guard !assignments.escapes else { return nil }
+        guard !assignments.escapes, request.assigned == nil || assignments.values.isEmpty else { return nil }
         var verbs = assignments.values.map { assignment -> String? in
             assignment.isLibraryMethod ? libraryVerb(assignment.value, context: context)
                 : stringVerb(assignment.value, context: context)
         }
-        if !assignments.alwaysReplaceInitialVerb(declaredIn: binding.parent?.parent?.parent?.parent) {
+        if !assignments.alwaysReplaceInitialVerb(declaredIn: request.scope) {
             verbs.append(initial)
         }
         guard let first = verbs.first else { return initial }

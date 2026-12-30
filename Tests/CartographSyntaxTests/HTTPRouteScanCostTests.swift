@@ -392,4 +392,30 @@ struct HTTPRouteScanCostTests {
             #expect(surface.typeChains(endingWith: type) == linear, "\(type)")
         }
     }
+
+    @Test("load 가 여럿이어도 웹 뷰인지는 수신자 타입마다 한 번만 보고 프로토콜 색인을 만들지 않는다")
+    func judgesWebViewsOncePerType() {
+        let protocols = (0..<30).map { "protocol P\($0) {}" }.joined(separator: "\n")
+        let loads = (0..<40).map { "loader.load(URLRequest(url: URL(string: \"https://x.com/p\($0)\")!))" }.joined(separator: "\n")
+        let collector = HTTPRouteCallScanner(wrappers: []).collect(source: """
+            \(protocols)
+            struct Loader { func load(_ request: URLRequest) {} }
+            func run(loader: Loader) {
+            \(loads)
+            }
+            """, path: "/p/App.swift")
+        #expect(collector.calls.count == 40)
+        #expect(collector.webViewQueries == 1)
+        #expect(collector.conformanceQueries == 0)
+    }
+
+    @Test("서로 다른 지역 이름이 많아도 선언을 찾으려고 블록을 다시 훑지 않는다", arguments: [5, 40])
+    func scansBlocksOnceForDistinctNames(count: Int) {
+        let calls = (0..<count).map { "let u\($0) = URL(string: \"https://x.com/p\($0)\")!\n_ = URLRequest(url: u\($0))" }
+        let collector = HTTPRouteCallScanner(wrappers: []).collect(
+            source: "func run() {\n\(calls.joined(separator: "\n"))\n}", path: "/p/App.swift"
+        )
+        #expect(collector.calls.count == count)
+        #expect(collector.functionNames.scannedBlocks == 1)
+    }
 }

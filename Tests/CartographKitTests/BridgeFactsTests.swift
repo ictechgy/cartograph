@@ -1232,6 +1232,50 @@ struct BridgeFactsTests {
         #expect(factB.dependencies?.filter { $0.scope == .registration }.map(\.symbol.usr) == ["s:shared"])
     }
 
+    @Test("읽지 못한 분기의 참조는 다른 메서드나 공통 등록의 근거가 되지 않고 그 선언의 분기는 불완전하다")
+    func unreadBranchReferencesStaySeparate() throws {
+        func resolve(_ firstCase: String) throws -> BridgeFact {
+            let source = """
+                let channel = FlutterMethodChannel(name: "mixed", binaryMessenger: m)
+                class Mix {
+                    func handle(_ call: FlutterMethodCall, result: FlutterResult) {
+                        switch call.method {
+                        \(firstCase):
+                            adminOnly()
+                        case "pay":
+                            payOnly()
+                        default: break
+                        }
+                    }
+                }
+                """
+            let scanned = BridgeFactScanner().scan(source: source, path: "/tmp/mix.swift")
+            func function(_ name: String, line: Int) -> IndexedSymbol {
+                IndexedSymbol(usr: "s:\(name)", name: "\(name)()", kind: .function, module: "P",
+                    location: .init(path: "/tmp/mix.swift", line: line, column: 1))
+            }
+            func call(_ name: String, line: Int) -> IndexedReference {
+                IndexedReference(sourceUSR: "s:handle", targetUSR: "s:\(name)", kind: .call,
+                    location: .init(path: "/tmp/mix.swift", line: line, column: 13))
+            }
+            let snapshot = IndexSnapshot(symbols: [
+                IndexedSymbol(usr: "s:handle", name: "handle(_:result:)", kind: .method, module: "P",
+                    location: .init(path: "/tmp/mix.swift", line: 3, column: 10)),
+                function("adminOnly", line: 20), function("payOnly", line: 21),
+            ], references: [call("adminOnly", line: 6), call("payOnly", line: 8)])
+            let resolved = BridgeSymbolResolver(snapshot: snapshot, freshPaths: ["/tmp/mix.swift"]).resolve(
+                scanned.facts, handlerScopes: scanned.handlerScopes, unreadBranchScopes: scanned.unreadBranchScopes)
+            return try #require(resolved.first { $0.method == "pay" })
+        }
+        let mixed = try resolve("case let name where name.hasPrefix(\"admin.\")")
+        #expect(mixed.dependencies?.map(\.symbol.usr) == ["s:payOnly"])
+        #expect(mixed.handlerScope?.complete == false)
+        // 대조군: 모두 읽은 핸들러의 분기는 완전하다.
+        let read = try resolve("case \"admin.reset\"")
+        #expect(read.dependencies?.map(\.symbol.usr) == ["s:payOnly"])
+        #expect(read.handlerScope?.complete == true)
+    }
+
     @Test("--events 문서는 stream-handle 사실만 v2 event-channel로 낸다")
     func eventsDocumentCarriesOnlyStreamHandles() throws {
         let service = makeService(files: ["/p/A.swift": """

@@ -19,23 +19,40 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that shadows a URL constant no longer produces a request to that constant's path.
 - `routes` no longer turns a URL that may have been changed before use (reassigned, passed `inout`, extended
   with `appendPathComponent` and similar, or changed through `request.url`) into a fact with its first path.
-  Such requests are counted under `route-call-coverage:`. Query-only changes keep the path.
+  Such requests are counted under `route-call-coverage:`, also when Alamofire sends the URL without `method:` or
+  the URL is bound with `if let url: URL = …`. Query-only changes, and changes after the last send, keep the path.
 - `routes` reports `methodDynamic` when an `httpMethod` assignment may not run before the request is sent, for
   example inside an `if`, instead of reporting the assigned verb as certain.
-- `routes` skips `load(_:)` as a page load only on a web view, so requests sent through another type's `load`
-  are read. Calls on a proven `URLSession` whose URL cannot be read are counted under `route-call-coverage:`.
-- `schema` and the SQL reader no longer lose the statements after a one-character backslash literal such as
-  `ESCAPE '\'`. They also read `UPDATE OR IGNORE t` and its variants, `UPDATE` after a CTE, and
+- `routes` follows a request through `try`, parentheses, a ternary, `if let` and a later assignment, so
+  `httpMethod` and `url` changes after `q = URLRequest(…)` or on a stored property no longer leave a certain
+  `GET` with the first path. When the verb cannot be proven it is `methodDynamic`.
+- `routes` skips `load(_:)` as a page load on a web view, including `screen.browser`, an `as? WKWebView`
+  binding, a project subclass and a request held in a local first. It reads the request when the receiver is
+  proven to be another type, and counts it under `route-call-coverage:` when the receiver is unknown. Calls on a
+  proven `URLSession` whose URL cannot be read are counted there too.
+- `schema` and the SQL reader no longer lose the statements after a string that ends in a backslash, such as
+  `ESCAPE '\'` or `'C:\'`. A backslash is an escape unless that leaves a string open that would otherwise close;
+  in `E'…'` it is always an escape. They also read `UPDATE OR IGNORE t` and its variants, `UPDATE` after a CTE, and
   `CREATE`/`DROP` of `TEMP`, `TEMPORARY`, `VIRTUAL` and `UNLOGGED` tables. The matching shared conformance cases
   are not in the vendored vectors yet; until isthmus adds them, only the tests in this repository cover these rules.
+- The SQL reader takes a relation only from the first `ON` of `CREATE INDEX`, `CREATE TRIGGER` and
+  `CREATE POLICY`. `ON CONFLICT` and `JOIN … ON a.id = b.id` in the body no longer produce relations such as
+  `CONFLICT` or `a.id`.
 - `schema` resolves SQL and table names by scope and only through `let`. A parameter, another function's local
   or another type's member with the same name is no longer used as the value, and a `var` is `dynamic`. A
-  `databaseTableName`, `schema` or `Table` constant counts only when its framework is imported.
+  `databaseTableName`, `schema` or `Table` constant counts only when its framework is imported. An inherited
+  constant comes before a file-level one with the same name, and a parent declared in another file makes the name
+  `dynamic`. A constant repeated with the same value in `#if` branches is counted once.
 - Reading SQL literals with many `INTO`, `ON` or `UPDATE` tokens, or deeply nested parentheses, takes time
-  proportional to their length instead of its square.
+  proportional to their length instead of its square. The same holds for `schema` on functions with many local
+  names, and `routes` no longer rebuilds a protocol index for every `load(_:)`.
 - `bridges` counts an inline method-call handler whose `call.method` dispatch it cannot read under
-  `opaque-handler-bodies`, instead of reporting nothing. It reads `switch Method(rawValue: call.method)` when
-  `Method` is a `String` enum in the same file.
+  `opaque-handler-bodies`, instead of reporting nothing. This includes a `case let name where …` branch and a
+  lookup such as `handlers["prefix.\(call.method)"]`. References in an unread branch are no longer attributed to
+  registration, and the other branches of that handler are reported as incomplete.
+- `bridges` reads `switch Method(rawValue: call.method)` when `Method` is a `String` enum in the same file
+  without its own `init(rawValue:)`. Only the handler's own call counts, so `.method` of another value no longer
+  produces a method handler.
 
 ## [0.31.0] - 2026-12-25
 
