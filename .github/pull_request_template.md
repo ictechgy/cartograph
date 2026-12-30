@@ -1,3 +1,11 @@
+<!-- Graph harness spec card (Tier 0은 Tier와 Invariant 2줄만 기재) -->
+Tier: 1
+Class: <module>#<invariant-class>
+Invariant: <이 변경이 보장하는 핵심 불변식 1줄>
+Non-Goals: <이번 PR에서 고치지 않는 기존 결함·범위 밖 항목>
+Out: fix
+Review-Round: 1
+
 ## What and why
 
 <!-- The diff says what changed. Say why it needed to change. -->

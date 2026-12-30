@@ -1,0 +1,23 @@
+name: Graph harness
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: graph-harness-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  graph-harness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ictechgy/isthmus/.github/actions/graph-harness@4064b54080772d0df01e9c6a2ef11cdb03ad3473 # v0.15.0
