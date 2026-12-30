@@ -261,7 +261,7 @@ extension HTTPRouteCallCollector {
             ?? HTTPLibraryMethod.alamofireDefaultVerb(forRequestMethod: request.name)
         if let url = urlConvertibleParts(request.url, context: context) {
             emitReadURL(node, url: url, method: verb, source: request.url)
-        } else if request.method != nil || takesURLConvertibleParameter(request.url, node: node) {
+        } else if request.method != nil || takesURLConvertibleParameter(request.url, node: node) || isUnreadableLocalURL(request.url) {
             recordOpaque(request.url, node: node)
         }
     }

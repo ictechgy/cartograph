@@ -86,6 +86,110 @@ struct BridgeFactScannerTests {
         #expect(result.opaqueHandlerChannels == ["ch/one"])
     }
 
+    @Test("핸들러가 받은 호출이 아닌 값의 method 는 분기가 아니다", arguments: [
+        "switch Method(rawValue: request.method) { case .takePhoto: result(1)\ndefault: break }",
+        "switch request.method { case \"takePhoto\": result(1)\ndefault: break }",
+        "if request.method == \"takePhoto\" { result(1) }",
+        "let method = request.method\nif method == \"takePhoto\" { result(1) }",
+        "items.forEach { call in if call.method == \"takePhoto\" { result(1) } }",
+        "items.forEach { if $0.method == \"takePhoto\" { result(1) } }",
+        "do { let method = call.method; NSLog(method) }\nlet method = other\nif method == \"takePhoto\" { result(1) }",
+    ])
+    func unrelatedMethodProperty(body: String) {
+        let result = handlerScan(body, extra: "enum Method: String { case takePhoto }\nlet request = Request()")
+        #expect(methods(result).isEmpty)
+        #expect(result.facts.map(\.fact.kind) == [.channelRegister])
+        #expect(result.opaqueHandlerChannels.isEmpty)
+    }
+
+    @Test("이름을 바꾸거나 다시 묶은 호출의 method 는 그대로 분기다", arguments: [
+        "switch Method(rawValue: call.method) { case .takePhoto: result(1)\ndefault: break }",
+        "let c = call\nif c.method == \"takePhoto\" { result(1) }",
+        "let c = call\nlet name = c.method\nswitch (name) { case \"takePhoto\": result(1)\ndefault: break }",
+        "guard let call = call as FlutterMethodCall? else { return }\nif call.method == \"takePhoto\" { result(1) }",
+        "Task { [call] in if call.method == \"takePhoto\" { result(1) } }",
+        "func route(_ c: FlutterMethodCall) { if c.method == \"takePhoto\" { result(1) } }\nroute(call)",
+    ])
+    func aliasedCallDispatch(body: String) {
+        let result = handlerScan(body, extra: "enum Method: String { case takePhoto }")
+        #expect(methods(result) == ["takePhoto"])
+        #expect(result.opaqueHandlerChannels.isEmpty)
+    }
+
+    @Test("호출을 넘겨받았을 수 있는 값의 method 는 확정하지 않고 읽지 못한 분기로 센다", arguments: [
+        "let request = wrap(call)\nif request.method == \"takePhoto\" { result(1) }",
+        "unwrap(call) { c in if c.method == \"takePhoto\" { result(1) } }",
+    ])
+    func derivedCallIsOpaque(body: String) {
+        let result = handlerScan(body)
+        #expect(methods(result).isEmpty)
+        #expect(result.opaqueHandlerChannels == ["ch/one"])
+    }
+
+    @Test("클로저 핸들러 안에서도 자기 인자의 method 만 분기다")
+    func closureHandlersReadTheirOwnCall() {
+        let result = BridgeFactScanner().scan(source: """
+            func attach() {
+                FlutterMethodChannel(name: "a", binaryMessenger: m).setMethodCallHandler { call, result in
+                    if request.method == "wrong" { result(1) }
+                    others.forEach { call in if call.method == "inner" { result(2) } }
+                    if call.method == "right" { result(3) }
+                }
+                FlutterMethodChannel(name: "b", binaryMessenger: m).setMethodCallHandler {
+                    if $0.method == "short" { $1(1) }
+                }
+            }
+            """, path: "/p/Plugin.swift")
+        #expect(methods(result).sorted { ($0 ?? "") < ($1 ?? "") } == ["right", "short"])
+        #expect(result.opaqueHandlerChannels.isEmpty)
+    }
+
+    @Test("init(rawValue:) 를 직접 적은 열거형은 원시값으로 읽지 않는다", arguments: [
+        "enum Method: String {\ncase refresh = \"refreshV2\"\ninit?(rawValue: String) { guard rawValue == \"refreshV1\" else { return nil }; self = .refresh }\n}",
+        "enum Method: String { case refresh = \"refreshV2\" }\nextension Method { init?(rawValue: String) { self = .refresh } }",
+    ])
+    func customRawValueInitializer(declaration: String) {
+        let body = "switch Method(rawValue: call.method) { case .refresh: result(1)\ndefault: break }"
+        let result = handlerScan(body, extra: declaration)
+        #expect(methods(result).isEmpty)
+        #expect(result.opaqueHandlerChannels == ["ch/one"])
+        // 대조군: 다른 이니셜라이저는 합성한 `init(rawValue:)` 를 바꾸지 않는다.
+        let control = handlerScan(
+            body, extra: "enum Method: String { case refresh = \"refreshV2\"; init(name: String) { self = .refresh } }")
+        #expect(methods(control) == ["refreshV2"])
+        #expect(control.opaqueHandlerChannels.isEmpty)
+    }
+
+    @Test("어떤 메서드의 분기인지 모르는 case 가 있으면 읽지 못한 핸들러이고 그 자리를 따로 남긴다", arguments: [
+        ("case let name where name.hasPrefix(\"admin.\"): adminOnly()", 1),
+        ("case _ where isAdmin: adminOnly()", 1),
+        ("case _: other()", 0),
+        ("case let name: other(name)", 0),
+        ("default: other()", 0),
+    ])
+    func unreadCasePatterns(branch: String, unread: Int) {
+        let result = handlerScan("switch call.method {\ncase \"pay\": payOnly()\n\(branch)\n}")
+        #expect(methods(result) == ["pay"])
+        #expect(result.opaqueHandlerChannels.count == unread)
+        #expect(result.unreadBranchScopes.flatMap(\.scopes).count == unread)
+        #expect(result.unreadBranchScopes.allSatisfy { $0.declaration.name == "handle" })
+    }
+
+    @Test("문자열에 넣은 메서드 이름은 그 글을 기록하거나 오류로 알릴 때만 분기가 아니다", arguments: [
+        ("handlers[\"prefix.\\(call.method)\"]?()", false),
+        ("handlers[\"prefix.\" + call.method]?()", false),
+        ("run(\"prefix.\\(call.method)\")", false),
+        ("print(\"got \" + call.method)", true),
+        ("logger.info(\"got \\(call.method)\")", true),
+        ("result(\"unknown \\(call.method)\")", true),
+        ("result(FlutterError(code: \"x\", message: \"unknown \\(call.method)\", details: nil))", true),
+        ("throw PluginFailure.unknown(\"\\(call.method)\")", true),
+        ("assertionFailure(String(describing: call.method))", true),
+    ])
+    func interpolatedMethodName(body: String, isDiagnostic: Bool) {
+        #expect(handlerScan(body).opaqueHandlerChannels == (isDiagnostic ? [] : ["ch/one"]))
+    }
+
     @Test("클로저 핸들러의 읽지 못한 분기는 자기 채널로 세고, 채널을 모르면 nil 이다")
     func closureDispatch() {
         let result = BridgeFactScanner().scan(source: """

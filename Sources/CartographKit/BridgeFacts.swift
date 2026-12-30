@@ -504,16 +504,20 @@ struct BridgeSymbolResolver {
 
     func resolve(
         _ scanned: [ScannedBridgeFact],
-        handlerScopes: [ScannedBridgeHandlerScopes] = []
+        handlerScopes: [ScannedBridgeHandlerScopes] = [],
+        unreadBranchScopes: [ScannedBridgeHandlerScopes] = []
     ) -> [BridgeFact] {
         var dependencyBudget = 1_000_000
-        return resolve(scanned, handlerScopes: handlerScopes, dependencyBudget: &dependencyBudget)
+        return resolve(
+            scanned, handlerScopes: handlerScopes, unreadBranchScopes: unreadBranchScopes, dependencyBudget: &dependencyBudget
+        )
     }
 
     /// 파일을 나누어 스캔해도 문서 전체의 생성 예산을 공유한다.
     func resolve(
         _ scanned: [ScannedBridgeFact],
         handlerScopes: [ScannedBridgeHandlerScopes],
+        unreadBranchScopes: [ScannedBridgeHandlerScopes] = [],
         dependencyBudget: inout Int
     ) -> [BridgeFact] {
         func normalizedLocation(_ location: SourceLocation) -> SourceLocation {
@@ -534,6 +538,12 @@ struct BridgeSymbolResolver {
             guard let declaration = item.declaration, let scope = item.fact.handlerScope else { continue }
             branchScopesByDeclaration[declarationKey(declaration), default: []].append(normalizedScope(scope))
         }
+        // 읽지 못한 분기의 참조는 읽은 분기의 것도 공통 등록의 것도 아니다. 범위에 넣어 갈라 내고, 빠진 분기가 있으므로
+        // 그 선언의 분기 근거는 완전하지 않다.
+        for entry in unreadBranchScopes {
+            branchScopesByDeclaration[declarationKey(entry.declaration), default: []] += entry.scopes.map(normalizedScope)
+        }
+        let unreadDeclarations = Set(unreadBranchScopes.map { declarationKey($0.declaration) })
         let branchScopeSets = branchScopesByDeclaration.mapValues { scopes in
             Set(scopes).sorted { $0.start != $1.start ? $0.start < $1.start : $0.end < $1.end }
         }
@@ -628,7 +638,7 @@ struct BridgeSymbolResolver {
             let allScopes = isMethodBranch
                 ? (branchScopeSets[declarationKey] ?? []) : (scopesByDeclaration[declarationKey] ?? [])
             let allScopesComplete = isMethodBranch
-                ? (branchScopeValidity[declarationKey] ?? false) : (scopeValidity[declarationKey] ?? false)
+                ? (branchScopeValidity[declarationKey] ?? false) && !unreadDeclarations.contains(declarationKey) : (scopeValidity[declarationKey] ?? false)
             let ownerKey = usr + "\u{0}" + declarationKey + (isMethodBranch ? "|method" : "|message")
             let evidence = evidenceByDeclaration[ownerKey] ?? classifyReferences(
                 setupUSR: usr, declaration: declaration, allScopes: allScopes

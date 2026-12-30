@@ -120,6 +120,38 @@ struct SqlRelationsTests {
         #expect(relations(#"SELECT * FROM a WHERE x LIKE ? ESCAPE '\\' UNION SELECT * FROM b"#) == ["a", "b"])
     }
 
+    @Test("CREATE 문의 대상 테이블 뒤에 나오는 ON은 관계를 열지 않는다", arguments: [
+        ("CREATE TRIGGER trg AFTER INSERT ON t01 BEGIN INSERT INTO log01 (id) VALUES (1) ON CONFLICT(id) DO UPDATE SET n = 1; END",
+         ["t01", "log01"]),
+        ("CREATE TRIGGER trg AFTER INSERT ON b01 BEGIN INSERT INTO log01 SELECT c.id FROM b01 b JOIN c01 c ON c.id = b.id; END",
+         ["b01", "log01", "b01", "c01"]),
+        ("CREATE POLICY p ON t09 USING (EXISTS (SELECT 1 FROM u09 JOIN v09 ON v09.id = u09.id))", ["t09", "u09", "v09"]),
+        ("CREATE TABLE t (policy TEXT UNIQUE ON CONFLICT IGNORE)", ["t"]),
+        ("CREATE VIEW v AS SELECT * FROM a JOIN policy ON policy.id = a.id", ["v", "a", "policy"]),
+        // 대조군: 대상 테이블의 ON은 문장마다 하나씩 그대로 읽는다.
+        ("CREATE INDEX i ON a (x); CREATE UNIQUE INDEX j ON b (y)", ["a", "b"]),
+        ("CREATE TRIGGER trg AFTER UPDATE OF x ON t02 BEGIN DELETE FROM cnt02; END", ["t02", "cnt02"]),
+    ])
+    func onlyTheTargetTableFollowsOn(sql: String, expected: [String]) {
+        // CREATE VIEW의 이름은 관계 자리가 아니다.
+        let expected = expected.filter { $0 != "v" }
+        #expect(relations(sql) == expected)
+        #expect(relations(sql, strict: true) == expected)
+    }
+
+    @Test("역슬래시를 escape로 읽어 문자열이 닫히지 않을 때만 보통 글자로 읽는다", arguments: [
+        (#"SELECT E'\', ' AS separator FROM payment"#, ["payment"]),
+        (#"SELECT E'\'; SELECT * FROM ghost' AS quote FROM accounts"#, ["accounts"]),
+        (#"SELECT '\', ' AS separator FROM payment"#, ["payment"]),
+        (#"SELECT '\'; SELECT * FROM ghost' AS quote FROM accounts"#, ["accounts"]),
+        (#"SELECT * FROM users WHERE key = '\' AND id IN (SELECT id FROM other)"#, ["users", "other"]),
+        (#"INSERT INTO t15 (a) VALUES ('C:\'); DELETE FROM u15"#, ["t15", "u15"]),
+        (#"SELECT E'it\'s' FROM a WHERE p = '\' AND q IN (SELECT q FROM b)"#, ["a", "b"]),
+    ])
+    func backslashReadingFollowsTermination(sql: String, expected: [String]) {
+        #expect(relations(sql) == expected)
+    }
+
     @Test("INTO·ON·UPDATE가 많은 리터럴도 토큰 수에 비례해 읽는다", .timeLimit(.minutes(1)))
     func keywordHeavyLiteral() {
         let count = 10_000

@@ -95,15 +95,21 @@ public struct BridgeScanResult: Sendable, Equatable {
     /// Pigeon 이 만든 코드는 메서드 채널을 아예 쓰지 않는다. 세지 않으면 Pigeon 플러그인은
     /// 파이프라인을 다 돌고도 핸들러가 계속 죽은 코드로 보고된다.
     public let unscannedMessageChannels: Int
+    /// 읽지 못한 분기가 있는 핸들러의 선언과, 그 가운데 자리를 아는 분기의 범위. 자리를 하나도 모르면 범위가 비어 있다.
+    ///
+    /// 읽은 분기의 근거로도 공통 등록의 근거로도 쓰면 안 되는 참조가 어디에 있는지 인덱스 귀속에 알린다.
+    public let unreadBranchScopes: [ScannedBridgeHandlerScopes]
     /// 본문이나 메서드 이름 분기를 읽지 못한 핸들러의 채널. 핸들러마다 하나다. nil 이 하나라도 있으면 채널 상한을 모른다.
     public let opaqueHandlerChannels: [String?]
 
     public init(
         facts: [ScannedBridgeFact], handlerScopes: [ScannedBridgeHandlerScopes] = [],
+        unreadBranchScopes: [ScannedBridgeHandlerScopes] = [],
         unscannedEventChannels: Int = 0, unscannedMessageChannels: Int = 0, opaqueHandlerChannels: [String?] = []
     ) {
         self.facts = facts
         self.handlerScopes = handlerScopes
+        self.unreadBranchScopes = unreadBranchScopes
         self.unscannedEventChannels = unscannedEventChannels
         self.unscannedMessageChannels = unscannedMessageChannels
         self.opaqueHandlerChannels = opaqueHandlerChannels
@@ -139,7 +145,21 @@ public struct BridgeFactScanner: Sendable {
         let collector = BridgeFactCollector(converter: converter, bindings: bindings, path: path,
                                             messages: messages, events: events)
         collector.walk(tree)
-        let handlerScopes = collector.handlerScopesByDeclaration.map { key, scopes in
+        return BridgeScanResult(
+            facts: collector.facts.sorted { $0.fact < $1.fact },
+            handlerScopes: Self.sorted(collector.handlerScopesByDeclaration, in: collector),
+            unreadBranchScopes: Self.sorted(collector.unreadBranchScopesByDeclaration, in: collector),
+            unscannedEventChannels: bindings.eventChannelCount,
+            unscannedMessageChannels: bindings.messageChannelCount,
+            opaqueHandlerChannels: collector.opaqueHandlerChannels
+        )
+    }
+
+    /// 선언별 범위를 결정적 순서로 낸다.
+    private static func sorted(
+        _ scopesByDeclaration: [String: [BridgeFact.HandlerScope]], in collector: BridgeFactCollector
+    ) -> [ScannedBridgeHandlerScopes] {
+        scopesByDeclaration.map { key, scopes in
             ScannedBridgeHandlerScopes(declaration: collector.declaration(for: key), scopes: scopes)
         }.sorted {
             let left = $0.declaration
@@ -150,12 +170,6 @@ public struct BridgeFactScanner: Sendable {
                 + $1.scopes.map { "\($0.start):\($0.end)" }
             return leftKey.joined(separator: "\u{0}") < rightKey.joined(separator: "\u{0}")
         }
-        return BridgeScanResult(
-            facts: collector.facts.sorted { $0.fact < $1.fact }, handlerScopes: handlerScopes,
-            unscannedEventChannels: bindings.eventChannelCount,
-            unscannedMessageChannels: bindings.messageChannelCount,
-            opaqueHandlerChannels: collector.opaqueHandlerChannels
-        )
     }
 }
 
@@ -244,6 +258,8 @@ final class BindingCollector: SyntaxVisitor {
     private(set) var messageChannelCount = 0
     /// `String` 원시값 열거형의 이름 → case 이름 → 원시값. 같은 이름을 두 번 선언했거나 원시값을 읽지 못하면 nil 이다.
     private(set) var stringEnums: [String: [String: String]?] = [:]
+    /// `init(rawValue:)` 를 직접 적은 타입의 이름. 어떤 문자열이 어느 case 가 되는지는 본문이 정하므로 원시값으로 읽지 않는다.
+    private(set) var customRawValueTypes: Set<String> = []
     /// 핸들러로 넘겨진 메서드 이름 → 그 등록 호출의 수신자와 문맥.
     ///
     /// `channel.setMethodCallHandler(handleCall)` 처럼 클로저 대신 메서드 참조를 넘기는
@@ -377,6 +393,11 @@ final class BindingCollector: SyntaxVisitor {
     }
     override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
         initParamStack.append(Self.initParamLabels(of: node))
+        let parameters = node.signature.parameterClause.parameters
+        if parameters.count == 1, parameters.first?.firstName.text == "rawValue",
+           let type = typeNames.last?.split(separator: ".").last {
+            customRawValueTypes.insert(String(type))
+        }
         return pushScope(node)
     }
     override func visitPost(_: InitializerDeclSyntax) { scopes.removeLast(); initParamStack.removeLast() }
@@ -1093,6 +1114,7 @@ final class BridgeFactCollector: SyntaxVisitor {
     /// Flutter 가 Swift 쪽에 제공하는 채널 타입 이름.
     private(set) var facts: [ScannedBridgeFact] = []
     private(set) var handlerScopesByDeclaration: [String: [BridgeFact.HandlerScope]] = [:]
+    private(set) var unreadBranchScopesByDeclaration: [String: [BridgeFact.HandlerScope]] = [:]
     private var declarationsByKey: [String: EnclosingDeclaration] = [:]
     private let converter: SourceLocationConverter
     private let bindings: BindingCollector
@@ -1115,8 +1137,16 @@ final class BridgeFactCollector: SyntaxVisitor {
     /// 핸들러 본문 하나. `call.method` 를 읽었는데 사실로 만들지 못하면 읽지 못한 핸들러다.
     private struct Handler {
         /// `FlutterMethodCall` 인자의 본문 이름. 이름 없는 클로저면 `$0` 이다.
-        let callName: String?
+        let callName: String
+        /// 그 인자의 선언. 이름 없는 클로저면 nil 이다.
+        let callStart: AbsolutePosition?
+        /// 결과를 돌려주는 콜백 인자의 본문 이름.
+        let resultName: String?
+        /// 핸들러 클로저. 함수면 nil 이다.
+        let closure: SyntaxIdentifier?
         var isOpaque = false
+        /// 분기를 읽지 못했지만 자리는 아는 case 절.
+        var unreadScopes: [BridgeFact.HandlerScope] = []
     }
     /// `@objc(Name)` 클래스(또는 그 익스텐션) 안에 있으면 그 이름과, 멤버 전부를 내보내는지.
     private var reactModules: [(name: String, exportsAllMembers: Bool)?] = []
@@ -1125,12 +1155,9 @@ final class BridgeFactCollector: SyntaxVisitor {
     /// 익스텐션 방문에서 Expo 사실을 이미 낸 타입. `extension X: Module` + `extension X`
     /// 처럼 같은 타입의 익스텐션이 여러 개여도 모듈 사실을 한 번만 내기 위한 메모다.
     private var emittedExpoExtensionTypes: Set<String> = []
-    /// `let m = call.method` 로 메서드 이름을 담아 둔 지역 변수들. 함수·클로저마다 한 층.
-    ///
-    /// `switch m` 을 못 알아보면 그 핸들러의 메서드가 전부 사라진다. 실제 플러그인에서
-    /// 드물지 않은 형태다. 파일 전역으로 두면 한 함수의 별칭이 다른 함수의 무관한 `m` 을
-    /// 메서드 이름으로 위장시킨다.
-    private var aliasScopes: [Set<String>] = [[]]
+    /// 이름을 쓴 자리에서 가장 가까운 선언을 찾는다. `let m = call.method` 뒤의 `switch m` 을 못 알아보면 그 핸들러의
+    /// 메서드가 전부 사라지고, 이름만 보면 다른 값의 `.method` 와 다른 함수의 무관한 `m` 이 메서드 이름으로 위장한다.
+    private var localNames = HTTPFunctionNameScope()
     /// 지금 어느 함수 본문 안에 있는지. `BindingCollector` 와 같은 키다.
     private var scopes: [Int] = []
 
@@ -1214,7 +1241,7 @@ final class BridgeFactCollector: SyntaxVisitor {
 
     override func visit(_ node: FunctionDeclSyntax) -> SyntaxVisitorContinueKind {
         // 스코프는 지역 함수에도 쌓는다. 1차 패스와 같은 키여야 지역 상수가 맞는다.
-        scopes.append(BindingCollector.scopeKey(node)); aliasScopes.append([])
+        scopes.append(BindingCollector.scopeKey(node))
         // 함수 본문 안의 지역 함수는 인덱스에 정점이 없고 Objective-C 에도 보이지 않는다.
         // 감싸는 메서드가 그대로 남는다.
         guard !DeclarationCollector.isInsideBody(node) else { return .visitChildren }
@@ -1225,8 +1252,7 @@ final class BridgeFactCollector: SyntaxVisitor {
         )
         if let parameter = BindingCollector.methodCallParameter(of: node) {
             methodCallFunctionDepth += 1
-            let name = (parameter.secondName ?? parameter.firstName).text
-            handlers.append(Handler(callName: DeclarationCollector.unescaped(name)))
+            handlers.append(functionHandler(node, call: parameter))
         }
         if let channel = referencedHandlerChannel(of: node) { handlerChannels.append(channel) }
         emitReactMethodIfExported(node)
@@ -1234,13 +1260,14 @@ final class BridgeFactCollector: SyntaxVisitor {
         return .visitChildren
     }
     override func visitPost(_ node: FunctionDeclSyntax) {
-        scopes.removeLast(); aliasScopes.removeLast()
+        scopes.removeLast()
         guard !DeclarationCollector.isInsideBody(node) else { return }
-        declarations.removeLast()
+        // 읽지 못한 분기를 이 함수에 귀속시키므로 선언을 내리기 전에 핸들러를 나간다.
         if BindingCollector.takesMethodCall(node) {
             closeHandler()
             methodCallFunctionDepth -= 1
         }
+        declarations.removeLast()
         if referencedHandlerChannel(of: node) != nil { handlerChannels.removeLast() }
     }
 
@@ -1320,18 +1347,18 @@ final class BridgeFactCollector: SyntaxVisitor {
 
     /// 클로저마다 한 층. 지역 상수와 별칭은 그것을 선언한 클로저 안에서만 보인다.
     override func visit(_ node: AccessorBlockSyntax) -> SyntaxVisitorContinueKind {
-        scopes.append(BindingCollector.scopeKey(node)); aliasScopes.append([]); return .visitChildren
+        scopes.append(BindingCollector.scopeKey(node)); return .visitChildren
     }
-    override func visitPost(_: AccessorBlockSyntax) { scopes.removeLast(); aliasScopes.removeLast() }
+    override func visitPost(_: AccessorBlockSyntax) { scopes.removeLast() }
     override func visit(_ node: AccessorDeclSyntax) -> SyntaxVisitorContinueKind {
-        scopes.append(BindingCollector.scopeKey(node)); aliasScopes.append([]); return .visitChildren
+        scopes.append(BindingCollector.scopeKey(node)); return .visitChildren
     }
-    override func visitPost(_: AccessorDeclSyntax) { scopes.removeLast(); aliasScopes.removeLast() }
+    override func visitPost(_: AccessorDeclSyntax) { scopes.removeLast() }
 
     override func visit(_ node: ClosureExprSyntax) -> SyntaxVisitorContinueKind {
-        scopes.append(BindingCollector.scopeKey(node)); aliasScopes.append([]); return .visitChildren
+        scopes.append(BindingCollector.scopeKey(node)); return .visitChildren
     }
-    override func visitPost(_: ClosureExprSyntax) { scopes.removeLast(); aliasScopes.removeLast() }
+    override func visitPost(_: ClosureExprSyntax) { scopes.removeLast() }
 
     override func visit(_ node: InitializerDeclSyntax) -> SyntaxVisitorContinueKind {
         pushDeclaration(
@@ -1339,11 +1366,11 @@ final class BridgeFactCollector: SyntaxVisitor {
             indexName: Self.indexName("init", parameters: node.signature.parameterClause.parameters),
             node: node
         )
-        scopes.append(BindingCollector.scopeKey(node)); aliasScopes.append([])
+        scopes.append(BindingCollector.scopeKey(node))
         return .visitChildren
     }
     override func visitPost(_: InitializerDeclSyntax) {
-        declarations.removeLast(); scopes.removeLast(); aliasScopes.removeLast()
+        declarations.removeLast(); scopes.removeLast()
     }
 
     override func visit(_ node: VariableDeclSyntax) -> SyntaxVisitorContinueKind {
@@ -1355,15 +1382,6 @@ final class BridgeFactCollector: SyntaxVisitor {
     }
     override func visitPost(_ node: VariableDeclSyntax) {
         if Self.memberVariableName(node) != nil { declarations.removeLast() }
-    }
-
-    /// `let m = call.method` 를 기억한다. 핸들러 문맥 안에서만 의미가 있다.
-    override func visit(_ node: PatternBindingSyntax) -> SyntaxVisitorContinueKind {
-        if let name = node.pattern.as(IdentifierPatternSyntax.self)?.identifier.text,
-           let value = node.initializer?.value, Self.isMethodMemberAccess(value), currentHandlerChannel != nil {
-            aliasScopes[aliasScopes.count - 1].insert(DeclarationCollector.unescaped(name))
-        }
-        return .visitChildren
     }
 
     private static func memberVariableName(_ node: VariableDeclSyntax) -> String? {
@@ -1430,7 +1448,7 @@ final class BridgeFactCollector: SyntaxVisitor {
             return .visitChildren
         }
         handlerChannels.append(registration?.name)
-        handlers.append(Handler(callName: Self.firstParameterName(of: closure)))
+        handlers.append(closureHandler(closure))
         walk(closure)
         closeHandler()
         handlerChannels.removeLast()
@@ -1530,26 +1548,123 @@ final class BridgeFactCollector: SyntaxVisitor {
 
     // MARK: 읽지 못한 분기
 
-    private static func firstParameterName(of closure: ClosureExprSyntax) -> String {
+    /// 클로저 인자의 본문 이름들. 적지 않았으면 비어 있다.
+    private static func parameterNames(of closure: ClosureExprSyntax) -> [String] {
         switch closure.signature?.parameterClause {
-        case let .simpleInput(names)?: names.first.map { DeclarationCollector.unescaped($0.name.text) } ?? "$0"
+        case let .simpleInput(names)?: names.map { DeclarationCollector.unescaped($0.name.text) }
         case let .parameterClause(clause)?:
-            clause.parameters.first.map { DeclarationCollector.unescaped(($0.secondName ?? $0.firstName).text) } ?? "$0"
-        case nil: "$0"
+            clause.parameters.map { DeclarationCollector.unescaped(($0.secondName ?? $0.firstName).text) }
+        case nil: []
         }
+    }
+
+    private func closureHandler(_ closure: ClosureExprSyntax) -> Handler {
+        let names = Self.parameterNames(of: closure)
+        guard let call = names.first else {
+            return Handler(callName: "$0", callStart: nil, resultName: "$1", closure: closure.id)
+        }
+        return Handler(
+            callName: call, callStart: localNames.origin(of: call, at: closure.statements)?.start,
+            resultName: names.dropFirst().first, closure: closure.id
+        )
+    }
+
+    private func functionHandler(_ node: FunctionDeclSyntax, call parameter: FunctionParameterSyntax) -> Handler {
+        func name(_ parameter: FunctionParameterSyntax) -> String {
+            DeclarationCollector.unescaped((parameter.secondName ?? parameter.firstName).text)
+        }
+        let call = name(parameter)
+        let result = node.signature.parameterClause.parameters.first { $0.id != parameter.id && Self.isResultCallback($0.type) }
+        return Handler(
+            callName: call, callStart: node.body.flatMap { localNames.origin(of: call, at: $0.statements)?.start },
+            resultName: result.map(name), closure: nil
+        )
+    }
+
+    /// `@escaping FlutterResult` 나 함수 타입인지.
+    private static func isResultCallback(_ type: TypeSyntax) -> Bool {
+        let base = type.as(AttributedTypeSyntax.self)?.baseType ?? type
+        return base.is(FunctionTypeSyntax.self) || HTTPSyntax.typeComponents(base)?.last == "FlutterResult"
+    }
+
+    /// 식이 지금 핸들러가 받은 `FlutterMethodCall` 인지. 별칭과 다시 묶은 이름까지 선언으로 확인한다.
+    ///
+    /// 핸들러 안에서도 `request.method` 는 다른 값의 속성일 수 있다. 이름이나 `.method` 만 보고 분기로 읽으면 없는 핸들러가
+    /// 확정 사실이 된다.
+    private func isHandlerCall(_ expression: ExprSyntax) -> Bool {
+        guard let reference = HTTPSyntax.uncast(expression).as(DeclReferenceExprSyntax.self) else { return false }
+        let name = DeclarationCollector.unescaped(reference.baseName.text)
+        if name == "$0" {
+            return handlers.contains { $0.callName == name && $0.closure == Self.shorthandClosure(of: reference) }
+        }
+        guard let origin = localNames.origin(of: name, at: reference) else { return false }
+        if origin.types.contains(BridgeChannels.methodCall) { return true }
+        if let initializer = origin.initializer.map(HTTPSyntax.uncast)?.as(DeclReferenceExprSyntax.self),
+           initializer.baseName.text == "$0" { return isHandlerCall(ExprSyntax(initializer)) }
+        return handlers.contains { $0.callName == origin.name && $0.callStart == origin.start }
+    }
+
+    /// `$0` 이 가리키는 클로저. 인자를 적지 않은 가장 가까운 것이다.
+    private static func shorthandClosure(of node: some SyntaxProtocol) -> SyntaxIdentifier? {
+        var current = node.parent
+        while let syntax = current {
+            if let closure = syntax.as(ClosureExprSyntax.self), closure.signature?.parameterClause == nil { return closure.id }
+            current = syntax.parent
+        }
+        return nil
+    }
+
+    /// 무엇인지 모르는 값의 `.method` 가 핸들러의 `call` 에서 왔을 수 있는지(`let request = wrap(call)`, `run(call) { c in c.method }`).
+    private func mayComeFromHandlerCall(_ base: ExprSyntax) -> Bool {
+        let base = HTTPSyntax.uncast(base)
+        if let member = base.as(MemberAccessExprSyntax.self) {
+            return member.declName.baseName.text == handlers.last?.callName || member.base.map(mayComeFromHandlerCall) == true
+        }
+        guard let reference = base.as(DeclReferenceExprSyntax.self) else { return passesHandlerCall(Syntax(base)) }
+        guard let origin = localNames.origin(of: DeclarationCollector.unescaped(reference.baseName.text), at: reference)
+        else { return false }
+        if let initializer = origin.initializer { return passesHandlerCall(Syntax(initializer)) }
+        // 이름을 묶은 클로저를 받는 호출이 `call` 도 받으면 타입을 적지 않은 그 인자가 `call` 일 수 있다.
+        guard origin.types.isEmpty, origin.scope.is(ClosureExprSyntax.self), !handlers.contains(where: { $0.closure == origin.scope.id }) else { return false }
+        var current = origin.scope.parent
+        while let syntax = current, !syntax.is(CodeBlockItemSyntax.self) {
+            if let call = syntax.as(FunctionCallExprSyntax.self) {
+                return call.arguments.contains { !$0.expression.is(ClosureExprSyntax.self) && passesHandlerCall(Syntax($0.expression)) }
+            }
+            current = syntax.parent
+        }
+        return false
+    }
+
+    /// 식이 `call` 을 속성으로 읽지 않고 통째로 쓰는지.
+    private func passesHandlerCall(_ syntax: Syntax) -> Bool {
+        if let reference = syntax.as(DeclReferenceExprSyntax.self) {
+            let isMemberAccess = reference.parent?.as(MemberAccessExprSyntax.self) != nil
+            return !isMemberAccess && isHandlerCall(ExprSyntax(reference))
+        }
+        return syntax.children(viewMode: .sourceAccurate).contains(where: passesHandlerCall)
     }
 
     /// 핸들러를 나간다. 읽지 못한 분기가 있었으면 등록된 채널로 한 번 센다. 채널을 추측했거나 모르면 nil 이다 —
     /// 추측한 이름을 실으면 소비자가 그 채널에만 공백이 있다고 읽는다.
     private func closeHandler() {
-        guard handlers.removeLast().isOpaque, let (channel, inferred) = currentHandlerChannel else { return }
+        let handler = handlers.removeLast()
+        guard handler.isOpaque, let (channel, inferred) = currentHandlerChannel else { return }
+        if let declaration = declarations.last {
+            let key = Self.declarationKey(declaration)
+            declarationsByKey[key] = declaration
+            unreadBranchScopesByDeclaration[key, default: []] += handler.unreadScopes
+        }
         opaqueHandlerChannels.append(channel.flatMap { $0.isDynamic || inferred ? nil : $0.text })
     }
 
     override func visit(_ node: MemberAccessExprSyntax) -> SyntaxVisitorContinueKind {
-        if node.declName.baseName.text == "method", let base = node.base?.as(DeclReferenceExprSyntax.self),
-           let handler = handlers.last, DeclarationCollector.unescaped(base.baseName.text) == handler.callName {
-            noteMethodNameRead(ExprSyntax(node))
+        if node.declName.baseName.text == "method", let base = node.base, !handlers.isEmpty {
+            if isHandlerCall(base) {
+                noteMethodNameRead(ExprSyntax(node))
+            } else if mayComeFromHandlerCall(base), !isDiagnosticText(ExprSyntax(node)) {
+                handlers[handlers.count - 1].isOpaque = true
+            }
         }
         return .visitChildren
     }
@@ -1568,7 +1683,7 @@ final class BridgeFactCollector: SyntaxVisitor {
     /// `handlers[call.method]?()`·`names.contains(call.method)`·`if case "x" = call.method` 를 조용히 지나치면
     /// 소비자는 핸들러가 없는 메서드로 읽는다.
     private func noteMethodNameRead(_ expression: ExprSyntax) {
-        guard !handlers.isEmpty, !isReadDispatch(expression), !Self.isDiagnosticText(expression) else { return }
+        guard !handlers.isEmpty, !isReadDispatch(expression), !isDiagnosticText(expression) else { return }
         handlers[handlers.count - 1].isOpaque = true
     }
 
@@ -1585,7 +1700,7 @@ final class BridgeFactCollector: SyntaxVisitor {
             return comparison.operator.as(BinaryOperatorExprSyntax.self)?.operator.text == "=="
         }
         if let binding = parent.as(InitializerClauseSyntax.self)?.parent?.as(PatternBindingSyntax.self) {
-            return binding.pattern.is(IdentifierPatternSyntax.self) && Self.isMethodMemberAccess(value)
+            return binding.pattern.is(IdentifierPatternSyntax.self) && isMethodNameExpression(value)
         }
         // `switch Method(rawValue: call.method)` 는 case 방문이 읽는다.
         guard let call = parent.parent?.parent?.as(FunctionCallExprSyntax.self),
@@ -1595,14 +1710,44 @@ final class BridgeFactCollector: SyntaxVisitor {
     }
 
     /// 로그나 오류 문구에 넣은 자리인지. 이름을 알리는 것이지 그것으로 분기하는 것이 아니다.
-    private static func isDiagnosticText(_ expression: ExprSyntax) -> Bool {
-        if expression.parent?.parent?.parent?.is(ExpressionSegmentSyntax.self) == true
-            || expression.parent?.parent?.is(ExpressionSegmentSyntax.self) == true { return true }
-        guard expression.parent?.is(LabeledExprSyntax.self) == true,
-              let call = expression.parent?.parent?.parent?.as(FunctionCallExprSyntax.self),
-              let name = BindingCollector.calleeName(of: call) else { return false }
-        if ["print", "debugPrint", "NSLog", "os_log", "FlutterError", "fatalError", "assertionFailure"]
-            .contains(name) { return true }
+    ///
+    /// 문자열을 조립한 식은 그 글을 어디에 쓰는지까지 본다. `handlers["prefix.\(call.method)"]?()` 는 분기다.
+    private func isDiagnosticText(_ expression: ExprSyntax) -> Bool {
+        var current = Syntax(expression)
+        while let parent = current.parent {
+            if let call = parent.as(FunctionCallExprSyntax.self) {
+                guard call.calledExpression.id != current.as(ExprSyntax.self)?.id else { return false }
+                if reports(call) { return true }
+                // 문자열로 바꾼 값은 그것을 받는 쪽을 본다.
+                guard ["String", "describing"].contains(BindingCollector.calleeName(of: call) ?? "") else { return false }
+            } else if let infix = parent.as(InfixOperatorExprSyntax.self) {
+                guard infix.operator.as(BinaryOperatorExprSyntax.self)?.operator.text == "+" else { return false }
+            } else if !Self.composesText(parent) {
+                return false
+            }
+            current = parent
+        }
+        return false
+    }
+
+    /// 안의 값을 글이나 인자로 그대로 싣는 구문인지.
+    private static func composesText(_ syntax: Syntax) -> Bool {
+        syntax.is(LabeledExprSyntax.self) || syntax.is(LabeledExprListSyntax.self) || syntax.is(TupleExprSyntax.self)
+            || syntax.is(ExpressionSegmentSyntax.self) || syntax.is(StringLiteralSegmentListSyntax.self)
+            || syntax.is(StringLiteralExprSyntax.self) || syntax.is(DictionaryElementSyntax.self)
+            || syntax.is(DictionaryElementListSyntax.self) || syntax.is(DictionaryExprSyntax.self)
+            || syntax.is(ArrayElementSyntax.self) || syntax.is(ArrayElementListSyntax.self) || syntax.is(ArrayExprSyntax.self)
+    }
+
+    /// 받은 글을 기록하거나 오류로 알리는 호출인지. 핸들러의 결과 콜백과 던지는 오류도 이름을 알리기만 한다.
+    private func reports(_ call: FunctionCallExprSyntax) -> Bool {
+        guard let name = BindingCollector.calleeName(of: call) else { return false }
+        if ["print", "debugPrint", "NSLog", "os_log", "fatalError", "assert", "assertionFailure", "precondition",
+            "preconditionFailure"].contains(name) || name.hasSuffix("Error") { return true }
+        if name == handlers.last?.resultName, call.calledExpression.is(DeclReferenceExprSyntax.self) { return true }
+        var value = Syntax(call)
+        while let parent = value.parent, parent.is(TryExprSyntax.self) { value = parent }
+        if value.parent?.is(ThrowStmtSyntax.self) == true { return true }
         return call.calledExpression.is(MemberAccessExprSyntax.self)
             && ["log", "trace", "debug", "info", "notice", "warning", "error", "fault", "critical"].contains(name)
     }
@@ -1614,7 +1759,8 @@ final class BridgeFactCollector: SyntaxVisitor {
               let argument = call.arguments.first, argument.label?.text == "rawValue",
               isMethodNameExpression(argument.expression),
               let name = call.calledExpression.as(DeclReferenceExprSyntax.self) else { return nil }
-        return bindings.stringEnums[DeclarationCollector.unescaped(name.baseName.text)] ?? nil
+        let type = DeclarationCollector.unescaped(name.baseName.text)
+        return bindings.customRawValueTypes.contains(type) ? nil : bindings.stringEnums[type] ?? nil
     }
 
     /// 모든 case 를 원시값으로 풀 수 있는지. 하나라도 못 풀면 그 분기의 메서드를 모른다.
@@ -1623,7 +1769,7 @@ final class BridgeFactCollector: SyntaxVisitor {
             guard case let .switchCase(branch) = element else { return false }
             guard case let .case(label) = branch.label else { return true }
             return label.caseItems.allSatisfy {
-                Self.isNilPattern($0.pattern) || Self.rawValue(of: $0.pattern, in: values) != nil
+                Self.matchesEverything($0) || Self.isNilPattern($0.pattern) || Self.rawValue(of: $0.pattern, in: values) != nil
             }
         }
     }
@@ -1653,10 +1799,17 @@ final class BridgeFactCollector: SyntaxVisitor {
         // 인덱스 귀속은 그 안의 참조만 이 분기로 본다.
         let scope = sourceScope(from: node.positionAfterSkippingLeadingTrivia, to: node.endPosition)
         for item in label.caseItems {
-            guard let expression = item.pattern.as(ExpressionPatternSyntax.self)?.expression else { continue }
+            guard let expression = item.pattern.as(ExpressionPatternSyntax.self)?.expression,
+                  !expression.is(DiscardAssignmentExprSyntax.self) else {
+                if !Self.matchesEverything(item) { noteUnreadBranch(scope) }
+                continue
+            }
             let method: ResolvedName
             if let enumeration {
-                guard let raw = Self.rawValue(of: item.pattern, in: enumeration) else { continue }
+                guard let raw = Self.rawValue(of: item.pattern, in: enumeration) else {
+                    if !Self.isNilPattern(item.pattern) { noteUnreadBranch(scope) }
+                    continue
+                }
                 method = .literal(raw)
             } else {
                 method = bindings.resolveString(expression, in: context)
@@ -1668,6 +1821,22 @@ final class BridgeFactCollector: SyntaxVisitor {
             )
         }
         return .visitChildren
+    }
+
+    /// `case _`·`case let name` 처럼 조건 없이 모두 받는 가지인지. `default` 와 같다.
+    private static func matchesEverything(_ item: SwitchCaseItemSyntax) -> Bool {
+        guard item.whereClause == nil else { return false }
+        // 파서는 `case _` 를 `_` 식으로 읽는다.
+        if item.pattern.as(ExpressionPatternSyntax.self)?.expression.is(DiscardAssignmentExprSyntax.self) == true { return true }
+        if item.pattern.is(WildcardPatternSyntax.self) || item.pattern.is(IdentifierPatternSyntax.self) { return true }
+        return item.pattern.as(ValueBindingPatternSyntax.self)?.pattern.is(IdentifierPatternSyntax.self) == true
+    }
+
+    /// `case let name where name.hasPrefix("admin.")` 처럼 어떤 메서드의 분기인지 모르는 case 절.
+    private func noteUnreadBranch(_ scope: BridgeFact.HandlerScope) {
+        guard !handlers.isEmpty else { return }
+        handlers[handlers.count - 1].isOpaque = true
+        handlers[handlers.count - 1].unreadScopes.append(scope)
     }
 
     /// `case` 를 감싸는 `switch`. `#if` 로 감싼 케이스는 사이에 조건 컴파일 노드가 끼어 있다.
@@ -1734,23 +1903,24 @@ final class BridgeFactCollector: SyntaxVisitor {
         return nil
     }
 
-    /// `call.method` 처럼 메서드 이름을 읽는 표현식이거나, 그것을 담은 지역 변수인지.
+    /// 핸들러가 받은 호출의 `call.method` 이거나, 그것을 담은 지역 변수인지.
     ///
-    /// 수신자 이름은 보지 않는다. `call`, `methodCall`, `$0` 모두 쓰인다. 대신 문맥으로
-    /// 거른다. 핸들러 클로저나 `FlutterMethodCall` 을 받는 함수 밖의 `.method` 는
-    /// StoreKit 의 `transaction.method` 처럼 전혀 다른 것일 수 있다. 수신자 없는 `.method`
-    /// 는 열거형 케이스라 제외한다.
+    /// 인자 이름은 `call`, `methodCall`, `$0` 모두 쓰이므로 이름이 아니라 선언으로 가른다. StoreKit 의
+    /// `transaction.method` 처럼 다른 값의 `.method` 는 핸들러 안에서도 분기가 아니다. 수신자 없는 `.method` 는 열거형
+    /// 케이스라 제외한다.
     private func isMethodNameExpression(_ expression: ExprSyntax) -> Bool {
-        let expression = Self.unparenthesized(expression)
-        if Self.isMethodMemberAccess(expression) { return true }
-        guard let reference = expression.as(DeclReferenceExprSyntax.self) else { return false }
-        let name = DeclarationCollector.unescaped(reference.baseName.text)
-        return aliasScopes.contains { $0.contains(name) }
-    }
-
-    private static func isMethodMemberAccess(_ expression: ExprSyntax) -> Bool {
-        guard let member = unparenthesized(expression).as(MemberAccessExprSyntax.self) else { return false }
-        return member.base != nil && member.declName.baseName.text == "method"
+        var value = HTTPSyntax.uncast(expression)
+        for _ in 0..<16 {
+            if let member = value.as(MemberAccessExprSyntax.self) {
+                return member.declName.baseName.text == "method" && member.base.map(isHandlerCall) == true
+            }
+            guard let reference = value.as(DeclReferenceExprSyntax.self),
+                  case let .initialized(bound, _) = localNames.localValue(
+                      of: DeclarationCollector.unescaped(reference.baseName.text), at: reference, checksWrites: false
+                  ) else { return false }
+            value = HTTPSyntax.uncast(bound)
+        }
+        return false
     }
 
     /// `switch (call.method)` 의 괄호를 벗긴다. 공개 플러그인(sensors_plus)이 실제로 이렇게 쓴다.

@@ -1306,8 +1306,9 @@ merely found in unread code. External-object or factory-supplied Swift handlers 
 `opaque-handler-bodies` gap only when every affected registration channel is known. Any unknown
 channel leaves that gap unscoped; unscoped gaps continue to apply to the whole target. An inline
 handler that compares `call.method` in a way the scan cannot read (a dictionary lookup, a prefix
-test, a helper call) counts the same way, once per handler. A `switch` over
-`Method(rawValue: call.method)` is read when `Method` is a `String` enum in the same file.
+test, a `case let name where …` branch, a helper call) counts the same way, once per handler. A `switch` over
+`Method(rawValue: call.method)` is read when `Method` is a `String` enum in the same file that does not
+declare its own `init(rawValue:)`. Only the handler's own call argument counts, not `.method` of another value.
 
 Swift bridge-name resolution follows immutable `let` aliases and parentheses within one file
 (up to 64 steps), joins `+` concatenation when both sides resolve (a resolved head alone stays
@@ -1461,7 +1462,8 @@ The covered surface is evidence-gated by import: sqlite3 C API arguments, GRDB `
 Data, SwiftData, Realm and other database frameworks are counted under `limitations` rather than
 read — entity names are not SQL catalog relations, and emitting them as facts would produce
 diagnostics for declarations that were never supposed to exist. A name used as SQL or as a table is
-resolved to the nearest declaration in scope and only through `let`. SQL arguments that are not
+resolved to the nearest declaration in scope, inherited members included, and only through `let`; a
+parent type declared in another file leaves the name `dynamic`. SQL arguments that are not
 literals, and relation names that cannot be resolved statically, stay in the document marked
 `dynamic` so the join can count what it could not see.
 

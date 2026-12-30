@@ -1342,7 +1342,10 @@ public struct CartographService: Sendable {
                     ? BridgeFactScanner().scan(source: source, path: scanPath, messages: messages, events: events)
                     : BridgeFactScanner().scan(source: source, path: scanPath, resolvedValues: resolvedValues,
                                                messages: messages, events: events)
-                facts += resolver.resolve(scanned.facts, handlerScopes: scanned.handlerScopes, dependencyBudget: &dependencyBudget)
+                facts += resolver.resolve(
+                    scanned.facts, handlerScopes: scanned.handlerScopes, unreadBranchScopes: scanned.unreadBranchScopes,
+                    dependencyBudget: &dependencyBudget
+                )
                 opaqueHandlerChannels += scanned.opaqueHandlerChannels
                 unscannedEventChannels += scanned.unscannedEventChannels
                 unscannedMessageChannels += scanned.unscannedMessageChannels

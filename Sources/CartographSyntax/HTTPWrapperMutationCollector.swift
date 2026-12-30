@@ -71,7 +71,7 @@ final class HTTPWrapperMutationCollector: SyntaxVisitor {
     }
 
     /// 괄호·`try`·`await`·`!`·`as`·삼항 가지·`??`·`if` 와 `switch` 식의 가지를 지나 실제로 묶이는 식.
-    private static func boundValue(_ expression: ExprSyntax) -> ExprSyntax {
+    static func boundValue(_ expression: ExprSyntax) -> ExprSyntax {
         var value = expression
         while let parent = value.parent {
             if parent.is(TryExprSyntax.self) || parent.is(AwaitExprSyntax.self) || parent.is(ForceUnwrapExprSyntax.self)
@@ -285,44 +285,77 @@ private enum HTTPNameScope {
         declarations.filter { $0.start <= position }.reversed()
     }
 
-    /// 블록에서 함수로 부를 수 있는 이름까지 본 것. 지역 함수는 블록 어디서나 보인다.
-    static func callableDeclarations(of name: String, in list: CodeBlockItemListSyntax) -> [Declaration] {
-        var functions = functionBranches(of: name, in: list)
-        // 조건 없이 선언한 함수가 있으면 어느 가지에서나 그것이 보인다.
-        if functions.contains(where: \.isEmpty) { functions = [[:]] }
-        return functions.map { Declaration(values: [.other], start: list.position, branches: $0) }
-            + list.flatMap { declarations(of: name, in: $0) + conditionalDeclarations(of: name, in: $0) }
-    }
+    /// 블록 하나가 묶은 이름마다 그 자리. 문장을 한 번만 훑어 모은다.
+    ///
+    /// 이름마다 문장을 다시 훑으면 서로 다른 이름이 많은 블록에서 문장 수의 제곱이 든다.
+    struct BlockNames {
+        private enum Site {
+            case binding(PatternBindingSyntax, of: VariableDeclSyntax)
+            case conditions([ConditionElementSyntax], of: CodeBlockItemSyntax)
+            /// 가지 안에서 이름을 선언한 `#if`.
+            case conditional(IfConfigDeclSyntax, of: CodeBlockItemSyntax)
+        }
 
-    /// 블록이 선언한 그 이름의 지역 함수마다, 그것을 감싼 `#if` 가지들. `#if` 가지 안의 함수도 그 가지를 고른
-    /// 빌드에서는 블록 어디서나 보이므로, 호출보다 아래의 `#if os(macOS) func Endpoint(…)` 도 앞의 호출이 부르는
-    /// 이름이다. 같은 `#if` 의 `#else` 가지에서는 보이지 않으므로 어느 가지에 들었는지 함께 적는다.
-    private static func functionBranches(
-        of name: String, in list: CodeBlockItemListSyntax, within branches: [SyntaxIdentifier: SyntaxIdentifier] = [:]
-    ) -> [[SyntaxIdentifier: SyntaxIdentifier]] {
-        list.flatMap { statement -> [[SyntaxIdentifier: SyntaxIdentifier]] in
+        private let start: AbsolutePosition
+        private var sites: [String: [Site]] = [:]
+        /// 지역 함수마다, 그것을 감싼 `#if` 가지들. `#if` 가지 안의 함수도 그 가지를 고른 빌드에서는 블록 어디서나
+        /// 보이므로, 호출보다 아래의 `#if os(macOS) func Endpoint(…)` 도 앞의 호출이 부르는 이름이다. 같은 `#if` 의
+        /// `#else` 가지에서는 보이지 않으므로 어느 가지에 들었는지 함께 적는다.
+        private var functions: [String: [[SyntaxIdentifier: SyntaxIdentifier]]] = [:]
+
+        init(_ list: CodeBlockItemListSyntax) {
+            start = list.position
+            for statement in list { collect(statement) }
+        }
+
+        private mutating func collect(_ statement: CodeBlockItemSyntax) {
             if let function = statement.item.as(FunctionDeclSyntax.self) {
-                return SyntaxIdentifiers.unescaped(function.name.text) == name ? [branches] : []
-            }
-            guard let conditional = statement.item.as(IfConfigDeclSyntax.self) else { return [] }
-            return conditional.clauses.flatMap { clause -> [[SyntaxIdentifier: SyntaxIdentifier]] in
-                guard let items = clause.elements?.as(CodeBlockItemListSyntax.self) else { return [] }
-                var inner = branches
-                inner[conditional.id] = clause.id
-                return functionBranches(of: name, in: items, within: inner)
+                functions[SyntaxIdentifiers.unescaped(function.name.text), default: []].append([:])
+            } else if let variable = statement.item.as(VariableDeclSyntax.self) {
+                for binding in variable.bindings {
+                    for name in PatternNameCollector.names(in: binding.pattern) {
+                        sites[name, default: []].append(.binding(binding, of: variable))
+                    }
+                }
+            } else if let conditions = statement.item.as(GuardStmtSyntax.self)?.conditions {
+                var elements: [String: [ConditionElementSyntax]] = [:]
+                for element in conditions {
+                    for name in PatternNameCollector.names(in: element) { elements[name, default: []].append(element) }
+                }
+                for (name, elements) in elements { sites[name, default: []].append(.conditions(elements, of: statement)) }
+            } else if let conditional = statement.item.as(IfConfigDeclSyntax.self) {
+                var names: Set<String> = []
+                for clause in conditional.clauses {
+                    guard let items = clause.elements?.as(CodeBlockItemListSyntax.self) else { continue }
+                    let inner = BlockNames(items)
+                    names.formUnion(inner.sites.keys)
+                    names.formUnion(inner.functions.keys)
+                    for (name, branches) in inner.functions {
+                        functions[name, default: []] += branches.map { $0.merging([conditional.id: clause.id]) { _, new in new } }
+                    }
+                }
+                for name in names { sites[name, default: []].append(.conditional(conditional, of: statement)) }
             }
         }
-    }
 
-    private static func conditionalDeclarations(of name: String, in statement: CodeBlockItemSyntax) -> [Declaration] {
-        guard let conditional = statement.item.as(IfConfigDeclSyntax.self) else { return [] }
-        let isDeclared = conditional.clauses.contains { clause in
-            clause.elements?.as(CodeBlockItemListSyntax.self).map { !callableDeclarations(of: name, in: $0).isEmpty } == true
+        /// 블록에서 함수로 부를 수 있는 이름까지 본 것. 지역 함수는 블록 어디서나 보인다.
+        func declarations(of name: String) -> [Declaration] {
+            var branches = functions[name] ?? []
+            // 조건 없이 선언한 함수가 있으면 어느 가지에서나 그것이 보인다.
+            if branches.contains(where: \.isEmpty) { branches = [[:]] }
+            return branches.map { Declaration(values: [.other], start: start, branches: $0) }
+                + (sites[name] ?? []).flatMap { site in
+                    switch site {
+                    case let .binding(binding, variable): [HTTPNameScope.declaration(of: name, binding, in: variable)]
+                    case let .conditions(elements, statement):
+                        HTTPNameScope.declarations(of: name, in: elements, guardedBy: statement)
+                    case let .conditional(conditional, statement): [Declaration(
+                        values: HTTPNameScope.values(after: conditional, statement), start: statement.endPosition,
+                        conditional: conditional.id
+                    )]
+                    }
+                }
         }
-        guard isDeclared else { return [] }
-        return [Declaration(
-            values: values(after: conditional, statement), start: statement.endPosition, conditional: conditional.id
-        )]
     }
 
     /// `#if` 뒤에서 이름은 빌드가 고른 가지의 끝에서 보이던 것이다. `#else` 가 없으면 아무 가지도 고르지 않는 빌드가 있다.
@@ -339,23 +372,37 @@ private enum HTTPNameScope {
     private static func declarations(of name: String, in statement: CodeBlockItemSyntax) -> [Declaration] {
         if let variable = statement.item.as(VariableDeclSyntax.self) {
             // 구문 목록의 `filter` 는 걸러 낸 목록으로 새 트리를 만들어 노드의 위치와 부모가 원래 소스와 달라진다.
-            return Array(variable.bindings).filter { binds(name, in: $0.pattern) }.map {
-                let (type, constructor, call) = type(of: $0)
-                let isUninitialized = $0.initializer == nil && $0.accessorBlock == nil && variable.attributes.isEmpty
-                // `didSet` 같은 자기 접근자에서는 이미 보인다.
-                return Declaration(
-                    values: isUninitialized ? [] : values(of: $0.initializer?.value, as: name),
-                    start: $0.accessorBlock?.position ?? $0.endPosition, type: type,
-                    initializer: $0.pattern.is(IdentifierPatternSyntax.self) ? $0.initializer?.value : nil,
-                    isVariable: variable.bindingSpecifier.tokenKind == .keyword(.var),
-                    constructor: constructor, call: call
-                )
-            }
+            return Array(variable.bindings).filter { binds(name, in: $0.pattern) }
+                .map { declaration(of: name, $0, in: variable) }
         }
         guard let conditions = statement.item.as(GuardStmtSyntax.self)?.conditions else { return [] }
-        return declarations(of: name, in: conditions).reversed().map {
+        return declarations(of: name, in: conditions, guardedBy: statement)
+    }
+
+    private static func declaration(
+        of name: String, _ binding: PatternBindingSyntax, in variable: VariableDeclSyntax
+    ) -> Declaration {
+        let (type, constructor, call) = type(of: binding)
+        let isUninitialized = binding.initializer == nil && binding.accessorBlock == nil && variable.attributes.isEmpty
+        // `didSet` 같은 자기 접근자에서는 이미 보인다.
+        return Declaration(
+            values: isUninitialized ? [] : values(of: binding.initializer?.value, as: name),
+            start: binding.accessorBlock?.position ?? binding.endPosition, type: type,
+            initializer: binding.pattern.is(IdentifierPatternSyntax.self) ? binding.initializer?.value : nil,
+            isVariable: variable.bindingSpecifier.tokenKind == .keyword(.var),
+            constructor: constructor, call: call
+        )
+    }
+
+    /// `guard` 의 조건이 묶은 이름은 그 문장이 끝난 뒤부터 보인다.
+    private static func declarations(
+        of name: String, in conditions: some BidirectionalCollection<ConditionElementSyntax>,
+        guardedBy statement: CodeBlockItemSyntax
+    ) -> [Declaration] {
+        declarations(of: name, in: conditions).reversed().map {
             Declaration(
-                values: $0.values, start: statement.endPosition, initializer: $0.initializer, isVariable: $0.isVariable
+                values: $0.values, start: statement.endPosition, type: $0.type, initializer: $0.initializer,
+                isVariable: $0.isVariable
             )
         }
     }
@@ -366,11 +413,24 @@ private enum HTTPNameScope {
         // `let (a, b) = …` 는 이름 하나의 타입을 말하지 않는다.
         guard binding.pattern.is(IdentifierPatternSyntax.self) else { return (nil, nil, nil) }
         if let annotation = binding.typeAnnotation { return (HTTPSyntax.typeComponents(annotation.type), nil, nil) }
+        if let cast = castType(of: binding.initializer?.value) { return (cast, nil, nil) }
         guard let call = binding.initializer.map({ HTTPSyntax.unwrapped($0.value) })?.as(FunctionCallExprSyntax.self),
               let name = HTTPSyntax.dottedName(call.calledExpression) else { return (nil, nil, nil) }
         var root = call.calledExpression
         while let base = root.as(MemberAccessExprSyntax.self)?.base { root = base }
         return (name.last == "init" ? name.dropLast() : name, root.as(DeclReferenceExprSyntax.self), HTTPSyntax.constructorCall(call))
+    }
+
+    /// `if let url: URL = …`·`guard let view = value as? WKWebView` 가 적은 타입.
+    private static func type(of binding: OptionalBindingConditionSyntax?) -> [String]? {
+        guard let binding, binding.pattern.is(IdentifierPatternSyntax.self) else { return nil }
+        if let annotation = binding.typeAnnotation { return HTTPSyntax.typeComponents(annotation.type) }
+        return castType(of: binding.initializer?.value)
+    }
+
+    /// `value as? WKWebView` 처럼 캐스팅한 식의 타입.
+    private static func castType(of expression: ExprSyntax?) -> [String]? {
+        expression.map(HTTPSyntax.unwrapped)?.as(AsExprSyntax.self).flatMap { HTTPSyntax.typeComponents($0.type) }
     }
 
     /// 매개변수·캡처·조건 바인딩·반복 변수·`case let` 으로 이름을 새로 들이는 구문이 묶은 것.
@@ -427,7 +487,8 @@ private enum HTTPNameScope {
     }
 
     private static func declarations(of name: String, in clause: FunctionParameterClauseSyntax) -> [Declaration] {
-        clause.parameters.filter { SyntaxIdentifiers.unescaped(($0.secondName ?? $0.firstName).text) == name }.map {
+        // 구문 목록의 `filter` 는 새 트리를 만들어 위치가 원래 소스와 달라진다.
+        Array(clause.parameters).filter { SyntaxIdentifiers.unescaped(($0.secondName ?? $0.firstName).text) == name }.map {
             Declaration(values: [.other], start: $0.position, type: $0.ellipsis == nil ? HTTPSyntax.typeComponents($0.type) : nil)
         }
     }
@@ -436,15 +497,15 @@ private enum HTTPNameScope {
     private static func declarations(of name: String, in signature: ClosureSignatureSyntax) -> [Declaration] {
         let parameters: [Declaration] = switch signature.parameterClause {
         case let .simpleInput(parameters):
-            parameters.filter { SyntaxIdentifiers.unescaped($0.name.text) == name }.map { Declaration(values: [.other], start: $0.position) }
+            Array(parameters).filter { SyntaxIdentifiers.unescaped($0.name.text) == name }.map { Declaration(values: [.other], start: $0.position) }
         case let .parameterClause(clause):
-            clause.parameters.filter { SyntaxIdentifiers.unescaped(($0.secondName ?? $0.firstName).text) == name }.map {
+            Array(clause.parameters).filter { SyntaxIdentifiers.unescaped(($0.secondName ?? $0.firstName).text) == name }.map {
                 let type = $0.ellipsis == nil ? $0.type.flatMap(HTTPSyntax.typeComponents) : nil
                 return Declaration(values: [.other], start: $0.position, type: type)
             }
         case nil: []
         }
-        let captures = signature.capture?.items.filter { SyntaxIdentifiers.unescaped($0.name.text) == name } ?? []
+        let captures = signature.capture.map { Array($0.items) }?.filter { SyntaxIdentifiers.unescaped($0.name.text) == name } ?? []
         return parameters + captures.map {
             Declaration(values: $0.initializer.map { values(of: $0.value, as: name) } ?? [.outer(Reference($0))], start: $0.position)
         }
@@ -462,6 +523,7 @@ private enum HTTPNameScope {
             let binding = element.condition.as(OptionalBindingConditionSyntax.self)
             return Declaration(
                 values: bound, start: element.position,
+                type: type(of: binding),
                 initializer: binding?.pattern.is(IdentifierPatternSyntax.self) == true
                     ? binding?.initializer?.value : nil,
                 isVariable: binding?.bindingSpecifier.tokenKind == .keyword(.var)
@@ -643,6 +705,19 @@ enum HTTPLocalValue {
     case mutated
 }
 
+/// 지역 이름을 별칭까지 따라간 끝의 선언.
+struct HTTPNameOrigin {
+    let name: String
+    /// 그 선언이 보이기 시작하는 자리. 이름과 함께 선언 하나를 가리킨다.
+    let start: AbsolutePosition
+    /// 따라오는 동안 선언들이 적은 타입의 마지막 이름.
+    let types: Set<String>
+    /// 이름에 묶은 식. 매개변수면 nil 이다.
+    let initializer: ExprSyntax?
+    /// 이름을 묶은 구문. 클로저 인자면 그 클로저다.
+    let scope: Syntax
+}
+
 /// 한정 없이 부른 함수 이름을 매개변수·지역 변수·지역 함수가 가리는지 본다. 가린 호출은 멤버나 모듈 함수의 것이 아니다.
 struct HTTPFunctionNameScope {
     private struct Key: Hashable {
@@ -663,11 +738,14 @@ struct HTTPFunctionNameScope {
     /// 호출 하나를 증명하려고 거슬러 올라갈 이름의 수. 대입이 끝없이 이어지는 생성 코드에서 비용과 재귀 깊이를 묶는다.
     static let referenceLimit = 100
 
+    private var knownBlocks: [SyntaxIdentifier: HTTPNameScope.BlockNames] = [:]
     private var knownDeclarations: [Key: [HTTPNameScope.Declaration]] = [:]
     private var knownAssignments: [Key: [HTTPNameScope.Assignment]] = [:]
     /// 블록마다, 그 안에서 URL 값을 바꾸는 자리. 이름마다 다시 훑지 않게 한 번에 모은다.
     private var knownWrites: [SyntaxIdentifier: [String: [DeclReferenceExprSyntax]]] = [:]
-    /// 문장을 실제로 훑은 블록의 수. 호출마다 훑으면 한 블록에 든 호출 수의 제곱으로 늘어 테스트가 센다.
+    /// 블록마다, 그 안에서 값을 쓰는 자리. 마찬가지로 한 번에 모은다.
+    private var knownUses: [SyntaxIdentifier: [String: [DeclReferenceExprSyntax]]] = [:]
+    /// 문장을 실제로 훑은 블록의 수. 호출이나 이름마다 훑으면 한 블록에 든 수의 제곱으로 늘어 테스트가 센다.
     private(set) var scannedBlocks = 0
 
     /// 이름을 묶은 가장 가까운 자리가 정한다. 찾는 함수를 묶었으면 더 바깥에서 가린 이름이 있어도 그 함수를 부르는 것이다.
@@ -792,6 +870,34 @@ struct HTTPFunctionNameScope {
         return .unknown
     }
 
+    /// 이름을 쓴 자리에서 `let c = call`·`guard let call = call as? T`·`[call]` 을 거슬러 올라간 원래 선언. 지역 이름이 아니면 nil 이다.
+    ///
+    /// 다른 값을 다시 넣을 수 있는 `var` 는 별칭으로 보지 않고 거기서 멈춘다.
+    mutating func origin(of name: String, at node: some SyntaxProtocol) -> HTTPNameOrigin? {
+        var name = name
+        var reference = HTTPNameScope.Reference(node)
+        var types: Set<String> = []
+        var origin: HTTPNameOrigin?
+        for _ in 0..<Self.referenceLimit {
+            guard let lookup = nearestDeclaration(of: name, from: reference) else { return origin }
+            let declaration = lookup.declaration
+            if let type = declaration.type?.last { types.insert(type) }
+            origin = HTTPNameOrigin(
+                name: name, start: declaration.start, types: types, initializer: declaration.initializer, scope: lookup.scope
+            )
+            if declaration.values.count == 1, case let .outer(outer) = declaration.values[0] {
+                reference = outer
+            } else if !declaration.isVariable,
+                      let alias = declaration.initializer.map(HTTPSyntax.uncast)?.as(DeclReferenceExprSyntax.self) {
+                name = SyntaxIdentifiers.unescaped(alias.baseName.text)
+                reference = HTTPNameScope.Reference(alias)
+            } else {
+                return origin
+            }
+        }
+        return origin
+    }
+
     /// `lookup` 이 찾은 변수를, 그 이름을 쓴 자리보다 먼저 바꿨을 수 있는지. 반복문 안에서는 뒤에 적은 변경도 다음 회차의
     /// 앞이고, 클로저와 지역 함수 안에서 쓴 이름은 언제 읽는지 모르므로 모든 변경을 본다(`horizon`).
     private mutating func isWritten(_ name: String, _ lookup: Lookup) -> Bool {
@@ -802,14 +908,88 @@ struct HTTPFunctionNameScope {
         }
     }
 
-    /// 생성한 요청을 묶은 지역 변수의 `url` 을 그 뒤에 바꾸는지(`request.url = …`, `request.url?.append(path:)`).
+    /// 생성한 요청을 묶은 변수의 `url` 을 보내기 전에 바꿀 수 있는지(`request.url = …`, `request.url?.append(path:)`).
     ///
-    /// 같은 이름을 다시 선언한 다른 요청의 변경은 세지 않는다.
-    mutating func rewritesURL(ofRequest name: String, boundTo initializer: ExprSyntax, in body: Syntax) -> Bool {
-        writes(of: name + ".url", in: body).contains { write in
-            nearestDeclaration(of: name, from: HTTPNameScope.Reference(write))?
-                .declaration.initializer?.id == initializer.id
+    /// 같은 이름을 다시 선언한 다른 요청의 변경과, 요청을 마지막으로 쓴 뒤의 변경(`URLSession` 에는 이미 사본을
+    /// 넘겼다)은 세지 않는다. 반복문과 클로저 안에서 쓴 요청은 뒤에 적은 변경도 먼저 실행했을 수 있다.
+    mutating func rewritesURL(of request: HTTPBoundRequest, in body: Syntax) -> Bool {
+        let declaration = declaration(of: request)
+        if declaration == nil, !self.writes(of: "self." + request.name + ".url", in: body).isEmpty { return true }
+        let writes = writes(of: request.name + ".url", in: body)
+        guard !writes.isEmpty else { return false }
+        let relevant = writes.filter { write in
+            nearestDeclaration(of: request.name, from: HTTPNameScope.Reference(write))?.declaration.start == declaration?.start
+                && !runsOnlyBefore(write, request)
         }
+        guard !relevant.isEmpty else { return false }
+        let uses = uses(of: request, in: body)
+        // 지역 선언이 없는 저장 속성은 다른 함수가 언제 보내는지 모른다.
+        guard declaration != nil, !uses.isEmpty else { return true }
+        let horizons = uses.map { nearestDeclaration(of: request.name, from: HTTPNameScope.Reference($0))?.horizon }
+        guard let horizon = horizons.compactMap({ $0 }).max() else { return true }
+        return relevant.contains { $0.position < horizon || Self.isHoisted($0, within: body) }
+    }
+
+    /// 요청을 묶은 변수의 값을 쓰는 자리들. 다른 선언의 같은 이름은 뺀다.
+    mutating func uses(of request: HTTPBoundRequest, in body: Syntax) -> [DeclReferenceExprSyntax] {
+        let start = declaration(of: request)?.start
+        let known: [String: [DeclReferenceExprSyntax]]
+        if let uses = knownUses[body.id] {
+            known = uses
+        } else {
+            let collector = ValueUseCollector()
+            collector.walk(body)
+            known = collector.uses
+            knownUses[body.id] = known
+        }
+        return (known[request.name] ?? []).filter {
+            nearestDeclaration(of: request.name, from: HTTPNameScope.Reference($0))?.declaration.start == start
+        }
+    }
+
+    /// 요청을 묶은 변수가 지역 변수인지. 저장 속성은 다른 함수도 바꾼다.
+    mutating func isLocal(_ request: HTTPBoundRequest) -> Bool { declaration(of: request) != nil }
+
+    /// 요청을 묶은 변수가 `let` 인지. 저장 속성이면 모르므로 아니라고 한다.
+    mutating func isConstant(_ request: HTTPBoundRequest) -> Bool {
+        declaration(of: request).map { !$0.isVariable } ?? false
+    }
+
+    private mutating func declaration(of request: HTTPBoundRequest) -> HTTPNameScope.Declaration? {
+        if request.isSelfMember { return nil }
+        if let assigned = request.assigned {
+            return nearestDeclaration(of: request.name, from: HTTPNameScope.Reference(assigned))?.declaration
+        }
+        // 선언의 이름은 초기식이 끝난 뒤에야 보인다. 블록의 선언 가운데 이 초기식의 것을 찾는다.
+        var current = Syntax(request.value)
+        while let parent = current.parent, HTTPSyntax.typeName(of: parent) == nil {
+            let declared: [HTTPNameScope.Declaration]
+            if let list = parent.as(CodeBlockItemListSyntax.self) {
+                declared = declarations(of: request.name, in: list)
+            } else if let branch = parent.as(IfExprSyntax.self) {
+                declared = HTTPNameScope.declarations(
+                    of: request.name, in: parent, reachedFrom: Syntax(branch.body), at: branch.body.position
+                )
+            } else if let loop = parent.as(WhileStmtSyntax.self) {
+                declared = HTTPNameScope.declarations(
+                    of: request.name, in: parent, reachedFrom: Syntax(loop.body), at: loop.body.position
+                )
+            } else {
+                declared = []
+            }
+            if let found = declared.first(where: { $0.initializer?.id == request.value.id }) { return found }
+            current = parent
+        }
+        return nil
+    }
+
+    /// `q = URLRequest(…)` 보다 앞에서만 실행하는 변경인지. 그 변경은 덮어쓴 앞의 요청을 바꾼 것이다.
+    private mutating func runsOnlyBefore(_ write: DeclReferenceExprSyntax, _ request: HTTPBoundRequest) -> Bool {
+        guard let assigned = request.assigned, write.position < assigned.position,
+              let lookup = nearestDeclaration(of: request.name, from: HTTPNameScope.Reference(assigned)),
+              let written = nearestDeclaration(of: request.name, from: HTTPNameScope.Reference(write)) else { return false }
+        // 반복문이나 클로저 안이면 위치가 실행 순서를 말하지 않는다.
+        return lookup.horizon == assigned.position && written.horizon == write.position
     }
 
     private mutating func writes(of key: String, in scope: Syntax) -> [DeclReferenceExprSyntax] {
@@ -876,8 +1056,15 @@ struct HTTPFunctionNameScope {
         guard DeclarationCollector.isInsideBody(list) else { return [] }
         let key = Key(scope: list.id, name: name)
         if let known = knownDeclarations[key] { return known }
-        scannedBlocks += 1
-        let declarations = HTTPNameScope.callableDeclarations(of: name, in: list)
+        let names: HTTPNameScope.BlockNames
+        if let known = knownBlocks[list.id] {
+            names = known
+        } else {
+            scannedBlocks += 1
+            names = HTTPNameScope.BlockNames(list)
+            knownBlocks[list.id] = names
+        }
+        let declarations = names.declarations(of: name)
         knownDeclarations[key] = declarations
         return declarations
     }
@@ -893,7 +1080,49 @@ struct HTTPFunctionNameScope {
     }
 }
 
-/// `URL` 값과 요청의 `url` 을 바꾸는 자리를 이름마다 모은다. 키는 `name` 이거나 `name.url` 이다.
+/// 생성한 `URLRequest` 를 묶은 변수.
+struct HTTPBoundRequest {
+    let name: String
+    /// 묶인 식 전체. `try`·괄호·삼항을 포함한다.
+    let value: ExprSyntax
+    /// 초기식이 아니라 대입(`q = URLRequest(…)`)이면 왼쪽의 이름.
+    let assigned: DeclReferenceExprSyntax?
+    /// `self.request` 처럼 지금 인스턴스의 저장 속성인지.
+    let isSelfMember: Bool
+    /// 초기식이면 그 변수가 보이는 블록.
+    let scope: Syntax?
+}
+
+/// 지역 변수의 값을 쓰는 자리를 이름마다 모은다. 속성을 읽거나 값을 바꾸기만 하는 자리는 값을 내보내지 않는다.
+private final class ValueUseCollector: SyntaxVisitor {
+    /// `URLRequest` 를 제자리에서 바꾸는 표준 메서드.
+    private static let mutatingMethods: Set<String> = ["setValue", "addValue"]
+
+    private(set) var uses: [String: [DeclReferenceExprSyntax]] = [:]
+
+    init() { super.init(viewMode: .sourceAccurate) }
+
+    override func visit(_ node: DeclReferenceExprSyntax) -> SyntaxVisitorContinueKind {
+        if isUse(node) { uses[SyntaxIdentifiers.unescaped(node.baseName.text), default: []].append(node) }
+        return .visitChildren
+    }
+
+    private func isUse(_ node: DeclReferenceExprSyntax) -> Bool {
+        if let member = node.parent?.as(MemberAccessExprSyntax.self) {
+            // `a.request` 의 `request` 는 지역 변수가 아니다.
+            guard member.declName.id != node.id else { return false }
+            // 메서드는 값을 보낼 수 있다(`request.send()`).
+            return member.parent?.as(FunctionCallExprSyntax.self)?.calledExpression.id == ExprSyntax(member).id
+                && !Self.mutatingMethods.contains(member.declName.baseName.text)
+        }
+        guard let assignment = node.parent?.as(InfixOperatorExprSyntax.self),
+              assignment.operator.is(AssignmentExprSyntax.self) else { return true }
+        return assignment.leftOperand.id != ExprSyntax(node).id
+            && !assignment.leftOperand.is(DiscardAssignmentExprSyntax.self)
+    }
+}
+
+/// `URL` 값과 요청의 `url` 을 바꾸는 자리를 이름마다 모은다. 키는 `name`·`name.url`·`self.name.url` 이다.
 ///
 /// 바뀐 값은 풀지 않는다. query 만 붙이는 `append(queryItems:)` 는 경로를 바꾸지 않으므로 세지 않는다.
 private final class URLWriteCollector: SyntaxVisitor {
@@ -932,8 +1161,13 @@ private final class URLWriteCollector: SyntaxVisitor {
         if let reference = value.as(DeclReferenceExprSyntax.self) {
             writes[SyntaxIdentifiers.unescaped(reference.baseName.text), default: []].append(reference)
         } else if let member = value.as(MemberAccessExprSyntax.self), member.declName.baseName.text == "url",
-                  let reference = member.base.map(HTTPSyntax.unwrapped)?.as(DeclReferenceExprSyntax.self) {
-            writes[SyntaxIdentifiers.unescaped(reference.baseName.text) + ".url", default: []].append(reference)
+                  let base = member.base.map(HTTPSyntax.unwrapped) {
+            if let reference = base.as(DeclReferenceExprSyntax.self) {
+                writes[SyntaxIdentifiers.unescaped(reference.baseName.text) + ".url", default: []].append(reference)
+            } else if let owner = base.as(MemberAccessExprSyntax.self), owner.base.map(HTTPSyntax.isSelfReference) == true {
+                let name = SyntaxIdentifiers.unescaped(owner.declName.baseName.text)
+                writes["self." + name + ".url", default: []].append(owner.declName)
+            }
         }
     }
 }
@@ -965,6 +1199,24 @@ private final class LocalAssignmentCollector: SyntaxVisitor {
         let reference = HTTPSyntax.unwrapped(target).as(DeclReferenceExprSyntax.self)
         return reference.map { SyntaxIdentifiers.unescaped($0.baseName.text) } == name
     }
+}
+
+/// 패턴이 묶는 이름을 모두 모은다. `PatternNameFinder` 와 같은 자리를 본다.
+private final class PatternNameCollector: SyntaxVisitor {
+    private var names: Set<String> = []
+
+    static func names(in syntax: some SyntaxProtocol) -> Set<String> {
+        let collector = PatternNameCollector(viewMode: .sourceAccurate)
+        collector.walk(syntax)
+        return collector.names
+    }
+
+    override func visit(_ node: IdentifierPatternSyntax) -> SyntaxVisitorContinueKind {
+        names.insert(SyntaxIdentifiers.unescaped(node.identifier.text))
+        return .skipChildren
+    }
+
+    override func visit(_: ClosureExprSyntax) -> SyntaxVisitorContinueKind { .skipChildren }
 }
 
 /// 패턴이 어떤 이름을 묶는지 찾는다. 조건식 안 클로저의 지역 변수는 그 조건이 묶는 이름이 아니다.

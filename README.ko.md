@@ -1252,9 +1252,10 @@ Flutter 메서드 채널 핸들러나 React Native 모듈은 Dart나 JavaScript�
 공백 전체를 포함하는 상한입니다. 외부 객체·팩토리가 제공한 Swift 핸들러는 영향을 받는 등록
 채널을 모두 알 때만 `opaque-handler-bodies` 범위를 좁힙니다. 하나라도 모르면 기존 전체
 target 범위를 유지하며, 다른 범위 불명 공백을 덮어쓰지 않습니다. `call.method`를 읽을 수 없는
-방식(딕셔너리 조회, 접두사 비교, 도우미 호출)으로 비교하는 인라인 핸들러도 핸들러마다 한 번 같은
-공백으로 셉니다. `Method(rawValue: call.method)`에 대한 `switch`는 `Method`가 같은 파일의 `String`
-열거형일 때 읽습니다.
+방식(딕셔너리 조회, 접두사 비교, `case let name where …` 분기, 도우미 호출)으로 비교하는 인라인 핸들러도
+핸들러마다 한 번 같은 공백으로 셉니다. `Method(rawValue: call.method)`에 대한 `switch`는 `Method`가 같은 파일의
+`String` 열거형이고 `init(rawValue:)`를 직접 선언하지 않았을 때 읽습니다. 핸들러가 받은 호출 인자만 보며, 다른 값의
+`.method`는 세지 않습니다.
 
 Swift 브리지 이름은 같은 파일의 불변 `let` 별칭과 괄호를 최대 64단계 따라가고, 양쪽이
 풀리는 `+` 연결은 합쳐진 리터럴로(한쪽만 풀리면 풀린 쪽이 접두사로) 풉니다. `self.x = 인자`
@@ -1392,7 +1393,8 @@ check 발견이 됩니다.
 `schema`/`query(_:)`·`static let schema`, 그리고 어디에 있든 게이트 없는 대문자 SQL 리터럴.
 Core Data·SwiftData·Realm과 나머지 DB 프레임워크는 읽지 않고 `limitations`에 관측 개수로
 남깁니다 — 엔티티 이름은 SQL 카탈로그의 관계가 아니므로, 사실로 만들면 존재하지 않는 선언을
-찾는 진단이 됩니다. SQL이나 테이블로 쓴 이름은 가장 가까운 선언으로, `let`만 거쳐 풉니다. 리터럴이 아닌 SQL 인자와 정적으로 풀 수 없는 관계 이름은 문서에 `dynamic`
+찾는 진단이 됩니다. SQL이나 테이블로 쓴 이름은 상속한 멤버를 포함해 가장 가까운 선언으로, `let`만 거쳐
+풉니다. 부모 타입이 다른 파일에 있으면 그 이름은 `dynamic`입니다. 리터럴이 아닌 SQL 인자와 정적으로 풀 수 없는 관계 이름은 문서에 `dynamic`
 표식으로 남겨, 조인이 보지 못한 것을 셀 수 있게 합니다.
 
 SQL 텍스트는 persistence 생산자들이 isthmus 계약으로 공유하는 관계 이름 규칙을 따르는 토큰
