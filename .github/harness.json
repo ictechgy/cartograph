@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "repo": "cartograph",
+  "conformanceRepo": "cartograph",
+  "tiers": {
+    "0": [
+      "**/*.md",
+      "docs/**",
+      "LICENSE"
+    ],
+    "2": [
+      "conformance/**",
+      "conformance.lock",
+      "**/conformance.lock",
+      ".github/harness.json",
+      ".github/workflows/graph-harness.yml"
+    ]
+  }
+}
