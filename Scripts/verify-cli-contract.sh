@@ -128,6 +128,7 @@ expect_status 64 "영향 결과 수 범위"    impact Foo --limit 10001
 expect_status 64 "영향 잘못된 형식"     impact Foo --format yaml
 expect_status 64 "순회 문서와 파일 선택" impact --file Sources/App.swift --format language-traversal
 expect_status 64 "순회 문서와 과거 스냅샷" impact Foo --format language-traversal --before /dev/null
+expect_status 64 "압축 순회와 파일 선택"  impact --file Sources/App.swift --format agent
 expect_status 64 "순회 문서 결과 수 범위" impact Foo --format language-traversal --limit 100001
 expect_status 64 "순회 문서 잘못된 시각" impact Foo --format language-traversal --generated-at yesterday
 expect_status 64 "순회 방향만 단독"     impact Foo --direction dependencies

@@ -78,6 +78,35 @@ struct ImpactCommandTests {
         #expect(ImpactCommand.parseTimestamp("yesterday") == nil)
     }
 
+    @Test("agent 는 순회 root 를 받고 기본 20줄이며, 안내하는 형식은 같은 인자를 받는다")
+    func parsesAgentFormat() throws {
+        let command = try ImpactCommand.parse(["s:A", "--format", "agent"])
+        try command.validate()
+        #expect(command.format == .agent)
+        #expect(command.resolvedLimit == 20)
+        #expect(command.agentDetailFormat == .json)
+        for extra in [["--direction", "dependencies"], ["--roots-from", "roots.txt"]] {
+            let forwarded = try ImpactCommand.parse(["s:A", "--format", "agent", "--limit", "10000"] + extra)
+            try forwarded.validate()
+            #expect(forwarded.resolvedLimit == 10_000)
+            #expect(forwarded.agentDetailFormat == .languageTraversal)
+            try ImpactCommand.parse(["s:A", "--format", forwarded.agentDetailFormat.rawValue] + extra).validate()
+        }
+    }
+
+    @Test("agent 는 파일 선택, 과거 스냅샷, 교환 문서 전용 옵션과 범위 밖 줄 수를 거부한다")
+    func rejectsAgentMisuse() {
+        for arguments in [
+            ["--file", "A.swift"], ["--since", "HEAD"], ["s:A", "--before", "before.json"],
+            ["s:A", "--limit", "0"], ["s:A", "--limit", "10001"], ["s:A", "--revision", "abc"],
+            ["s:A", "--generated-at", "2026-01-01T00:00:00Z"],
+        ] {
+            #expect(throws: (any Error).self, "\(arguments)") {
+                try ImpactCommand.parse(arguments + ["--format", "agent"]).validate()
+            }
+        }
+    }
+
     @Test("--roots-from 은 위치 인자 root 없이도 language-traversal 의 선언 선택이 된다")
     func parsesRootsFrom() throws {
         let fromFile = try ImpactCommand.parse(["--format", "language-traversal", "--roots-from", "roots.txt"])

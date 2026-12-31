@@ -21,6 +21,10 @@ struct ImpactCommand: ParsableCommand {
             lines and lines starting with # are skipped), a JSON string array, or a bridge-facts
             document whose facts' symbol.usr become roots. They follow the positional roots;
             duplicates are dropped, the input is at most 16 MiB and the total at most 10000 roots.
+
+            --format agent prints the same traversal as one short line per reached declaration for a
+            coding agent: depth, location, name, evidence tier and a source line preview. It shows 20
+            lines unless --limit says otherwise and counts what it leaves out.
             """
     )
 
@@ -35,7 +39,7 @@ struct ImpactCommand: ParsableCommand {
     @Option(
         name: .customLong("roots-from"),
         help: """
-            language-traversal only: more roots from a file, or - for stdin — one per line (# comments), \
+            language-traversal and agent only: more roots from a file, or - for stdin — one per line (# comments), \
             a JSON string array, or a bridge-facts document (its facts' symbol.usr). At most 16 MiB.
             """
     )
@@ -52,13 +56,16 @@ struct ImpactCommand: ParsableCommand {
 
     @Option(
         name: .customLong("limit"),
-        help: "Maximum affected declarations: 1...10000 (default: 200); language-traversal: 1...100000 (default: 100000)."
+        help: """
+            Maximum affected declarations: 1...10000 (default: 200); language-traversal: 1...100000 \
+            (default: 100000); agent: lines shown, 1...10000 (default: 20).
+            """
     )
     var limit: Int?
 
     @Option(
         name: .customLong("direction"),
-        help: "language-traversal only: dependents (consumers, the default) or dependencies (callees)."
+        help: "language-traversal and agent only: dependents (consumers, the default) or dependencies (callees)."
     )
     var direction: ImpactDirection?
 
@@ -95,12 +102,25 @@ struct ImpactCommand: ParsableCommand {
         help: "With --before: maximum uncompressed snapshot size in MiB, from 1 through 1024 (default: 128).")
     var snapshotMaxMiB: Int?
 
-    @Option(name: .customLong("format"), help: "text, json (change-impact v1) or language-traversal (isthmus v1).")
+    @Option(
+        name: .customLong("format"),
+        help: "text, json (change-impact v1), language-traversal (isthmus v1) or agent (one line per declaration)."
+    )
     var format: ImpactFormat = .text
 
     /// 형식마다 기본 한도와 상한이 다르다. 순회 문서는 isthmus 계약의 도달 정점 상한까지 싣는다.
     var resolvedLimit: Int {
-        limit ?? (format == .languageTraversal ? 100_000 : 200)
+        if let limit { return limit }
+        switch format {
+        case .text, .json: return 200
+        case .languageTraversal: return 100_000
+        case .agent: return CartographService.agentTraversalLineLimit
+        }
+    }
+
+    /// `agent` 가 생략한 내용을 다시 받을 형식. `json` 은 정방향 순회와 root 파일을 받지 않는다.
+    var agentDetailFormat: ImpactFormat {
+        direction == .dependencies || rootsFrom != nil ? .languageTraversal : .json
     }
 
     func validate() throws {
@@ -130,10 +150,9 @@ struct ImpactCommand: ParsableCommand {
         guard depth.map({ (1...128).contains($0) }) ?? true else {
             throw ValidationError("--depth must be between 1 and 128")
         }
-        if format == .languageTraversal {
-            try validateLanguageTraversal()
-        } else {
-            try validateChangeImpactOnlyOptions()
+        switch format {
+        case .languageTraversal, .agent: try validateLanguageTraversal()
+        case .text, .json: try validateChangeImpactOnlyOptions()
         }
         guard options.level == nil else {
             throw ValidationError("--level cannot be combined with impact; impact follows symbol consumers")
@@ -161,26 +180,31 @@ struct ImpactCommand: ParsableCommand {
     /// 순회 문서는 선언 root 만 받는다. 파일·스냅샷·실행 근거는 `change-impact` 의 입력이다.
     private func validateLanguageTraversal() throws {
         guard !symbols.isEmpty || rootsFrom != nil else {
-            throw ValidationError("--format language-traversal takes declaration roots; --file, --files-from and --since are not supported")
+            throw ValidationError("--format \(format.rawValue) takes declaration roots; "
+                + "--file, --files-from and --since are not supported")
         }
         if let bad = (symbols + (revision.map { [$0] } ?? [])).first(where: ExchangeText.containsControlCharacter) {
-            throw ValidationError("--format language-traversal roots and --revision cannot contain control characters "
+            throw ValidationError("--format \(format.rawValue) roots and --revision cannot contain control characters "
                 + "(\(bad.debugDescription)); isthmus rejects such ids. Pass the symbol.usr from routes or bridges facts.")
         }
         guard revision.map(Self.isNonEmpty) ?? true else {
             throw ValidationError("--revision cannot be empty")
         }
         guard symbols.count <= 10_000 else {
-            throw ValidationError("--format language-traversal accepts at most 10000 roots")
+            throw ValidationError("--format \(format.rawValue) accepts at most 10000 roots")
         }
-        guard (1...100_000).contains(resolvedLimit) else {
-            throw ValidationError("--limit must be between 1 and 100000 for language-traversal")
+        let maximumLimit = format == .agent ? 10_000 : 100_000
+        guard (1...maximumLimit).contains(resolvedLimit) else {
+            throw ValidationError("--limit must be between 1 and \(maximumLimit) for \(format.rawValue)")
+        }
+        guard format == .languageTraversal || (generatedAt == nil && revision == nil) else {
+            throw ValidationError("--generated-at and --revision require --format language-traversal")
         }
         let unsupported = [("--before", before), ("--trace", trace), ("--runtime-contracts", runtimeContracts),
                            ("--coredata-build-evidence", coreDataBuildEvidence)].filter { $0.1 != nil }.map(\.0)
         guard unsupported.isEmpty else {
             throw ValidationError("\(unsupported.joined(separator: ", ")) cannot be combined with "
-                + "--format language-traversal; the traversal covers the compiler graph and automatic runtime facts")
+                + "--format \(format.rawValue); the traversal covers the compiler graph and automatic runtime facts")
         }
         guard generatedAt.map({ Self.parseTimestamp($0) != nil }) ?? true else {
             throw ValidationError("--generated-at must be an ISO-8601 UTC timestamp such as 2026-01-01T00:00:00Z")
@@ -192,7 +216,8 @@ struct ImpactCommand: ParsableCommand {
             throw ValidationError("--limit must be between 1 and 10000")
         }
         guard direction == nil, generatedAt == nil, revision == nil, rootsFrom == nil else {
-            throw ValidationError("--direction, --generated-at, --revision and --roots-from require --format language-traversal")
+            throw ValidationError("--direction, --generated-at, --revision and --roots-from require "
+                + "--format language-traversal (--direction and --roots-from also work with --format agent)")
         }
     }
 
@@ -206,7 +231,7 @@ struct ImpactCommand: ParsableCommand {
     }
 
     func run() throws {
-        if format == .languageTraversal {
+        if format == .languageTraversal || format == .agent {
             try runLanguageTraversal()
             return
         }
@@ -280,11 +305,17 @@ struct ImpactCommand: ParsableCommand {
         // root 파일은 인덱스를 열기 전에 읽고 검사한다. 색인을 다 만든 뒤에 형식 오류를 말하지 않는다.
         let roots = try TraversalRootInput.roots(positional: symbols, rootsFrom: rootsFrom, quiet: options.quiet)
         let context = try CommandSupport.makeContext(options)
-        let outcome = try context.service.languageTraversal(
-            symbols: roots, direction: (direction ?? .dependents).rawValue, maxDepth: depth,
-            limit: resolvedLimit, generatedAt: generatedAt.flatMap(Self.parseTimestamp) ?? Date(),
-            revision: revision ?? GitRevision.cleanHead(projectPath: context.service.projectPath)
-        )
+        let traversalDirection = (direction ?? .dependents).rawValue
+        let outcome = format == .agent
+            ? try context.service.agentTraversal(
+                symbols: roots, direction: traversalDirection, maxDepth: depth,
+                lineLimit: resolvedLimit, detailFormat: agentDetailFormat.rawValue
+            )
+            : try context.service.languageTraversal(
+                symbols: roots, direction: traversalDirection, maxDepth: depth,
+                limit: resolvedLimit, generatedAt: generatedAt.flatMap(Self.parseTimestamp) ?? Date(),
+                revision: revision ?? GitRevision.cleanHead(projectPath: context.service.projectPath)
+            )
         try CommandSupport.emit(outcome, options: options, context: context)
     }
 
@@ -313,6 +344,8 @@ enum ImpactFormat: String, ExpressibleByArgument, CaseIterable {
     case json
     /// isthmus `language-traversal` v1. 다중 root 순회와 정점별 root 출처를 싣는다.
     case languageTraversal = "language-traversal"
+    /// 같은 순회를 심볼당 한 줄로 줄인 텍스트. 교환 계약이 아니다.
+    case agent
 }
 
 /// `impact --direction` 의 값. `language-traversal` 문서의 `direction` 과 같다.

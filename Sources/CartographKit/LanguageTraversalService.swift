@@ -64,15 +64,24 @@ extension CartographService {
         symbols: [String], direction: String = "dependents", maxDepth: Int? = nil,
         limit: Int = Self.languageTraversalReachedLimit, generatedAt: Date = Date(), revision: String? = nil
     ) throws -> CommandOutcome {
+        let document = try languageTraversalDocument(symbols: symbols, direction: try traversalDirection(direction),
+            maxDepth: maxDepth, limit: limit, generatedAt: generatedAt, revision: revision)
+        return Self.traversalOutcome(document, output: try Self.encodeSortedJSON(document))
+    }
+
+    func traversalDirection(_ direction: String) throws -> TraversalDirection {
         guard let parsed = TraversalDirection(rawValue: direction) else {
             throw CartographError.invalidConfiguration(path: projectPath,
                 reason: "Traversal direction must be dependents or dependencies.")
         }
-        let document = try languageTraversalDocument(symbols: symbols, direction: parsed, maxDepth: maxDepth,
-            limit: limit, generatedAt: generatedAt, revision: revision)
+        return parsed
+    }
+
+    /// 표현 형식이 달라도 해석하지 못한 root 는 같은 문구와 종료 코드로 알린다.
+    static func traversalOutcome(_ document: LanguageTraversalDocument, output: String) -> CommandOutcome {
         let unresolved = document.roots.filter { $0.symbol == nil }.map(\.id)
         return CommandOutcome(
-            output: try Self.encodeSortedJSON(document),
+            output: output,
             subjectNotFound: !unresolved.isEmpty,
             notFoundMessage: "No declaration matches \(unresolved.count) root(s): "
                 + unresolved.prefix(10).joined(separator: ", ")

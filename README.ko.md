@@ -822,8 +822,29 @@ partial clone에 없을 때도 싣지 않습니다. 그런 경우 `--revision`�
 (USR은 둘 중 어느 것으로도 시작하지 않습니다). 파일 root는 위치 인자 root 뒤에 붙고, 똑같은 문자열은 한 번만
 쓰며, 입력은 16 MiB, 합친 목록은 root 10000개까지입니다. 파일은 인덱스를 열기 전에 읽고 검사하며, 없거나
 읽지 못하는 파일, 깨진 JSON, UTF-8이 아닌 텍스트, 크기 초과, 빈(공백뿐인) root, 제어 문자(탭과 홀로 선 CR은
-떼지 않으므로 조용히 고치지 않고 거부합니다), root가 하나도 없음은 모두 사용 오류(64)입니다. kartograph와
-같이 `--format language-traversal`에서만 받습니다.
+떼지 않으므로 조용히 고치지 않고 거부합니다), root가 하나도 없음은 모두 사용 오류(64)입니다.
+`--format language-traversal`과 `--format agent`에서만 받습니다.
+
+#### 코딩 에이전트용 압축 출력 (`--format agent`)
+
+```bash
+cartograph impact 's:3App6ClientC5fetchyyF' --format agent                            # [IMPACT]: 소비자
+cartograph impact 's:3App6ClientC5fetchyyF' --format agent --direction dependencies   # [REACH]: 피호출자
+```
+
+```text
+[IMPACT] Client.fetch (Sources/Client.swift:3) | reached:27 | depth:4
+  d1 Sources/Screen.swift:4 Screen.body [direct] | var body: some View {
+  ... +26 more (re-run with --format json for full list)
+unknown: 2 repo-wide limitation(s) (see --format json)
+```
+
+`language-traversal`과 같은 순회를 도달 선언당 한 줄로 냅니다. 깊이, 위치, 이름, 근거 등급, 그리고 읽을 수 있으면
+선언이 있는 소스 줄의 앞 72자입니다. `--limit`은 보여 줄 줄 수(기본 20, 최대 10000)이고 `reached:`는 항상 순회
+전체의 개수입니다. 깊이로 잘리면 첫 줄에 `truncated:depth`가 붙고, 해석하지 못한 root는 `not-found:`에 적은 뒤 64로
+끝납니다. `--direction dependencies`나 `--roots-from`을 쓰면 `json`이 그 옵션을 받지 않으므로 안내가 `json` 대신
+`language-traversal`을 가리킵니다. `json`은 `change-impact` 보고서라서 타입 root를 멤버까지 넓히고 `--limit`(기본
+200)도 따로 있습니다. 이 텍스트는 읽기용이며 교환 계약이 아닙니다.
 
 ### `affected` — 이 변경에 도달하는 테스트
 

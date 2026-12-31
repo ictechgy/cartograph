@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `impact --format agent` prints the traversal as one line per reached declaration; other formats are unchanged.
+
 ## [0.31.1] - 2026-12-30
 
 ### Changed

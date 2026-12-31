@@ -887,7 +887,29 @@ may be at most 16 MiB and the combined list at most 10000 roots. The file is rea
 the index is opened, and every problem — a missing or unreadable file, invalid JSON, non-UTF-8 text,
 an oversized input, an empty or whitespace-only root, a control character (tabs and lone CRs are not
 trimmed, so they are rejected rather than silently repaired), or no roots at all — is a usage error
-(exit 64). `--roots-from` is only accepted with `--format language-traversal`, like kartograph.
+(exit 64). `--roots-from` is only accepted with `--format language-traversal` or `--format agent`.
+
+#### Compact output for coding agents (`--format agent`)
+
+```bash
+cartograph impact 's:3App6ClientC5fetchyyF' --format agent                            # [IMPACT]: consumers
+cartograph impact 's:3App6ClientC5fetchyyF' --format agent --direction dependencies   # [REACH]: callees
+```
+
+```text
+[IMPACT] Client.fetch (Sources/Client.swift:3) | reached:27 | depth:4
+  d1 Sources/Screen.swift:4 Screen.body [direct] | var body: some View {
+  ... +26 more (re-run with --format json for full list)
+unknown: 2 repo-wide limitation(s) (see --format json)
+```
+
+This is the `language-traversal` walk as one line per reached declaration: depth, location, name, evidence tier
+and the first 72 characters of the declaration's source line when it can be read. `--limit` sets the number of
+lines shown (default 20, at most 10000); `reached:` always counts the whole traversal. A depth cut adds
+`truncated:depth` to the first line, and unresolved roots are listed under `not-found:` before exit 64. The hint
+names `language-traversal` instead of `json` when `--direction dependencies` or `--roots-from` is used, because
+`json` does not take them. `json` is the `change-impact` report: it also expands a type root to its members and
+has its own `--limit` (default 200). The text is for reading, not an exchange contract.
 
 ### `affected` — which tests reach a change
 
