@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.32.0] - 2027-01-01
+
 ### Added
 
 - `impact --format agent` prints the traversal as one line per reached declaration; other formats are unchanged.
@@ -2599,7 +2601,8 @@ First release.
 - macOS only in practice: the index store format and `libIndexStore` discovery are Apple-toolchain
   specific.
 
-[Unreleased]: https://github.com/ictechgy/cartograph/compare/0.31.1...HEAD
+[Unreleased]: https://github.com/ictechgy/cartograph/compare/0.32.0...HEAD
+[0.32.0]: https://github.com/ictechgy/cartograph/compare/0.31.1...0.32.0
 [0.31.1]: https://github.com/ictechgy/cartograph/compare/0.31.0...0.31.1
 [0.31.0]: https://github.com/ictechgy/cartograph/compare/0.30.0...0.31.0
 [0.30.0]: https://github.com/ictechgy/cartograph/compare/0.29.0...0.30.0
