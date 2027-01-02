@@ -105,7 +105,7 @@ final class MCPMessageHandler {
     typealias ToolCall = (String, MCPJSONValue) throws -> MCPToolResult
 
     static let currentVersion = "2026-07-28"
-    static let legacyVersions = ["2025-11-25", "2025-06-18", "2024-11-05"]
+    static let legacyVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
     static let maxMessageSize = 1_048_576
     static let maxResponseSize = 4 * 1024 * 1024
 
@@ -142,7 +142,7 @@ final class MCPMessageHandler {
     /// JSON-RPC 요청을 처리한다. 알림이면 응답을 만들지 않는다.
     func handle(_ data: Data) -> Data? {
         guard data.count <= Self.maxMessageSize else {
-            return encode(error: .invalidRequest, id: nil, message: "request exceeds 1 MiB")
+            return encode(error: .parseError, id: nil, message: "request exceeds 1 MiB")
         }
         let value: MCPJSONValue
         do {
@@ -224,7 +224,7 @@ final class MCPMessageHandler {
 
     /// 프레이머가 줄을 버린 뒤 돌려줄 크기 오류 응답을 만든다.
     func oversizedRequestResponse() -> Data {
-        encode(error: .invalidRequest, id: nil, message: "request exceeds 1 MiB") ?? Data()
+        encode(error: .parseError, id: nil, message: "request exceeds 1 MiB") ?? Data()
     }
 
     private func initialize(params: [String: MCPJSONValue], id: MCPJSONValue?) -> Data? {
@@ -285,7 +285,11 @@ final class MCPMessageHandler {
     }
 
     private func toolsCall(params: [String: MCPJSONValue], id: MCPJSONValue?, modern: Bool) -> Data? {
-        guard let name = params["name"]?.stringValue, let tool = toolByName[name] else {
+        let prefix = "\(serverName)_"
+        guard let name = params["name"]?.stringValue,
+              let tool = toolByName[name]
+                  ?? (name.hasPrefix(prefix) ? toolByName[String(name.dropFirst(prefix.count))] : nil)
+        else {
             return encode(error: .invalidParams, id: id, message: "unknown or missing tool")
         }
         let arguments = params["arguments"] ?? .object([:])

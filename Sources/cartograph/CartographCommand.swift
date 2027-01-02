@@ -39,6 +39,7 @@ struct CartographCommand: ParsableCommand {
             ImpactCommand.self,
             AffectedCommand.self,
             CheckCommand.self,
+            McpCommand.self,
             ServeCommand.self,
             SnapshotCommand.self,
             DataflowCommand.self,

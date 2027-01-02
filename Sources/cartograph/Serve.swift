@@ -3,6 +3,38 @@ import CartographCore
 import CartographKit
 import Foundation
 
+/// `cartograph mcp` — 9개 그래프 도구 공통 v1 표준 진입점 (`serve`와 동일한 MCP stdio 서버).
+struct McpCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "mcp",
+        abstract: "Serve Cartograph analysis tools over MCP stdio (v1 standard; alias: serve)."
+    )
+
+    @OptionGroup var options: GlobalOptions
+    @Option(name: .customLong("coredata-build-evidence"),
+        help: "Fixed project-contained Core Data build evidence for runtime and impact tools.")
+    var coreDataBuildEvidencePath: String?
+    @Option(name: .customLong("session-freshness-interval"),
+        help: "Seconds a verified session may be reused before re-checking inputs (0 checks every request).")
+    var sessionFreshnessInterval: Double = 1.0
+
+    func validate() throws {
+        var delegate = ServeCommand()
+        delegate.options = options
+        delegate.coreDataBuildEvidencePath = coreDataBuildEvidencePath
+        delegate.sessionFreshnessInterval = sessionFreshnessInterval
+        try delegate.validate()
+    }
+
+    func run() throws {
+        var delegate = ServeCommand()
+        delegate.options = options
+        delegate.coreDataBuildEvidencePath = coreDataBuildEvidencePath
+        delegate.sessionFreshnessInterval = sessionFreshnessInterval
+        try delegate.run()
+    }
+}
+
 /// MCP JSON-RPC stdio 서버를 실행한다.
 struct ServeCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
