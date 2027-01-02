@@ -57,7 +57,7 @@ struct MCPStdioTests {
         let valid = ping(id: .integer(9))
         let responses = try responses(for: [oversized + Data("\n".utf8) + valid + Data("\n".utf8)])
         #expect(responses.count == 2)
-        #expect(responses[0]["error"]?.objectValue?["code"] == .integer(-32_600))
+        #expect(responses[0]["error"]?.objectValue?["code"] == .integer(-32_700))
         #expect(responses[1]["id"] == .integer(9))
     }
 

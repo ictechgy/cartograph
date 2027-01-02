@@ -9,7 +9,7 @@ final class CartographMCPTools: @unchecked Sendable {
 
     static let definitions: [MCPToolDefinition] = [
         MCPToolDefinition(
-            name: "cartograph_prepare",
+            name: "prepare",
             description: "Start background session preparation, poll cached readiness, or cancel a generation. "
                 + "Status never loads inputs. Cancellation discards late results; an active native read may continue.",
             inputSchema: objectSchema(properties: [
@@ -22,12 +22,12 @@ final class CartographMCPTools: @unchecked Sendable {
             ], required: ["action"])
         ),
         MCPToolDefinition(
-            name: "cartograph_status",
+            name: "status",
             description: "Return the prepared analysis session metadata.",
             inputSchema: objectSchema(properties: ["refresh": .object(["type": .string("boolean")])])
         ),
         MCPToolDefinition(
-            name: "cartograph_query",
+            name: "query",
             description: "Query Swift declarations; symbols × limit ≤ 1000. Optional evidence shares "
                 + "200 reference records and 50 local diagnostics across the response; omitted counts remain explicit.",
             inputSchema: objectSchema(properties: [
@@ -37,7 +37,7 @@ final class CartographMCPTools: @unchecked Sendable {
             ], required: ["symbols"])
         ),
         MCPToolDefinition(
-            name: "cartograph_impact",
+            name: "impact",
             description: "Find review candidates in the current index, or compare a captured before snapshot "
                 + "without mixing revision edges. Static tests are candidates, not failure predictions.",
             inputSchema: objectSchema(properties: [
@@ -53,7 +53,7 @@ final class CartographMCPTools: @unchecked Sendable {
             ])
         ),
         MCPToolDefinition(
-            name: "cartograph_affected",
+            name: "affected",
             description: "List the test declarations that reach changed declarations or files, with their depth "
                 + "and the path that reached them. Static reachability, not a test run.",
             inputSchema: objectSchema(properties: [
@@ -65,7 +65,7 @@ final class CartographMCPTools: @unchecked Sendable {
             ])
         ),
         MCPToolDefinition(
-            name: "cartograph_runtime_discover",
+            name: "runtime_discover",
             description: "Discover supported runtime-only dependencies and unresolved review items.",
             inputSchema: objectSchema(properties: [
                 "limit": .object([
@@ -74,7 +74,7 @@ final class CartographMCPTools: @unchecked Sendable {
             ])
         ),
         MCPToolDefinition(
-            name: "cartograph_check",
+            name: "check",
             description: "Run the combined dead-code, module-cycle, type-cycle and layer checks.",
             inputSchema: objectSchema(properties: [
                 "limit": .object(["type": .string("integer"), "minimum": .integer(1), "maximum": .integer(10_000)]),
@@ -99,15 +99,16 @@ final class CartographMCPTools: @unchecked Sendable {
             guard case let .object(object) = arguments else {
                 throw MCPToolFailure(message: "tool arguments must be an object")
             }
-            if name == "cartograph_prepare" { return try prepare(object) }
+            let canonical = name.hasPrefix("cartograph_") ? String(name.dropFirst("cartograph_".count)) : name
+            if canonical == "prepare" { return try prepare(object) }
             return try preparation.perform {
-                switch name {
-                case "cartograph_status": return try status(object)
-                case "cartograph_query": return try query(object)
-                case "cartograph_impact": return try impact(object)
-                case "cartograph_affected": return try affected(object)
-                case "cartograph_runtime_discover": return try runtimeDiscover(object)
-                case "cartograph_check": return try check(object)
+                switch canonical {
+                case "status": return try status(object)
+                case "query": return try query(object)
+                case "impact": return try impact(object)
+                case "affected": return try affected(object)
+                case "runtime_discover": return try runtimeDiscover(object)
+                case "check": return try check(object)
                 default: throw MCPToolFailure(message: "unknown Cartograph tool")
                 }
             }

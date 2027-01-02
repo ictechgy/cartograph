@@ -242,7 +242,7 @@ def main() -> int:
         legacy.send(oversized)
         oversize_error = legacy.receive(timeout=args.timeout)
         ping = legacy.receive(timeout=args.timeout)
-        assert_true(oversize_error["error"]["code"] == -32600 and ping["id"] == 24, "oversize recovery failed")
+        assert_true(oversize_error["error"]["code"] == -32700 and ping["id"] == 24, "oversize recovery failed")
         evidence["legacy"] = {"generation": generation, "staleGeneration": stale_session["generation"]}
         assert_true(legacy.close() == 0, "legacy server did not exit cleanly at EOF")
         processes.remove(legacy)

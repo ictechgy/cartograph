@@ -144,7 +144,7 @@ def worker(args) -> int:
         peer.process.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
         peer.process.stdin.flush()
         listed = peer.request("tools/list", {})
-        require("cartograph_prepare" in {item["name"] for item in listed["result"]["tools"]},
+        require("prepare" in {item["name"] for item in listed["result"]["tools"]},
                 "MCP readiness tool missing")
         idle, failed = peer.prepare(action="status")
         require(idle["state"] == "idle" and not failed and idle["preparationGeneration"] == 0,
