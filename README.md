@@ -61,18 +61,18 @@ You need macOS 14 or later and a Swift toolchain (Xcode or the Command Line Tool
 | Method | Command |
 |---|---|
 | Homebrew, prebuilt universal binary | `brew install ictechgy/tap/cartograph` |
-| Mint, built from source | `mint install ictechgy/cartograph@0.32.0` |
-| Release archive | [Download **0.32.0**](https://github.com/ictechgy/cartograph/releases/tag/0.32.0) |
-| SwiftPM plugin, no install | `.package(url: "https://github.com/ictechgy/cartograph", revision: "0.32.0")` |
+| Mint, built from source | `mint install ictechgy/cartograph@0.33.0` |
+| Release archive | [Download **0.33.0**](https://github.com/ictechgy/cartograph/releases/tag/0.33.0) |
+| SwiftPM plugin, no install | `.package(url: "https://github.com/ictechgy/cartograph", revision: "0.33.0")` |
 
-The examples pin **0.32.0** so that runs are repeatable. Before changing the pin, check that the version is on [GitHub Releases](https://github.com/ictechgy/cartograph/releases). The Homebrew tap is updated separately and can lag, so run `cartograph --version` after installing.
+The examples pin **0.33.0** so that runs are repeatable. Before changing the pin, check that the version is on [GitHub Releases](https://github.com/ictechgy/cartograph/releases). The Homebrew tap is updated separately and can lag, so run `cartograph --version` after installing.
 
 <details>
 <summary>Use the SwiftPM command plugin (same version for the team and CI)</summary>
 
 ```swift
 // Package.swift
-.package(url: "https://github.com/ictechgy/cartograph", revision: "0.32.0"),
+.package(url: "https://github.com/ictechgy/cartograph", revision: "0.33.0"),
 ```
 
 ```bash
@@ -2535,11 +2535,11 @@ jobs:
       - uses: ictechgy/cartograph@action-v1.0.0
         with:
           command: check
-          version: 0.32.0
+          version: 0.33.0
           args: --since ${{ github.event.pull_request.base.sha || github.event.before }}
 ```
 
-`action-v1.0.0` is the action release and `version: 0.32.0` selects the CLI binary. Pin both for a
+`action-v1.0.0` is the action release and `version: 0.33.0` selects the CLI binary. Pin both for a
 repeatable setup.
 
 **`action-v1.0.0` does not verify the binary it downloads**, has no `sha256` input, and leaves `args` to the shell's

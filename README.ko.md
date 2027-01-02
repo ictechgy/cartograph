@@ -61,18 +61,18 @@ macOS 14 이상과 Swift 툴체인(Xcode 또는 Command Line Tools)이 필요합
 | 방법 | 명령 |
 |---|---|
 | Homebrew, 미리 빌드한 유니버설 바이너리 | `brew install ictechgy/tap/cartograph` |
-| Mint, 소스에서 빌드 | `mint install ictechgy/cartograph@0.32.0` |
-| 릴리스 압축 파일 | [**0.32.0** 내려받기](https://github.com/ictechgy/cartograph/releases/tag/0.32.0) |
-| SwiftPM 플러그인, 설치 없음 | `.package(url: "https://github.com/ictechgy/cartograph", revision: "0.32.0")` |
+| Mint, 소스에서 빌드 | `mint install ictechgy/cartograph@0.33.0` |
+| 릴리스 압축 파일 | [**0.33.0** 내려받기](https://github.com/ictechgy/cartograph/releases/tag/0.33.0) |
+| SwiftPM 플러그인, 설치 없음 | `.package(url: "https://github.com/ictechgy/cartograph", revision: "0.33.0")` |
 
-예시는 언제 실행해도 같은 결과가 나오도록 **0.32.0**으로 고정했습니다. 다른 버전으로 바꾸기 전에 [GitHub Releases](https://github.com/ictechgy/cartograph/releases)에 올라와 있는지 확인하세요. Homebrew tap은 따로 갱신되어 늦을 수 있으니 설치한 뒤 `cartograph --version`을 확인하세요.
+예시는 언제 실행해도 같은 결과가 나오도록 **0.33.0**으로 고정했습니다. 다른 버전으로 바꾸기 전에 [GitHub Releases](https://github.com/ictechgy/cartograph/releases)에 올라와 있는지 확인하세요. Homebrew tap은 따로 갱신되어 늦을 수 있으니 설치한 뒤 `cartograph --version`을 확인하세요.
 
 <details>
 <summary>SwiftPM 커맨드 플러그인으로 쓰기 (팀과 CI가 같은 버전 사용)</summary>
 
 ```swift
 // Package.swift
-.package(url: "https://github.com/ictechgy/cartograph", revision: "0.32.0"),
+.package(url: "https://github.com/ictechgy/cartograph", revision: "0.33.0"),
 ```
 
 ```bash
@@ -2375,11 +2375,11 @@ jobs:
       - uses: ictechgy/cartograph@action-v1.0.0
         with:
           command: check
-          version: 0.32.0
+          version: 0.33.0
           args: --since ${{ github.event.pull_request.base.sha || github.event.before }}
 ```
 
-`action-v1.0.0`은 액션의 버전이고 `version: 0.32.0`은 CLI 바이너리의 버전입니다. 항상 같은 환경에서 돌리려면 둘
+`action-v1.0.0`은 액션의 버전이고 `version: 0.33.0`은 CLI 바이너리의 버전입니다. 항상 같은 환경에서 돌리려면 둘
 다 고정하세요.
 
 **`action-v1.0.0`은 내려받은 바이너리를 검증하지 않습니다.** `sha256` 입력도 없고, `args`는 셸의 단어 분할과 글롭
