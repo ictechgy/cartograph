@@ -7,6 +7,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.33.0] - 2027-01-02
+
+### Changed
+
+- Align Cartograph MCP server to the 9-tool common MCP v1 standard: add `cartograph mcp` subcommand (`serve` kept as alias), 4-version negotiation including `2025-03-26`, canonical short tool names (`cartograph_*` kept as callable aliases), and `-32700` oversized frame error.
+
 ## [0.32.0] - 2027-01-01
 
 ### Added
@@ -2601,7 +2607,8 @@ First release.
 - macOS only in practice: the index store format and `libIndexStore` discovery are Apple-toolchain
   specific.
 
-[Unreleased]: https://github.com/ictechgy/cartograph/compare/0.32.0...HEAD
+[Unreleased]: https://github.com/ictechgy/cartograph/compare/0.33.0...HEAD
+[0.33.0]: https://github.com/ictechgy/cartograph/compare/0.32.0...0.33.0
 [0.32.0]: https://github.com/ictechgy/cartograph/compare/0.31.1...0.32.0
 [0.31.1]: https://github.com/ictechgy/cartograph/compare/0.31.0...0.31.1
 [0.31.0]: https://github.com/ictechgy/cartograph/compare/0.30.0...0.31.0
